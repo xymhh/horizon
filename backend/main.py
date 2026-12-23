@@ -1029,7 +1029,13 @@ async def _copy_file_to_shared_cloud(local_path: Path, destination: str) -> Path
     await asyncio.to_thread(temporary.parent.mkdir, parents=True, exist_ok=True)
     try:
         await asyncio.to_thread(shutil.copyfile, local_path, temporary)
-        await asyncio.to_thread(os.replace, temporary, target)
+        try:
+            await asyncio.to_thread(os.replace, temporary, target)
+        except OSError as exc:
+            if getattr(exc, "errno", None) not in {18, 95, 131}:
+                raise
+            # CloudFS/FUSE mounts may reject rename across their virtual filesystem.
+            await asyncio.to_thread(shutil.copyfile, temporary, target)
     finally:
         try:
             await asyncio.to_thread(temporary.unlink)

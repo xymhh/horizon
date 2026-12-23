@@ -595,3 +595,19 @@ class Cd2UploadPipelineTests(unittest.TestCase):
                 self.assertEqual((cloud / source.name).read_bytes(), b"episode")
             finally:
                 main.CHANNEL_DB, main.DOWNLOADS_DIR, main.CD2_DOWNLOADS_PATH, main.CD2_TOKEN_FILE = old
+
+    def test_shared_cloud_copy_handles_cloudfs_rename_error(self):
+        import asyncio
+        import backend.main as main
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            downloads = Path(folder) / "downloads"
+            cloud = Path(folder) / "cloud"
+            downloads.mkdir(); cloud.mkdir()
+            source = downloads / "episode.mkv"
+            source.write_bytes(b"cloudfs")
+            with patch.object(main, "DOWNLOADS_DIR", downloads), \
+                 patch.object(main.os, "replace", side_effect=OSError(131, "State not recoverable")):
+                asyncio.run(main._copy_file_to_shared_cloud(source, str(cloud)))
+            self.assertFalse(source.exists())
+            self.assertEqual((cloud / source.name).read_bytes(), b"cloudfs")
