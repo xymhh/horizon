@@ -46,7 +46,7 @@ SESSION_SECRET = os.getenv("SESSION_SECRET") or secrets.token_urlsafe(32)
 CD2_TOKEN_FILE = Path(os.getenv("CD2_TOKEN_FILE", "/secrets/cd2_api_token"))
 GOPEED_DOWNLOAD_PATH = "/app/Downloads"
 DOWNLOADS_DIR = Path(os.getenv("DOWNLOADS_DIR", GOPEED_DOWNLOAD_PATH))
-CD2_DOWNLOADS_PATH = os.getenv("CD2_DOWNLOADS_PATH", GOPEED_DOWNLOAD_PATH).rstrip("/")
+CD2_DOWNLOADS_PATH = os.getenv("CD2_DOWNLOADS_PATH", "/mnt/media/downloads").rstrip("/")
 PHASE1_STATE_FILE = Path(os.getenv("PHASE1_STATE_FILE", "/secrets/phase1_state.json"))
 CHANNEL_DB_FILE = Path(os.getenv("CHANNEL_DB_FILE", "/secrets/channel_messages.db"))
 CHANNEL_DB = ChannelDatabase(CHANNEL_DB_FILE)
@@ -1019,22 +1019,68 @@ async def ffprobe_metadata(path: Path) -> dict[str, Any]:
         raise RuntimeError("ffprobe 返回格式无效") from exc
 
 
+async def _copy_file_to_shared_cloud(local_path: Path, destination: str) -> Path:
+    try:
+        relative = local_path.resolve().relative_to(DOWNLOADS_DIR.resolve())
+    except ValueError:
+        relative = Path(local_path.name)
+    target = Path(destination) / relative
+    temporary = target.with_name(f".{target.name}.{secrets.token_hex(5)}.uploading")
+    await asyncio.to_thread(temporary.parent.mkdir, parents=True, exist_ok=True)
+    try:
+        await asyncio.to_thread(shutil.copyfile, local_path, temporary)
+        await asyncio.to_thread(os.replace, temporary, target)
+    finally:
+        try:
+            await asyncio.to_thread(temporary.unlink)
+        except FileNotFoundError:
+            pass
+    await asyncio.to_thread(local_path.unlink)
+    return target
+
+
+async def _finish_owned_upload(task_id: str, local_path: Path, size: int) -> None:
+    try:
+        if local_path.is_file():
+            await asyncio.to_thread(local_path.unlink)
+    except OSError as exc:
+        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=f"CD2 已完成但本地文件删除失败: {exc}")
+        return
+    await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="done", stage="done", download_path="", downloaded=size, speed=0, error="")
+
+
 async def copy_media_task_to_cd2(task_id: str, local_path: Path) -> None:
     token = await asyncio.to_thread(cd2_client.read_token, CD2_TOKEN_FILE)
     if not token:
         await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error="CD2 令牌尚未设置")
         return
     destination = str((await get_settings_data()).get("cd2_upload_dir") or DEFAULT_SETTINGS["cd2_upload_dir"])
-    source_in_cd2 = str(Path(CD2_DOWNLOADS_PATH) / local_path.relative_to(DOWNLOADS_DIR))
+    try:
+        relative = local_path.resolve().relative_to(DOWNLOADS_DIR.resolve())
+    except ValueError:
+        relative = Path(local_path.name)
+    source_in_cd2 = str(Path(CD2_DOWNLOADS_PATH) / relative)
     await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="upload", error="", download_path=str(local_path))
     try:
         result = await asyncio.to_thread(cd2_client.copy_local_file, token, source_in_cd2, destination)
     except grpc.RpcError as exc:
-        _, reason = cd2_client.grpc_error_reason(exc)
-        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=reason)
-        return
+        if exc.code() != grpc.StatusCode.PERMISSION_DENIED:
+            _, reason = cd2_client.grpc_error_reason(exc)
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=reason)
+            return
+        result = {"success": False, "error": "令牌没有 CopyFile 权限"}
     if not result.get("success"):
-        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=result.get("error") or "CD2 未接受文件")
+        error = str(result.get("error") or "CD2 未接受文件")
+        if "权限" not in error and "permission" not in error.casefold():
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=error)
+            return
+        file_size = int(local_path.stat().st_size)
+        try:
+            await _copy_file_to_shared_cloud(local_path, destination)
+        except OSError as exc:
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=f"CD2 权限不足，直写频道目录失败: {exc}")
+            return
+        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="done", stage="done", download_path="", downloaded=file_size, speed=0, error="")
         return
     await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error="")
 
@@ -1086,7 +1132,7 @@ async def _owned_upload_step(row: dict[str, Any], semaphore: asyncio.Semaphore, 
             return
         cd2_row = cd2_by_name.get(str(row.get("planned_name") or ""))
         if cd2_row and cd2_row.get("status") == "done":
-            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="done", stage="done", downloaded=int(row.get("size") or 0), speed=0, error="")
+            await _finish_owned_upload(task_id, path, int(row.get("size") or 0))
         elif cd2_row and cd2_row.get("status") == "failed":
             await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="failed", stage="cd2_copy", error=str(cd2_row.get("error") or "CD2 上传失败")[:500])
 

@@ -558,3 +558,40 @@ class TaskCenterApiTests(unittest.TestCase):
              patch.object(main, "tmdb_request", AsyncMock(return_value=({"name": "规范标题", "first_air_date": "2024-01-01", "poster_path": "/poster.jpg"}, "https://image.tmdb.org/t/p"))):
             metadata = asyncio.run(main.get_task_center_media_metadata(item))
         self.assertEqual(metadata["poster_url"], "https://image.tmdb.org/t/p/w500/poster.jpg")
+
+class Cd2UploadPipelineTests(unittest.TestCase):
+    def test_copy_permission_denied_falls_back_to_shared_cloud_mount_and_removes_local(self):
+        import asyncio
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old = (main.CHANNEL_DB, main.DOWNLOADS_DIR, main.CD2_DOWNLOADS_PATH, main.CD2_TOKEN_FILE)
+            downloads = Path(folder) / "downloads"
+            cloud = Path(folder) / "cloud" / "频道"
+            downloads.mkdir()
+            source = downloads / "剧集 S01E01.mkv"
+            source.write_bytes(b"episode")
+            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "tasks.sqlite")
+            main.DOWNLOADS_DIR = downloads
+            main.CD2_DOWNLOADS_PATH = "/mnt/media/downloads"
+            main.CD2_TOKEN_FILE = Path(folder) / "cd2.token"
+            main.CD2_TOKEN_FILE.write_text("read-only-token", encoding="utf-8")
+            main.CHANNEL_DB.create_media_task({
+                "task_id": "upload-1", "dedupe_key": "upload-1", "source_url": "https://pan.quark.cn/s/x",
+                "tmdb_id": 1, "media_type": "tv", "title": "剧集", "season": 1, "episode": 1,
+                "planned_name": source.name, "download_path": str(source), "size": source.stat().st_size,
+                "status": "pending_upload", "stage": "upload",
+            })
+            try:
+                with patch.object(main, "get_settings_data", AsyncMock(return_value={"cd2_upload_dir": str(cloud)})), \
+                     patch.object(main.cd2_client, "copy_local_file", return_value={"success": False, "error": "令牌没有获取传输任务的权限"}) as copy_file:
+                    asyncio.run(main.copy_media_task_to_cd2("upload-1", source))
+                copy_file.assert_called_once_with("read-only-token", "/mnt/media/downloads/剧集 S01E01.mkv", str(cloud))
+                row = main.CHANNEL_DB.get_media_task("upload-1")
+                self.assertEqual(row["status"], "done")
+                self.assertEqual(row["stage"], "done")
+                self.assertFalse(source.exists())
+                self.assertEqual((cloud / source.name).read_bytes(), b"episode")
+            finally:
+                main.CHANNEL_DB, main.DOWNLOADS_DIR, main.CD2_DOWNLOADS_PATH, main.CD2_TOKEN_FILE = old
