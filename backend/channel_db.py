@@ -1,0 +1,515 @@
+from __future__ import annotations
+
+import sqlite3
+import json
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+def normalize_search_name(value: Any) -> str:
+    import unicodedata
+    import re
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(value or "")).casefold(), flags=re.UNICODE)
+
+
+class ChannelDatabase:
+    def __init__(self, path: Path):
+        self.path = path
+        self._lock = threading.RLock()
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.initialize()
+
+    def connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, timeout=10)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout=10000")
+        return connection
+
+    def initialize(self) -> None:
+        with self._lock, self.connect() as db:
+            db.executescript(
+                """
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS channel_messages (
+                    channel_id TEXT NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    date TEXT,
+                    text TEXT NOT NULL DEFAULT '',
+                    link TEXT NOT NULL DEFAULT '',
+                    link_type TEXT NOT NULL DEFAULT 'unknown',
+                    extract_code TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL DEFAULT '',
+                    matched_title TEXT,
+                    tmdb_id INTEGER,
+                    media_type TEXT,
+                    poster_url TEXT,
+                    rating REAL,
+                    link_status TEXT NOT NULL DEFAULT 'unknown',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    matched_year TEXT NOT NULL DEFAULT '',
+                    match_status TEXT NOT NULL DEFAULT '',
+                    match_reason TEXT NOT NULL DEFAULT '',
+                    match_candidates TEXT NOT NULL DEFAULT '[]',
+                    manual_transfer_requested INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (channel_id, message_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_channel_messages_date
+                    ON channel_messages(channel_id, date DESC, message_id DESC);
+                CREATE INDEX IF NOT EXISTS idx_channel_messages_tmdb
+                    ON channel_messages(channel_id, tmdb_id);
+                CREATE TABLE IF NOT EXISTS title_tmdb_mapping (
+                    normalized_title TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    tmdb_id INTEGER NOT NULL,
+                    media_type TEXT NOT NULL,
+                    year TEXT NOT NULL DEFAULT '',
+                    poster_url TEXT NOT NULL DEFAULT '',
+                    rating REAL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS tmdb_name_cache (
+                    media_type TEXT NOT NULL,
+                    tmdb_id INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    year TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (media_type, tmdb_id)
+                );
+                CREATE TABLE IF NOT EXISTS task_observations (
+                    task_key TEXT PRIMARY KEY,
+                    first_seen_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS channel_transfer_requests (
+                    request_id TEXT PRIMARY KEY,
+                    channel_id TEXT NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    url TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'processing',
+                    message TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS media_transfer_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    dedupe_key TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'telegram',
+                    source_url TEXT NOT NULL,
+                    channel_id TEXT NOT NULL DEFAULT '',
+                    message_id INTEGER,
+                    tmdb_id INTEGER,
+                    media_type TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL DEFAULT '',
+                    year TEXT NOT NULL DEFAULT '',
+                    season INTEGER NOT NULL DEFAULT 0,
+                    episode INTEGER NOT NULL DEFAULT 0,
+                    gopeed_task_id TEXT NOT NULL DEFAULT '',
+                    gopeed_req TEXT NOT NULL DEFAULT '',
+                    download_path TEXT NOT NULL DEFAULT '',
+                    planned_name TEXT NOT NULL DEFAULT '',
+                    size INTEGER NOT NULL DEFAULT 0,
+                    downloaded INTEGER NOT NULL DEFAULT 0,
+                    speed REAL NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'downloading',
+                    stage TEXT NOT NULL DEFAULT 'download',
+                    error TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_media_transfer_created ON media_transfer_tasks(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_media_transfer_dedupe ON media_transfer_tasks(dedupe_key,status);
+                CREATE INDEX IF NOT EXISTS idx_channel_transfer_created ON channel_transfer_requests(created_at DESC);
+                CREATE TABLE IF NOT EXISTS channel_sync_state (
+                    channel_id TEXT PRIMARY KEY,
+                    oldest_message_id INTEGER NOT NULL DEFAULT 0,
+                    newest_message_id INTEGER NOT NULL DEFAULT 0,
+                    stored_count INTEGER NOT NULL DEFAULT 0,
+                    backfill_complete INTEGER NOT NULL DEFAULT 0,
+                    last_sync_at TEXT,
+                    last_error TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+            # In-place migration for databases created before channel names were persisted.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(channel_sync_state)").fetchall()}
+            if "title" not in columns:
+                db.execute("ALTER TABLE channel_sync_state ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+            if "username" not in columns:
+                db.execute("ALTER TABLE channel_sync_state ADD COLUMN username TEXT NOT NULL DEFAULT ''")
+            message_columns = {row[1] for row in db.execute("PRAGMA table_info(channel_messages)").fetchall()}
+            if "matched_year" not in message_columns:
+                db.execute("ALTER TABLE channel_messages ADD COLUMN matched_year TEXT NOT NULL DEFAULT ''")
+            if "match_status" not in message_columns:
+                db.execute("ALTER TABLE channel_messages ADD COLUMN match_status TEXT NOT NULL DEFAULT ''")
+            if "match_reason" not in message_columns:
+                db.execute("ALTER TABLE channel_messages ADD COLUMN match_reason TEXT NOT NULL DEFAULT ''")
+            if "match_candidates" not in message_columns:
+                db.execute("ALTER TABLE channel_messages ADD COLUMN match_candidates TEXT NOT NULL DEFAULT '[]'")
+            media_columns = {row[1] for row in db.execute("PRAGMA table_info(media_transfer_tasks)").fetchall()}
+            if "gopeed_req" not in media_columns:
+                db.execute("ALTER TABLE media_transfer_tasks ADD COLUMN gopeed_req TEXT NOT NULL DEFAULT ''")
+            if "manual_transfer_requested" not in message_columns:
+                db.execute("ALTER TABLE channel_messages ADD COLUMN manual_transfer_requested INTEGER NOT NULL DEFAULT 0")
+            db.execute(
+                "INSERT OR IGNORE INTO title_tmdb_mapping(normalized_title,title,tmdb_id,media_type,year,updated_at) VALUES(?,?,?,?,?,?)",
+                (normalize_search_name("凡人修仙传"), "凡人修仙传", 106449, "tv", "", self.now()),
+            )
+            self._fts_available = True
+            try:
+                db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS channel_message_fts USING fts5(title,matched_title,text,channel_id UNINDEXED,message_id UNINDEXED,tokenize='trigram')")
+                missing = db.execute("SELECT m.rowid,m.title,m.matched_title,m.text,m.channel_id,m.message_id FROM channel_messages m WHERE m.tmdb_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM channel_message_fts f WHERE f.rowid=m.rowid)").fetchall()
+                db.executemany("INSERT INTO channel_message_fts(rowid,title,matched_title,text,channel_id,message_id) VALUES(?,?,?,?,?,?)", [tuple(row) for row in missing])
+            except sqlite3.OperationalError:
+                self._fts_available = False
+
+    @staticmethod
+    def now() -> str:
+        return datetime.now(timezone.utc).isoformat()
+
+    def upsert_message(self, channel_id: str, item: dict[str, Any]) -> bool:
+        message_id = int(item.get("id") or 0)
+        if not message_id:
+            return False
+        now = self.now()
+        values = (
+            str(channel_id), message_id, item.get("date"), str(item.get("text") or ""),
+            str(item.get("link") or ""), str(item.get("link_type") or "unknown"),
+            str(item.get("extract_code") or ""), str(item.get("title") or ""),
+            item.get("matched_title"), item.get("tmdb_id"), item.get("media_type"),
+            item.get("poster_url"), item.get("rating"), str(item.get("link_status") or "unknown"),
+            now, now, str(item.get("matched_year") or ""), str(item.get("match_status") or ""), str(item.get("match_reason") or ""), json.dumps(item.get("match_candidates") or [], ensure_ascii=False), int(bool(item.get("manual_transfer_requested"))),
+        )
+        with self._lock, self.connect() as db:
+            existing = db.execute(
+                "SELECT matched_title, tmdb_id, media_type, poster_url, rating, link_status, created_at, matched_year, match_status, match_reason, match_candidates, manual_transfer_requested "
+                "FROM channel_messages WHERE channel_id=? AND message_id=?",
+                (str(channel_id), message_id),
+            ).fetchone()
+            if existing:
+                if values[17] == "needs_confirmation":
+                    # An explicit ambiguous rematch must clear a stale TMDB identity.
+                    values = (*values[:8], values[8], None, values[10], values[11], values[12],
+                              existing["link_status"] if existing["link_status"] != "unknown" else values[13],
+                              existing["created_at"] or values[14], now, values[16], values[17], values[18], values[19], values[20] or existing["manual_transfer_requested"])
+                else:
+                    values = (*values[:8], values[8] or existing["matched_title"],
+                              values[9] or existing["tmdb_id"], values[10] or existing["media_type"],
+                              values[11] or existing["poster_url"], values[12] if values[12] is not None else existing["rating"],
+                              existing["link_status"] if existing["link_status"] != "unknown" else values[13], existing["created_at"] or values[14], now, values[16] or existing["matched_year"], values[17] or existing["match_status"], values[18] or existing["match_reason"], values[19] if values[19] != "[]" else existing["match_candidates"], values[20] or existing["manual_transfer_requested"])
+            db.execute(
+                """INSERT INTO channel_messages
+                (channel_id,message_id,date,text,link,link_type,extract_code,title,matched_title,tmdb_id,media_type,poster_url,rating,link_status,created_at,updated_at,matched_year,match_status,match_reason,match_candidates,manual_transfer_requested)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(channel_id,message_id) DO UPDATE SET
+                  date=excluded.date,text=excluded.text,link=excluded.link,link_type=excluded.link_type,
+                  extract_code=excluded.extract_code,title=excluded.title,matched_title=excluded.matched_title,
+                  tmdb_id=excluded.tmdb_id,media_type=excluded.media_type,poster_url=excluded.poster_url,
+                  rating=excluded.rating,link_status=excluded.link_status,updated_at=excluded.updated_at,matched_year=excluded.matched_year,match_status=excluded.match_status,match_reason=excluded.match_reason,match_candidates=excluded.match_candidates,manual_transfer_requested=excluded.manual_transfer_requested""",
+                values,
+            )
+            db.execute(
+                "INSERT INTO channel_sync_state(channel_id,newest_message_id,oldest_message_id,stored_count) VALUES(?,?,?,1) "
+                "ON CONFLICT(channel_id) DO UPDATE SET newest_message_id=MAX(newest_message_id,excluded.newest_message_id),stored_count=(SELECT COUNT(*) FROM channel_messages WHERE channel_id=?)",
+                (str(channel_id), message_id, message_id, str(channel_id)),
+            )
+            if self._fts_available:
+                row = db.execute("SELECT rowid,title,matched_title,text FROM channel_messages WHERE channel_id=? AND message_id=?", (str(channel_id), message_id)).fetchone()
+                db.execute("DELETE FROM channel_message_fts WHERE rowid=?", (row["rowid"],))
+                db.execute("INSERT INTO channel_message_fts(rowid,title,matched_title,text,channel_id,message_id) VALUES(?,?,?,?,?,?)", (row["rowid"], row["title"], row["matched_title"] or "", row["text"], str(channel_id), message_id))
+        return not bool(existing)
+
+    def get_message(self, channel_id: str, message_id: int) -> dict[str, Any] | None:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT * FROM channel_messages WHERE channel_id=? AND message_id=?", (str(channel_id), int(message_id))).fetchone()
+        return dict(row) if row else None
+
+    def list_messages(self, channel_id: str, page: int = 1, page_size: int = 20, query: str = "") -> tuple[list[dict[str, Any]], int]:
+        page = max(1, page)
+        page_size = max(1, min(page_size, 100))
+        where = "WHERE channel_id=? AND link_status != 'invalid' AND ((tmdb_id IS NOT NULL AND matched_title IS NOT NULL AND trim(matched_title) != '') OR match_status='needs_confirmation')"
+        args: list[Any] = [str(channel_id)]
+        if query.strip():
+            where += " AND (title LIKE ? OR matched_title LIKE ? OR text LIKE ?)"
+            needle = f"%{query.strip()}%"
+            args.extend([needle, needle, needle])
+        with self._lock, self.connect() as db:
+            total = int(db.execute(f"SELECT COUNT(*) FROM channel_messages {where}", args).fetchone()[0])
+            rows = db.execute(
+                f"SELECT * FROM channel_messages {where} ORDER BY COALESCE(date,'') DESC, message_id DESC LIMIT ? OFFSET ?",
+                [*args, page_size, (page - 1) * page_size],
+            ).fetchall()
+        return [{**dict(row), "id": row["message_id"]} for row in rows], total
+
+    def get_title_tmdb_mapping(self, title: str) -> dict[str, Any] | None:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT * FROM title_tmdb_mapping WHERE normalized_title=?", (normalize_search_name(title),)).fetchone()
+        return dict(row) if row else None
+
+    def save_title_tmdb_mapping(self, title: str, matched: dict[str, Any]) -> None:
+        normalized = normalize_search_name(title)
+        tmdb_id = int(matched.get("tmdb_id") or 0)
+        media_type = str(matched.get("media_type") or "")
+        if not normalized or tmdb_id <= 0 or media_type not in {"movie", "tv"}:
+            return
+        with self._lock, self.connect() as db:
+            db.execute(
+                "INSERT INTO title_tmdb_mapping(normalized_title,title,tmdb_id,media_type,year,poster_url,rating,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(normalized_title) DO UPDATE SET title=excluded.title,tmdb_id=excluded.tmdb_id,media_type=excluded.media_type,year=excluded.year,poster_url=excluded.poster_url,rating=excluded.rating,updated_at=excluded.updated_at",
+                (normalized, str(title).strip(), tmdb_id, media_type, str(matched.get("year") or ""), str(matched.get("poster_url") or ""), matched.get("rating"), self.now()),
+            )
+
+    def request_manual_transfer_confirmation(self, channel_id: str, message_id: int) -> bool:
+        with self._lock, self.connect() as db:
+            cursor = db.execute("UPDATE channel_messages SET manual_transfer_requested=1,updated_at=? WHERE channel_id=? AND message_id=? AND match_status='needs_confirmation'", (self.now(), str(channel_id), int(message_id)))
+        return cursor.rowcount > 0
+
+    def list_match_confirmations(self, limit: int = 500) -> list[dict[str, Any]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute("SELECT * FROM channel_messages WHERE match_status='needs_confirmation' AND manual_transfer_requested=1 AND link_status!='invalid' ORDER BY COALESCE(date,'') DESC,message_id DESC LIMIT ?", (max(1,min(int(limit),2000)),)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["match_candidates"] = json.loads(item.get("match_candidates") or "[]")
+            except (TypeError, json.JSONDecodeError):
+                item["match_candidates"] = []
+            result.append(item)
+        return result
+
+    def apply_manual_match(self, channel_id: str, message_id: int, matched: dict[str, Any]) -> bool:
+        if not matched.get("tmdb_id") or matched.get("media_type") not in {"movie", "tv"}:
+            return False
+        with self._lock, self.connect() as db:
+            cursor = db.execute(
+                "UPDATE channel_messages SET matched_title=?,matched_year=?,tmdb_id=?,media_type=?,poster_url=?,rating=?,match_status='matched',match_reason='',match_candidates='[]',manual_transfer_requested=0,updated_at=? WHERE channel_id=? AND message_id=?",
+                (str(matched.get("title") or matched.get("matched_title") or ""), str(matched.get("year") or matched.get("matched_year") or ""), int(matched["tmdb_id"]), matched["media_type"], str(matched.get("poster_url") or ""), matched.get("rating"), self.now(), str(channel_id), int(message_id)),
+            )
+        return cursor.rowcount > 0
+
+    def create_transfer_request(self, request_id: str, channel_id: str, message_id: int, url: str, title: str) -> None:
+        now=self.now()
+        with self._lock,self.connect() as db:
+            db.execute("INSERT INTO channel_transfer_requests(request_id,channel_id,message_id,url,title,status,message,created_at,updated_at) VALUES(?,?,?,?,?,'processing','',?,?)",(request_id,str(channel_id),int(message_id),url,title,now,now))
+
+    def get_transfer_request(self, request_id: str) -> dict[str, Any] | None:
+        with self._lock,self.connect() as db:
+            row=db.execute("SELECT * FROM channel_transfer_requests WHERE request_id=?",(request_id,)).fetchone()
+        return dict(row) if row else None
+
+    def update_transfer_request(self, request_id: str, status: str, message: str = "") -> None:
+        with self._lock,self.connect() as db:
+            db.execute("UPDATE channel_transfer_requests SET status=?,message=?,updated_at=? WHERE request_id=?",(status,message,self.now(),request_id))
+
+    def create_media_task(self, task: dict[str, Any]) -> bool:
+        now = self.now()
+        with self._lock, self.connect() as db:
+            existing = db.execute(
+                "SELECT task_id FROM media_transfer_tasks WHERE dedupe_key=? AND status NOT IN ('failed','done') ORDER BY created_at DESC LIMIT 1",
+                (str(task["dedupe_key"]),),
+            ).fetchone()
+            if existing:
+                return False
+            db.execute(
+                """INSERT INTO media_transfer_tasks
+                (task_id,dedupe_key,source,source_url,channel_id,message_id,tmdb_id,media_type,title,year,season,episode,gopeed_task_id,gopeed_req,download_path,planned_name,size,downloaded,speed,status,stage,error,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (str(task["task_id"]),str(task["dedupe_key"]),str(task.get("source") or "telegram"),str(task["source_url"]),str(task.get("channel_id") or ""),task.get("message_id"),task.get("tmdb_id"),str(task.get("media_type") or ""),str(task.get("title") or ""),str(task.get("year") or ""),int(task.get("season") or 0),int(task.get("episode") or 0),str(task.get("gopeed_task_id") or ""),str(task.get("gopeed_req") or ""),str(task.get("download_path") or ""),str(task.get("planned_name") or ""),int(task.get("size") or 0),int(task.get("downloaded") or 0),float(task.get("speed") or 0),str(task.get("status") or "downloading"),str(task.get("stage") or "download"),str(task.get("error") or ""),now,now),
+            )
+            return True
+
+    def get_media_task(self, task_id: str) -> dict[str, Any] | None:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT * FROM media_transfer_tasks WHERE task_id=?", (str(task_id),)).fetchone()
+        return dict(row) if row else None
+
+    def list_media_tasks(self, limit: int = 500) -> list[dict[str, Any]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute("SELECT * FROM media_transfer_tasks ORDER BY created_at DESC LIMIT ?", (max(1,min(int(limit),2000)),)).fetchall()
+        return [dict(row) for row in rows]
+
+    def active_media_task(self, dedupe_key: str) -> dict[str, Any] | None:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT * FROM media_transfer_tasks WHERE dedupe_key=? AND status NOT IN ('failed','done') ORDER BY created_at DESC LIMIT 1", (str(dedupe_key),)).fetchone()
+        return dict(row) if row else None
+
+    def update_media_task(self, task_id: str, **fields: Any) -> None:
+        allowed = {"gopeed_task_id","gopeed_req","download_path","planned_name","size","downloaded","speed","status","stage","error"}
+        values = {key:value for key,value in fields.items() if key in allowed}
+        if not values:
+            return
+        values["updated_at"] = self.now()
+        assignments = ",".join(f"{key}=?" for key in values)
+        with self._lock, self.connect() as db:
+            db.execute(f"UPDATE media_transfer_tasks SET {assignments} WHERE task_id=?", (*values.values(),str(task_id)))
+
+    def observe_task(self, task_key: str, observed_at: str | None = None) -> str:
+        value = observed_at or self.now()
+        with self._lock, self.connect() as db:
+            db.execute("INSERT INTO task_observations(task_key,first_seen_at) VALUES(?,?) ON CONFLICT(task_key) DO NOTHING", (task_key, value))
+            row = db.execute("SELECT first_seen_at FROM task_observations WHERE task_key=?", (task_key,)).fetchone()
+        return str(row[0])
+
+    def list_tmdb_ids(self) -> list[tuple[str, int]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute("SELECT DISTINCT COALESCE(media_type, 'movie'), tmdb_id FROM channel_messages WHERE tmdb_id IS NOT NULL").fetchall()
+        return [(str(row[0]), int(row[1])) for row in rows]
+
+    def list_tmdb_ids_needing_backfill(self) -> list[tuple[str, int]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute(
+                "SELECT DISTINCT COALESCE(media_type,'movie'), tmdb_id FROM channel_messages "
+                "WHERE tmdb_id IS NOT NULL AND (matched_title IS NULL OR trim(matched_title)='' OR matched_title=title OR matched_year IS NULL OR trim(matched_year)='')"
+            ).fetchall()
+        return [(str(row[0]), int(row[1])) for row in rows]
+
+    def list_tmdb_name_cache(self) -> list[dict[str, Any]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute("SELECT media_type,tmdb_id,title,year FROM tmdb_name_cache WHERE trim(title)!=''").fetchall()
+        return [dict(row) for row in rows]
+
+    def get_tmdb_name_cache(self, media_type: str, tmdb_id: int) -> dict[str, Any] | None:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT media_type, tmdb_id, title, year FROM tmdb_name_cache WHERE media_type=? AND tmdb_id=?", (media_type, int(tmdb_id))).fetchone()
+        return dict(row) if row else None
+
+    def save_tmdb_name_cache(self, media_type: str, tmdb_id: int, title: str, year: str) -> None:
+        with self._lock, self.connect() as db:
+            db.execute("INSERT INTO tmdb_name_cache(media_type,tmdb_id,title,year,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(media_type,tmdb_id) DO UPDATE SET title=excluded.title,year=excluded.year,updated_at=excluded.updated_at", (media_type, int(tmdb_id), title, year, self.now()))
+            db.execute("UPDATE channel_messages SET matched_title=?,matched_year=?,updated_at=? WHERE media_type=? AND tmdb_id=?", (title, year, self.now(), media_type, int(tmdb_id)))
+            if self._fts_available:
+                rows = db.execute("SELECT rowid,title,matched_title,text,channel_id,message_id FROM channel_messages WHERE media_type=? AND tmdb_id=?", (media_type, int(tmdb_id))).fetchall()
+                for row in rows:
+                    db.execute("DELETE FROM channel_message_fts WHERE rowid=?", (row["rowid"],))
+                    db.execute("INSERT INTO channel_message_fts(rowid,title,matched_title,text,channel_id,message_id) VALUES(?,?,?,?,?,?)", tuple(row))
+
+    def find_tmdb_matches_by_title(self, title: str) -> list[dict[str, Any]]:
+        """List TMDB IDs attached to an exact canonical channel title."""
+        with self._lock, self.connect() as db:
+            rows = db.execute(
+                "SELECT DISTINCT tmdb_id, media_type, matched_title FROM channel_messages "
+                "WHERE tmdb_id IS NOT NULL AND matched_title=? ORDER BY tmdb_id",
+                (str(title or '').strip(),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def find_tmdb_by_title(self, title: str) -> dict[str, Any] | None:
+        """Resolve a legacy whitelist title only when channel matches identify one TMDB item."""
+        matches = self.find_tmdb_matches_by_title(title)
+        return matches[0] if len(matches) == 1 else None
+
+    def search_resource_groups(self, query: str, active_channels: list[str] | None, tmdb_id: int | None = None, limit: int = 100, include_unmatched: bool = False) -> list[dict[str, Any]]:
+        active = [str(x) for x in active_channels] if active_channels is not None else None
+        if active_channels is not None and not active: return []
+        clauses = ["m.link_status != 'invalid'"]
+        args: list[Any] = []
+        if active is not None:
+            marks = ",".join("?" for _ in active)
+            clauses.insert(0, f"m.channel_id IN ({marks})")
+            args.extend(active)
+        if not include_unmatched:
+            clauses.extend(["m.tmdb_id IS NOT NULL", "m.matched_title IS NOT NULL", "trim(m.matched_title) != ''"])
+        if tmdb_id is None and query.strip().isdigit():
+            tmdb_id = int(query.strip())
+        if tmdb_id:
+            clauses.append("m.tmdb_id=?"); args.append(int(tmdb_id))
+        if query.strip() and not tmdb_id:
+            cleaned = query.strip()
+            if self._fts_available and len(cleaned) >= 3:
+                clauses.append("m.rowid IN (SELECT rowid FROM channel_message_fts WHERE channel_message_fts MATCH ?)")
+                args.append('"' + cleaned.replace('"', '""') + '"')
+            else:
+                clauses.append("(m.title LIKE ? OR m.matched_title LIKE ? OR m.text LIKE ?)")
+                needle=f"%{cleaned}%"; args.extend([needle,needle,needle])
+        sql = f"SELECT m.*,s.title AS channel_title FROM channel_messages m LEFT JOIN channel_sync_state s ON s.channel_id=m.channel_id WHERE {' AND '.join(clauses)} ORDER BY COALESCE(m.date,'') DESC,m.message_id DESC LIMIT ?"
+        args.append(max(1,min(int(limit),500)))
+        with self._lock, self.connect() as db:
+            rows=[dict(row) for row in db.execute(sql,args).fetchall()]
+        groups: dict[str,dict[str,Any]]={}
+        for row in rows:
+            key=str(row.get("tmdb_id") or normalize_search_name(row.get("matched_title") or row.get("title")))
+            group=groups.get(key)
+            if group is None:
+                group={"tmdb_id":row.get("tmdb_id"),"media_type":row.get("media_type"),"title":row.get("matched_title") or row.get("title") or "未命名资源","year":row.get("matched_year") or "","poster_url":row.get("poster_url") or "","rating":row.get("rating"),"share_count":0,"latest_time":row.get("date") or row.get("created_at"),"channels":[],"items":[]}
+                groups[key]=group
+            group["share_count"]+=1
+            if str(row.get("date") or "")>str(group.get("latest_time") or ""): group["latest_time"]=row.get("date")
+            if row.get("channel_id") not in group["channels"]: group["channels"].append(row.get("channel_id"))
+            group["items"].append({"id":row.get("message_id"),"message_id":row.get("message_id"),"channel_id":row.get("channel_id"),"channel_title":row.get("channel_title") or row.get("channel_id"),"title":row.get("title"),"matched_title":row.get("matched_title"),"matched_year":row.get("matched_year"),"date":row.get("date"),"link":row.get("link"),"link_type":row.get("link_type"),"extract_code":row.get("extract_code"),"tmdb_id":row.get("tmdb_id"),"media_type":row.get("media_type"),"poster_url":row.get("poster_url"),"rating":row.get("rating"),"text":row.get("text")})
+        return sorted(groups.values(),key=lambda item:str(item.get("latest_time") or ""),reverse=True)
+
+    def unmatched_title_groups(self, limit: int = 500) -> list[dict[str, Any]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute("SELECT channel_id,message_id,title,text,link,link_type,extract_code,date FROM channel_messages WHERE tmdb_id IS NULL AND link_status!='invalid' ORDER BY message_id DESC LIMIT ?", (max(1,min(limit,5000)),)).fetchall()
+        groups: dict[str,dict[str,Any]]={}
+        for row in rows:
+            item=dict(row)
+            title=normalize_search_name(item.get("title") or "")
+            if not title: continue
+            group=groups.setdefault(title,{"title":item.get("title") or "","message_refs":[]})
+            group["message_refs"].append((str(item["channel_id"]),int(item["message_id"])))
+        return list(groups.values())
+
+    def apply_tmdb_match(self, refs: list[tuple[str,int]], matched: dict[str,Any]) -> int:
+        if not refs: return 0
+        count=0
+        with self._lock, self.connect() as db:
+            for channel_id,message_id in refs:
+                if matched.get("match_status") == "needs_confirmation":
+                    cursor=db.execute("UPDATE channel_messages SET matched_title='',matched_year='',tmdb_id=NULL,media_type=NULL,poster_url='',rating=NULL,match_status='needs_confirmation',match_reason=?,match_candidates=?,updated_at=? WHERE channel_id=? AND message_id=? AND tmdb_id IS NULL", (str(matched.get("match_reason") or "同名版本待确认"), json.dumps(matched.get("match_candidates") or [], ensure_ascii=False), self.now(), channel_id, message_id))
+                else:
+                    if not matched.get("tmdb_id"): continue
+                    cursor=db.execute("UPDATE channel_messages SET matched_title=?,matched_year=?,tmdb_id=?,media_type=?,poster_url=?,rating=?,match_status='matched',match_reason='',match_candidates='[]',updated_at=? WHERE channel_id=? AND message_id=? AND tmdb_id IS NULL", (matched.get("title") or "", matched.get("year") or "", int(matched["tmdb_id"]), matched.get("media_type"), matched.get("poster_url") or "", matched.get("rating"), self.now(), channel_id, message_id))
+                count+=cursor.rowcount
+                if cursor.rowcount and self._fts_available:
+                    row=db.execute("SELECT rowid,title,matched_title,text,channel_id,message_id FROM channel_messages WHERE channel_id=? AND message_id=?",(channel_id,message_id)).fetchone()
+                    db.execute("DELETE FROM channel_message_fts WHERE rowid=?",(row["rowid"],))
+                    db.execute("INSERT INTO channel_message_fts(rowid,title,matched_title,text,channel_id,message_id) VALUES(?,?,?,?,?,?)",tuple(row))
+        return count
+
+    def resources_for_tmdb(self, tmdb_id: int, active_channels: list[str] | None = None) -> list[dict[str, Any]]:
+        return [row for group in self.search_resource_groups("", active_channels, tmdb_id=tmdb_id, limit=500) for row in group["items"]]
+
+    def list_messages_after(self, channel_id: str, message_id: int, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute(
+                "SELECT * FROM channel_messages WHERE channel_id=? AND message_id>? AND tmdb_id IS NOT NULL AND link_status!='invalid' ORDER BY message_id ASC LIMIT ?",
+                (str(channel_id), int(message_id), max(1, min(int(limit), 500))),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_recent(self, channel_id: str | None = None, limit: int = 100, link_type: str | None = None) -> list[dict[str, Any]]:
+        where = "WHERE tmdb_id IS NOT NULL AND link_status != 'invalid'"
+        args: list[Any] = []
+        if channel_id:
+            where += " AND channel_id=?"; args.append(channel_id)
+        if link_type:
+            where += " AND link_type=?"; args.append(link_type)
+        with self._lock, self.connect() as db:
+            rows = db.execute(f"SELECT * FROM channel_messages {where} ORDER BY COALESCE(date,'') DESC, message_id DESC LIMIT ?", [*args, max(1, min(limit, 500))]).fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_message(self, channel_id: str, message_id: int) -> bool:
+        with self._lock, self.connect() as db:
+            if self._fts_available:
+                db.execute("DELETE FROM channel_message_fts WHERE rowid IN (SELECT rowid FROM channel_messages WHERE channel_id=? AND message_id=?)", (str(channel_id), int(message_id)))
+            result = db.execute("DELETE FROM channel_messages WHERE channel_id=? AND message_id=?", (str(channel_id), int(message_id)))
+            db.execute("UPDATE channel_sync_state SET stored_count=(SELECT COUNT(*) FROM channel_messages WHERE channel_id=?) WHERE channel_id=?", (str(channel_id), str(channel_id)))
+            return result.rowcount > 0
+
+    def get_sync(self, channel_id: str) -> dict[str, Any]:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT * FROM channel_sync_state WHERE channel_id=?", (str(channel_id),)).fetchone()
+        return dict(row) if row else {"channel_id": channel_id, "oldest_message_id": 0, "newest_message_id": 0, "stored_count": 0, "backfill_complete": False, "last_sync_at": None, "last_error": "", "title": "", "username": ""}
+
+    def update_sync(self, channel_id: str, **fields: Any) -> None:
+        allowed = {"oldest_message_id", "newest_message_id", "stored_count", "backfill_complete", "last_sync_at", "last_error", "title", "username"}
+        fields = {k: v for k, v in fields.items() if k in allowed}
+        if not fields: return
+        with self._lock, self.connect() as db:
+            db.execute("INSERT INTO channel_sync_state(channel_id) VALUES(?) ON CONFLICT(channel_id) DO NOTHING", (str(channel_id),))
+            db.execute(f"UPDATE channel_sync_state SET {','.join(f'{k}=?' for k in fields)} WHERE channel_id=?", [*fields.values(), str(channel_id)])
+
+    def stats(self, channel_id: str) -> dict[str, Any]:
+        return self.get_sync(channel_id)

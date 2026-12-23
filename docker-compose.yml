@@ -1,0 +1,33 @@
+services:
+  horizon:
+    build: .
+    container_name: horizon
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8000"
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      TTD_BASE_URL: ${TTD_BASE_URL:-http://ttd:12366}
+      TTD_API_TOKEN: ${TTD_API_TOKEN:-}
+      TTD_USERNAME: ${TTD_USERNAME:-}
+      TTD_PASSWORD: ${TTD_PASSWORD:-}
+      GOPEED_BASE_URL: ${GOPEED_BASE_URL:-http://gopeed:9999}
+      GOPEED_TOKEN: ${GOPEED_TOKEN:-}
+      PLUGIN_DATA_DIR: ${PLUGIN_DATA_DIR:-/data}
+      TTD_DB_DIR: ${TTD_DB_DIR:-/ttd-db}
+      MOCK_DATA: ${MOCK_DATA:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      CD2_GRPC_TARGET: ${CD2_GRPC_TARGET:-clouddrive2:19798}
+      CD2_TOKEN_FILE: /secrets/cd2_api_token
+      CHANNEL_DB_FILE: ${CHANNEL_DB_FILE:-/secrets/channel_messages.db}
+      DOWNLOADS_DIR: ${DOWNLOADS_DIR:-/app/Downloads}
+      CD2_DOWNLOADS_PATH: ${CD2_DOWNLOADS_PATH:-/app/Downloads}
+    volumes:
+      - ${PLUGIN_DATA_HOST_PATH:-./mock-data}:/data
+      - ${TTD_DB_HOST_PATH:-./mock-data}:/ttd-db:ro
+      - ${DOWNLOADS_HOST_PATH:-./downloads}:/app/Downloads
+      - horizon-secrets:/secrets
+
+volumes:
+  horizon-secrets:

@@ -1,0 +1,8 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+httpx==0.28.1
+itsdangerous==2.2.0
+telethon==1.46.0
+python-socks[asyncio]==2.7.1
+grpcio==1.71.0
+protobuf==5.29.5
