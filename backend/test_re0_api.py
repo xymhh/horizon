@@ -484,3 +484,77 @@ class EpisodeFileTransferTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TaskCenterApiTests(unittest.TestCase):
+    def setUp(self):
+        self.old = (main.ADMIN_PASSWORD, main.MOCK_DATA, main.CHANNEL_DB)
+        main.ADMIN_PASSWORD = "task-center-test"
+        main.MOCK_DATA = False
+        self.temp = tempfile.TemporaryDirectory()
+        from backend.channel_db import ChannelDatabase
+        main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "tasks.sqlite")
+        self.client = TestClient(main.app)
+        self.assertEqual(self.client.post("/api/login", json={"credential": "task-center-test"}).status_code, 200)
+
+    def tearDown(self):
+        main.ADMIN_PASSWORD, main.MOCK_DATA, main.CHANNEL_DB = self.old
+        self.temp.cleanup()
+
+    def test_task_center_groups_active_tasks_and_hides_done(self):
+        from unittest.mock import AsyncMock, patch
+        rows = [
+            {"id": "d1", "tmdb_id": 11, "media_type": "tv", "title": "旧标题", "status": "downloading", "_kind": "download", "season": 1, "episode": 2, "planned_name": "old.mkv"},
+            {"id": "d2", "tmdb_id": 12, "media_type": "tv", "status": "pending_download", "_kind": "download", "planned_name": "wait.mkv"},
+            {"id": "u1", "tmdb_id": 13, "media_type": "movie", "status": "uploading", "_kind": "upload", "planned_name": "upload.mkv"},
+            {"id": "f1", "tmdb_id": 14, "media_type": "movie", "status": "failed", "_kind": "download", "error": "network"},
+            {"id": "done", "tmdb_id": 15, "media_type": "movie", "status": "done", "_kind": "download"},
+        ]
+        async def metadata(item, image_base="https://image.tmdb.org/t/p"):
+            return {"tmdb_id": item["tmdb_id"], "media_type": item["media_type"], "title": f"规范-{item['tmdb_id']}", "year": "2024", "poster_url": f"poster-{item['tmdb_id']}"}
+        async def missing(media_type, media_id):
+            return {"configured": True, "matched": True, "missing": [{"season": 1, "episode": 99}], "count": 1}
+        with patch.object(main, "get_queues_data", AsyncMock(return_value={"download": rows, "upload": rows})), \
+             patch.object(main, "get_task_center_media_metadata", metadata), \
+             patch.object(main, "get_emby_missing_data", missing), \
+             patch.object(main, "get_cd2_task_center_items", AsyncMock(return_value=[])):
+            download = self.client.get("/api/tasks?group=download&page=1&page_size=10")
+            upload = self.client.get("/api/tasks?group=upload&page=1&page_size=10")
+            failed = self.client.get("/api/tasks?group=failed&page=1&page_size=10")
+        self.assertEqual(download.status_code, 200, download.text)
+        self.assertEqual([item["id"] for item in download.json()["items"]], ["d1", "d2"])
+        self.assertEqual([item["status_label"] for item in download.json()["items"]], ["下载中", "排队中"])
+        self.assertEqual(download.json()["items"][0]["title"], "规范-11")
+        self.assertEqual(download.json()["items"][0]["missing_count"], 1)
+        self.assertEqual([item["id"] for item in upload.json()["items"]], ["u1"])
+        self.assertEqual([item["id"] for item in failed.json()["items"]], ["f1"])
+
+    def test_task_center_caps_page_size_and_deduplicates_same_episode(self):
+        from unittest.mock import AsyncMock, patch
+        rows = [
+            {"id": "plugin", "tmdb_id": 20, "media_type": "tv", "season": 1, "episode": 3, "status": "downloading", "_kind": "download", "planned_name": "show.mkv"},
+            {"id": "owned", "task_id": "owned", "tmdb_id": 20, "media_type": "tv", "season": 1, "episode": 3, "status": "downloading", "_kind": "download", "planned_name": "show.mkv", "gopeed_task_id": "gopeed"},
+        ] + [
+            {"id": f"x{i}", "tmdb_id": 30 + i, "media_type": "movie", "status": "failed", "_kind": "download", "planned_name": f"x{i}.mkv"}
+            for i in range(12)
+        ]
+        with patch.object(main, "get_queues_data", AsyncMock(return_value={"download": rows, "upload": rows})), \
+             patch.object(main, "get_task_center_media_metadata", AsyncMock(return_value={})), \
+             patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": False, "missing": []})), \
+             patch.object(main, "get_cd2_task_center_items", AsyncMock(return_value=[])):
+            page = self.client.get("/api/tasks?group=failed&page=2&page_size=100")
+            download = self.client.get("/api/tasks?group=download&page=1&page_size=10")
+        self.assertEqual(page.status_code, 200, page.text)
+        self.assertEqual(page.json()["page_size"], 10)
+        self.assertEqual(page.json()["total"], 12)
+        self.assertEqual(len(page.json()["items"]), 2)
+        self.assertEqual(download.json()["total"], 1)
+        self.assertEqual(len(download.json()["items"]), 1)
+
+    def test_task_center_metadata_fills_poster_when_cached_title_has_none(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        item = {"tmdb_id": 123, "media_type": "tv", "title": "旧标题"}
+        with patch.object(main, "canonical_match_for_existing", AsyncMock(return_value={"tmdb_id": 123, "media_type": "tv", "title": "规范标题", "year": "2024", "poster_url": ""})), \
+             patch.object(main, "tmdb_request", AsyncMock(return_value=({"name": "规范标题", "first_air_date": "2024-01-01", "poster_path": "/poster.jpg"}, "https://image.tmdb.org/t/p"))):
+            metadata = asyncio.run(main.get_task_center_media_metadata(item))
+        self.assertEqual(metadata["poster_url"], "https://image.tmdb.org/t/p/w500/poster.jpg")

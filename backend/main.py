@@ -1766,6 +1766,175 @@ async def get_channels_data() -> dict[str, dict[str, Any]]:
     return merged
 
 
+TASK_CENTER_STATUS_LABELS = {
+    "downloading": "下载中", "pending_download": "排队中",
+    "uploading": "上传中", "pending_upload": "排队中", "failed": "失败",
+}
+
+
+def task_center_group(item: dict[str, Any]) -> str:
+    status = queue_status(item)
+    if status == "failed":
+        return "failed"
+    if status in {"uploading", "pending_upload"} or item.get("_kind") == "upload":
+        return "upload"
+    if status in {"downloading", "pending_download"}:
+        return "download"
+    return ""
+
+
+def task_center_identity(item: dict[str, Any]) -> str:
+    try:
+        tmdb_id = int(item.get("tmdb_id") or 0)
+    except (TypeError, ValueError):
+        tmdb_id = 0
+    try:
+        season = int(item.get("season") or item.get("season_number") or 0)
+        episode = int(item.get("episode") or item.get("episode_number") or 0)
+    except (TypeError, ValueError):
+        season, episode = 0, 0
+    if tmdb_id and (season or episode):
+        return f"tmdb:{tmdb_id}:s{season}:e{episode}"
+    filename = str(item.get("planned_name") or item.get("upload_name") or item.get("name") or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if filename:
+        return "file:" + re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", filename).casefold(), flags=re.UNICODE)
+    task_id = str(item.get("task_id") or item.get("id") or item.get("gopeed_task_id") or "").strip()
+    return "id:" + task_id if task_id else "fallback:" + re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(item.get("title") or "未命名任务")).casefold(), flags=re.UNICODE)
+
+
+def task_center_priority(item: dict[str, Any]) -> int:
+    if item.get("_source") == "CD2":
+        return 3
+    if item.get("_source") == "视界":
+        return 2
+    return 1
+
+
+async def get_cd2_task_center_items() -> list[dict[str, Any]]:
+    token = await asyncio.to_thread(cd2_client.read_token, CD2_TOKEN_FILE)
+    if not token:
+        return []
+    try:
+        raw_tasks = await asyncio.to_thread(cd2_client.get_upload_tasks, token)
+    except (grpc.RpcError, OSError, ValueError) as exc:
+        logging.warning("task center CD2 poll failed (%s)", type(exc).__name__)
+        return []
+    items: list[dict[str, Any]] = []
+    for raw in raw_tasks:
+        if not isinstance(raw, dict):
+            continue
+        raw_status = str(raw.get("status") or "").casefold()
+        if raw_status in {"done", "completed", "success", "finished"}:
+            status = "done"
+        elif raw_status in {"failed", "error", "fail"}:
+            status = "failed"
+        elif raw_status in {"pending", "queued", "waiting"}:
+            status = "pending_upload"
+        else:
+            status = "uploading"
+        items.append({
+            **raw, "id": raw.get("id") or raw.get("task_id") or raw.get("name"),
+            "name": raw.get("name") or raw.get("upload_name") or "未命名上传",
+            "planned_name": raw.get("name") or raw.get("upload_name") or "未命名上传",
+            "title": raw.get("title") or raw.get("series_name") or raw.get("name") or "未命名上传",
+            "size": raw.get("size") or raw.get("total_size") or 0,
+            "total_size": raw.get("size") or raw.get("total_size") or 0,
+            "transferred": raw.get("transferred") or raw.get("uploaded") or 0,
+            "status": status, "_kind": "upload", "_source": "CD2",
+        })
+    return items
+
+
+async def get_task_center_media_metadata(item: dict[str, Any], image_base: str = "https://image.tmdb.org/t/p") -> dict[str, Any]:
+    try:
+        tmdb_id = int(item.get("tmdb_id") or 0)
+    except (TypeError, ValueError):
+        tmdb_id = 0
+    media_type = str(item.get("media_type") or ("tv" if item.get("season") or item.get("episode") else "movie"))
+    if tmdb_id <= 0 or media_type not in {"tv", "movie"}:
+        return {}
+    matched = await canonical_match_for_existing({"tmdb_id": tmdb_id, "media_type": media_type, "poster_url": item.get("poster_url") or ""}, image_base)
+    if matched and not matched.get("poster_url"):
+        try:
+            payload, resolved_image_base = await tmdb_request(f"{media_type}/{tmdb_id}", {"language": "zh-CN"})
+            poster = tmdb_image_url(payload.get("poster_path"), resolved_image_base or image_base)
+            if poster:
+                matched = {**matched, "poster_url": poster}
+        except (HTTPException, TypeError, ValueError):
+            pass
+    return matched or {}
+
+
+async def get_task_center_items() -> list[dict[str, Any]]:
+    queues = await get_queues_data()
+    combined = [item for item in queues.get("download", []) if isinstance(item, dict)]
+    combined.extend(await get_cd2_task_center_items())
+    by_key: dict[str, dict[str, Any]] = {}
+    for raw in combined:
+        status = queue_status(raw)
+        if status == "done":
+            continue
+        group = task_center_group(raw)
+        if not group:
+            continue
+        item = {**raw, "status": status, "_task_group": group}
+        key = task_center_identity(item)
+        previous = by_key.get(key)
+        if not previous or task_center_priority(item) > task_center_priority(previous):
+            by_key[key] = item
+    return sorted(by_key.values(), key=lambda item: str(item.get("task_time") or item.get("created_at") or ""), reverse=True)
+
+
+@app.get("/api/tasks")
+async def task_center(request: Request, group: str = "download", page: int = 1, page_size: int = 10):
+    require_auth(request)
+    if group not in {"download", "upload", "failed"}:
+        raise HTTPException(status_code=400, detail="任务组只能是 download、upload 或 failed")
+    page_size = min(10, max(1, int(page_size or 10)))
+    page = max(1, int(page or 1))
+    active_items = await get_task_center_items()
+    counts = {name: sum(1 for item in active_items if item.get("_task_group") == name) for name in ("download", "upload", "failed")}
+    all_items = [item for item in active_items if item.get("_task_group") == group]
+    total = len(all_items)
+    pages = (total + page_size - 1) // page_size if total else 0
+    page = min(page, pages or 1)
+    visible = all_items[(page - 1) * page_size:page * page_size]
+    metadata_cache: dict[tuple[int, str], dict[str, Any]] = {}
+    missing_cache: dict[tuple[int, str], int | None] = {}
+    result: list[dict[str, Any]] = []
+    for raw in visible:
+        item = dict(raw)
+        try:
+            tmdb_id = int(item.get("tmdb_id") or 0)
+        except (TypeError, ValueError):
+            tmdb_id = 0
+        media_type = str(item.get("media_type") or ("tv" if item.get("season") or item.get("episode") else "movie"))
+        cache_key = (tmdb_id, media_type)
+        if tmdb_id > 0 and cache_key not in metadata_cache:
+            try:
+                metadata_cache[cache_key] = await get_task_center_media_metadata(item)
+            except (HTTPException, TypeError, ValueError):
+                metadata_cache[cache_key] = {}
+        metadata = metadata_cache.get(cache_key, {})
+        item["title"] = metadata.get("title") or item.get("title") or item.get("series_name") or item.get("planned_name") or item.get("name") or "未命名任务"
+        item["year"] = metadata.get("year") or item.get("year") or ""
+        item["poster_url"] = metadata.get("poster_url") or item.get("poster_url") or ""
+        item["media_type"] = metadata.get("media_type") or media_type
+        if item["media_type"] == "tv" and tmdb_id > 0 and cache_key not in missing_cache:
+            try:
+                missing = await get_emby_missing_data("tv", tmdb_id)
+                missing_cache[cache_key] = int(missing.get("count") or 0) if missing.get("configured") and missing.get("matched") and not missing.get("error") else None
+            except (HTTPException, TypeError, ValueError):
+                missing_cache[cache_key] = None
+        missing_count = missing_cache.get(cache_key)
+        if missing_count is not None:
+            item["missing_count"] = missing_count
+        item["status_label"] = TASK_CENTER_STATUS_LABELS.get(item["status"], item["status"])
+        item.pop("_task_group", None)
+        result.append(item)
+    return {"group": group, "page": page, "page_size": page_size, "total": total, "pages": pages, "counts": counts, "items": result}
+
+
 @app.get("/api/queues")
 async def queues(request: Request):
     require_auth(request)

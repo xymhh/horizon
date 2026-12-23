@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
   CircleAlert, CloudDownload, CloudUpload, Film, Heart, LoaderCircle, LockKeyhole,
@@ -16,6 +16,7 @@ import { Textarea } from "./components/ui/textarea";
 type Row = Record<string, any>;
 type Screen = "explore" | "channels" | "tasks" | "settings";
 type ExploreTab = "movie" | "tv" | "calendar" | "rankings";
+type TaskGroup = "download" | "upload" | "failed";
 const NAV: { id: Screen; label: string; icon: typeof Film }[] = [
   { id: "explore", label: "探索", icon: Search },
   { id: "channels", label: "频道", icon: Radio },
@@ -119,10 +120,9 @@ function App() {
   const [rematchResults, setRematchResults] = useState<Row[]>([]);
   const [rematching, setRematching] = useState(false);
   const [ignored, setIgnored] = useState<string[]>([]);
-  const [queues, setQueues] = useState<Row[]>([]);
-  const [cd2Tasks, setCd2Tasks] = useState<Row[]>([]);
-  const [taskStatus, setTaskStatus] = useState("全部");
-  const [expandedDone, setExpandedDone] = useState<string[]>([]);
+  const [taskGroup, setTaskGroup] = useState<TaskGroup>("download");
+  const [taskPage, setTaskPage] = useState(1);
+  const [taskData, setTaskData] = useState<Row>({ items: [], total: 0, pages: 0, counts: {} });
   const [settings, setSettings] = useState<Row>(EMPTY_SETTINGS);
   const [tokenSet, setTokenSet] = useState(false);
   const [tokenDraft, setTokenDraft] = useState("");
@@ -140,7 +140,6 @@ function App() {
   const [channelPages, setChannelPages] = useState(0);
   const [channelTotal, setChannelTotal] = useState(0);
   const [channelSync, setChannelSync] = useState<Row>({});
-  const [cd2Error, setCd2Error] = useState("");
   const [taskError, setTaskError] = useState("");
   const [transferStates, setTransferStates] = useState<Record<string, string>>({});
 
@@ -148,18 +147,23 @@ function App() {
   const loadSubscriptions = useCallback(async () => {
     try { const data = await api("/subscriptions"); setSubscribed(Array.isArray(data.items) ? data.items : String(data.subscription_whitelist || "").split(/\r?\n/).filter(Boolean).map((title: string) => ({ title }))); } catch { setSubscribed([]); }
   }, []);
-  const loadQueues = useCallback(async () => {
+  const loadQueues = useCallback(async (group: TaskGroup = taskGroup, page: number = taskPage) => {
     try {
-      const q = await api("/queues");
-      const base: Row[] = [...(q.download || []).map((x: Row) => ({ ...x, _kind: "download" })), ...(q.upload || []).map((x: Row) => ({ ...x, _kind: "upload" }))];
-      setQueues(base); setTaskError("");
+      const result = await api(`/tasks?group=${group}&page=${page}&page_size=10`);
+      const next = result || { items: [], total: 0, pages: 0, counts: {} };
+      setTaskData(previous => {
+        const oldItems = new Map<string, Row>((previous.items || []).map((item: Row) => [String(item.id || item.task_id || item.gopeed_task_id || item.planned_name), item] as [string, Row]));
+        const items = (next.items || []).map((item: Row) => {
+          const key = String(item.id || item.task_id || item.gopeed_task_id || item.planned_name);
+          const old = oldItems.get(key);
+          if (old && Object.keys(item).length === Object.keys(old).length && Object.keys(item).every(field => item[field] === old[field])) return old;
+          return old ? { ...old, ...item } : item;
+        });
+        return { ...next, items };
+      });
+      setTaskError("");
     } catch (e) { setTaskError((e as Error).message); }
-    try {
-      const result = await api("/cd2/uploads");
-      setCd2Tasks((result.tasks || []).map((x: Row) => ({ ...x, _kind: "upload", _source: "CD2", downloaded: x.transferred, total_size: x.size })));
-      setCd2Error(result.configured ? "" : "CD2 令牌尚未设置。到设置页填写令牌后可查看 CD2 实际传输状态。");
-    } catch (e) { setCd2Error((e as Error).message); }
-  }, []);
+  }, [taskGroup, taskPage]);
   const loadSettings = useCallback(async () => {
     try {
       const [data, token, integrationState] = await Promise.all([api("/settings"), api("/cd2/token"), api("/integrations")]);
@@ -203,10 +207,16 @@ function App() {
   useEffect(() => { api("/session").then(data => setLogged(!!data.authenticated)).catch(() => {}).finally(() => setSessionChecked(true)); }, []);
   useEffect(() => {
     if (!logged) return;
-    void loadSubscriptions(); void loadSettings(); void loadQueues(); void loadChannels();
-    const timer = window.setInterval(() => { void loadQueues(); void loadChannels(); }, 10000);
+    void loadSubscriptions(); void loadSettings(); void loadChannels();
+    const timer = window.setInterval(() => { void loadChannels(); }, 10000);
     return () => window.clearInterval(timer);
-  }, [logged, loadSubscriptions, loadSettings, loadQueues, loadChannels]);
+  }, [logged, loadSubscriptions, loadSettings, loadChannels]);
+  useEffect(() => {
+    if (!logged || screen !== "tasks") return;
+    void loadQueues();
+    const timer = window.setInterval(() => { void loadQueues(); }, 2000);
+    return () => window.clearInterval(timer);
+  }, [logged, screen, taskGroup, taskPage, loadQueues]);
   useEffect(() => { if (!logged || (exploreTab !== "movie" && exploreTab !== "tv")) return; const timer = window.setTimeout(() => void loadExplore(), search ? 300 : 0); return () => window.clearTimeout(timer); }, [logged, loadExplore, exploreTab, search]);
   useEffect(() => { if (!logged) return; if (exploreTab === "movie" || exploreTab === "tv") api(`/discover/genres?media_type=${exploreTab}`).then(x => setGenres(x.items || [])).catch(() => setGenres([])); else if (exploreTab === "calendar") void loadCalendar(); else void loadRankings(); }, [logged, exploreTab, loadCalendar, loadRankings]);
   useEffect(() => {
@@ -384,17 +394,12 @@ function App() {
   const rankItems: Row[] = selectedView?.items || [];
   const channel = channels[channelId];
   const visibleMessages = matchedMessages.filter((item: Row) => !ignored.includes(String(item.id)));
-  const taskRows = dedupeTasks([
-    ...queues.filter(x => x._kind === "download"),
-    ...queues.filter(x => x._kind === "upload" && !cd2Tasks.some(c => normalize(c.name) === normalize(x.planned_name || x.title))),
-    ...cd2Tasks,
-  ]);
-  const taskKeys = ["全部", "下载中", "排队下载", "上传中", "排队上传", "待确认", "已完成", "失败"];
-  const selectTaskStatus = (status: string) => setTaskStatus(status);
-  const statusFor = (item: Row) => item.status === "failed" ? "失败" : item.status === "done" ? "已完成" : item.status === "downloading" ? "下载中" : item.status === "uploading" ? "上传中" : item.status === "pending_download" ? "排队下载" : item.status === "pending_upload" ? "排队上传" : item.status === "waiting" ? "待确认" : String(item.status || "待确认");
-  const filteredTasks = taskRows.filter(x => taskStatus === "全部" || statusFor(x) === taskStatus);
-  const groupedTasks = groupTasks(filteredTasks);
-  const taskCounts = Object.fromEntries(taskKeys.map(k => [k, k === "全部" ? taskRows.length : taskRows.filter(x => statusFor(x) === k).length]));
+  const taskRows: Row[] = Array.isArray(taskData.items) ? taskData.items : [];
+  const taskGroups: { id: TaskGroup; label: string; icon: typeof CloudDownload }[] = [
+    { id: "download", label: "下载", icon: CloudDownload },
+    { id: "upload", label: "上传", icon: CloudUpload },
+    { id: "failed", label: "失败", icon: CircleAlert },
+  ];
 
   if (!sessionChecked) return <div className="boot-screen"><LoaderCircle className="animate-spin" />正在连接视界 Horizon</div>;
   if (!logged) return <main className="login-screen"><Card className="login-card"><CardContent>
@@ -432,9 +437,10 @@ function App() {
       </section>}
       {screen === "tasks" && <section className="tasks-screen">
         {taskError && <InlineMessage text={taskError} retry={()=>void loadQueues()} />}
-        {cd2Error && <InlineMessage text={cd2Error} retry={()=>void loadQueues()} />}
-        <div className="task-tabs" role="tablist" aria-label="任务状态">{taskKeys.map(k=><button type="button" role="tab" aria-selected={taskStatus===k} className={taskStatus===k?'active':''} key={k} onPointerUp={(event)=>{ event.preventDefault(); selectTaskStatus(k); }} onClick={()=>selectTaskStatus(k)}>{k}<span>{taskCounts[k]}</span></button>)}</div>
-        {groupedTasks.length ? <div className="task-groups">{groupedTasks.map(group=><CompletedGroup key={group.key} group={group} expanded={expandedDone.includes(group.key)} toggle={()=>setExpandedDone(x=>x.includes(group.key)?x.filter(k=>k!==group.key):[...x,group.key])} onConfirmMatch={(item,candidate)=>void channelActionForTaskMatch(item,candidate)} />)}</div> : <EmptyState title={taskStatus === "已完成" ? "暂无已完成任务" : "暂无任务"} detail={taskStatus === "已完成" ? "任务完成后会按剧集归档显示。" : "任务队列有更新时会显示在这里。"} />}
+        <div className="task-center-header"><div><p className="eyebrow">实时任务</p><h1>任务中心</h1><span>只显示正在下载、上传和失败的任务</span></div><div className="task-live"><i />每 2 秒更新</div></div>
+        <div className="task-center-tabs" role="tablist" aria-label="任务分组">{taskGroups.map(group=>{const Icon=group.icon;return <button type="button" role="tab" aria-selected={taskGroup===group.id} className={taskGroup===group.id?"active":""} key={group.id} onClick={()=>{setTaskGroup(group.id);setTaskPage(1);}}><Icon aria-hidden="true"/><span>{group.label}</span><b>{Number(taskData.counts?.[group.id] || 0)}</b></button>;})}</div>
+        {taskRows.length ? <div className="task-center-list">{taskRows.map(item=><TaskCenterRow key={item.id || item.task_id || item.gopeed_task_id || item.planned_name} item={item} />)}</div> : <EmptyState title={`暂无${taskGroups.find(x=>x.id===taskGroup)?.label || ""}任务`} detail="任务状态变化后会自动出现在这里。" />}
+        {Number(taskData.pages || 0) > 1 && <div className="task-pagination"><Button variant="outline" size="sm" disabled={Number(taskData.page || taskPage) <= 1} onClick={()=>setTaskPage(x=>Math.max(1,x-1))}><ChevronLeft />上一页</Button><span>第 {Number(taskData.page || taskPage)} / {Number(taskData.pages)} 页</span><Button variant="outline" size="sm" disabled={Number(taskData.page || taskPage) >= Number(taskData.pages)} onClick={()=>setTaskPage(x=>x+1)}>下一页<ChevronRight /></Button></div>}
       </section>}
       {screen === "settings" && <form className="settings-screen" onSubmit={saveSettings}>
         {settingsError && <InlineMessage text={settingsError} retry={()=>void loadSettings()} />}
@@ -523,6 +529,25 @@ function groupTasks(items:Row[]) {
   }
   return [...map.values()].map(group=>({...group,items:group.items.sort((a,b)=>Number(a.season||0)-Number(b.season||0)||Number(a.episode||0)-Number(b.episode||0)||(Date.parse(String(a.task_time||""))||0)-(Date.parse(String(b.task_time||""))||0))})).sort((a,b)=>b.latestTime-a.latestTime||a.title.localeCompare(b.title,"zh-CN"));
 }
+const TaskCenterRow = memo(function TaskCenterRow({item}:{item:Row}) {
+  const status = String(item.status || "pending_download");
+  const active = status === "downloading" || status === "uploading";
+  const failed = status === "failed";
+  const progress = percent(item);
+  const episode = Number(item.season || 0) > 0 && Number(item.episode || 0) > 0 ? `S${String(item.season).padStart(2, "0")}E${String(item.episode).padStart(2, "0")}` : "电影";
+  const meta = [item.year, episode, item.missing_count != null ? `缺 ${item.missing_count} 集` : ""].filter(Boolean).join(" · ");
+  return <article className={`task-center-row ${failed ? "failed" : ""}`}>
+    <div className="task-center-poster">{item.poster_url ? <img src={item.poster_url} alt={`${item.title || "影视"}海报`} loading="lazy" /> : <Film aria-hidden="true" />}</div>
+    <div className="task-center-main">
+      <div className="task-center-head"><div><b title={item.title || "未命名任务"}>{item.title || "未命名任务"}</b><span>{meta || "媒体信息"}</span></div><span className={`task-center-status ${failed ? "danger" : status === "pending_download" || status === "pending_upload" ? "queued" : ""}`}>{item.status_label || statusText(status)}</span></div>
+      <div className="task-center-meta"><span>{size(item.total_size || item.size)}</span>{item._source && <span>{item._source}</span>}{item.speed > 0 && <span>{size(item.speed)}/s</span>}</div>
+      {active && <div className="task-center-progress"><Progress value={progress} /><span>{progress}% · {size(item.downloaded || item.transferred)} / {size(item.total_size || item.size)}</span></div>}
+      {status === "pending_download" && <small className="task-center-note">等待下载槽位</small>}
+      {status === "pending_upload" && <small className="task-center-note">等待上传槽位</small>}
+      {failed && <p className="task-error">{item.error || "任务失败"}</p>}
+    </div>
+  </article>;
+});
 function TaskCard({item,onConfirmMatch}:{item:Row;onConfirmMatch:(item:Row,candidate:Row)=>void}) { const status=item.status||"pending_download"; const failed=status==="failed"; const progress=percent(item); return <article className={`task-card ${failed?"failed":""}`}><div className="task-symbol">{item._kind==="upload"?<CloudUpload />:<CloudDownload />}</div><div className="task-main"><div className="task-head"><b>{item.planned_name||item.name||item.title||"未命名任务"}</b><span>{item._source || item.upload_channel || "TTD"}</span></div><div className="task-meta"><span>{size(item.size)}</span><span>{statusText(status)}</span>{item.speed>0&&<span>{size(item.speed)}/s</span>}</div>{(status==="downloading"||status==="uploading")&&<div className="task-progress"><Progress value={progress}/><small>{progress}% · {size(item.downloaded||item.transferred)} / {size(item.total_size||item.size)}</small></div>}{item._task_type === "match_confirmation" && <div className="task-match-candidates"><b>选择影视版本后才会下载</b>{(item.candidate_items || []).map((candidate:Row)=><button type="button" key={candidate.tmdb_id} onClick={()=>onConfirmMatch(item,candidate)}><span>{candidate.poster_url ? <img src={candidate.poster_url} alt=""/> : <Film/>}</span><strong>{candidate.title}</strong><small>{candidate.year || "年份未知"} · {candidate.media_label || "类型未知"}{candidate.episode_count ? ` · ${candidate.episode_count} 集` : ""}</small></button>)}</div>}{failed&&<p className="task-error">{item.error||"任务失败"}</p>}</div>{failed&&<button className="retry-button" onClick={()=>window.dispatchEvent(new CustomEvent("horizon-toast",{detail:"重试由任务执行端处理，当前没有可用重试接口"}))}>重试</button>}</article>; }
 function statusText(value:string){return ({downloading:"下载中",uploading:"上传中",pending_download:"排队下载",pending_upload:"排队上传",waiting:"待确认",done:"已完成",failed:"失败"} as Record<string,string>)[value]||value;}
 function CompletedGroup({group,expanded,toggle,onConfirmMatch}:{group:{key:string;title:string;items:Row[];latestTime:number};expanded:boolean;toggle:()=>void;onConfirmMatch:(item:Row,candidate:Row)=>void}) { const recent=group.latestTime?formatMessageTime(new Date(group.latestTime).toISOString()):""; return <article className="completed-group"><button type="button" className="completed-header" aria-expanded={expanded} onClick={toggle}><div className="completed-poster">{group.items[0]?.poster_url?<img src={group.items[0].poster_url} alt=""/>:<Film/>}</div><div><b>{group.title}</b><small>{group.items.length} 项{recent?` · 最近任务 ${recent}`:""}</small></div><ChevronDown className={expanded?"rotated":""}/></button>{expanded&&<div className="completed-items">{group.items.map((item,i)=><TaskCard key={item.id||item.gopeed_task_id||i} item={item} onConfirmMatch={onConfirmMatch}/>)}</div>}</article>; }
