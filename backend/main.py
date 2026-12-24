@@ -2400,13 +2400,28 @@ async def task_center(request: Request, group: str = "download", page: int = 1, 
     counts = {name: sum(1 for item in active_items if item.get("_task_group") == name) for name in ("download", "upload", "failed")}
     all_items = [item for item in active_items if item.get("_task_group") == group]
     total = len(all_items)
-    pages = (total + page_size - 1) // page_size if total else 0
+    # 分页按"展示单元"算:进行中每集一行,排队按剧整组折叠成一行(设计稿),
+    # 不能先按集分页再折叠,否则 90 集排队会被切成 9 页、每页只折 10 集。
+    running_statuses = {"downloading", "uploading", "pause", "paused", "failed"}
+    running = [item for item in all_items if str(item.get("status")) in running_statuses]
+    queued = [item for item in all_items if str(item.get("status")) not in running_statuses]
+    queued_groups: dict[str, list[dict[str, Any]]] = {}
+    for item in queued:
+        key = str(item.get("tmdb_id") or item.get("title") or item.get("planned_name") or "")
+        queued_groups.setdefault(key, []).append(item)
+    units: list[dict[str, Any]] = [{"_unit": "row", "item": item} for item in running]
+    for key, items in queued_groups.items():
+        if len(items) == 1:
+            units.append({"_unit": "row", "item": items[0]})
+        else:
+            units.append({"_unit": "group", "key": key, "items": items})
+    pages = (len(units) + page_size - 1) // page_size if units else 0
     page = min(page, pages or 1)
-    visible = all_items[(page - 1) * page_size:page * page_size]
+    visible_units = units[(page - 1) * page_size:page * page_size]
     metadata_cache: dict[tuple[int, str], dict[str, Any]] = {}
     missing_cache: dict[tuple[int, str], int | None] = {}
-    result: list[dict[str, Any]] = []
-    for raw in visible:
+
+    async def enrich(raw: dict[str, Any]) -> dict[str, Any]:
         item = dict(raw)
         try:
             tmdb_id = int(item.get("tmdb_id") or 0)
@@ -2435,9 +2450,42 @@ async def task_center(request: Request, group: str = "download", page: int = 1, 
             item["missing_count"] = missing_count
         item["status_label"] = TASK_CENTER_STATUS_LABELS.get(item["status"], item["status"])
         item.pop("_task_group", None)
-        result.append(item)
-    return {"group": group, "page": page, "page_size": page_size, "total": total, "pages": pages, "counts": counts, "items": result}
+        return item
 
+    compact_fields = ("id", "task_id", "gopeed_task_id", "title", "season", "episode", "size", "total_size", "status", "_source", "error")
+    result: list[dict[str, Any]] = []
+    for unit in visible_units:
+        if unit["_unit"] == "row":
+            row = await enrich(unit["item"])
+            row["_queued"] = str(row.get("status")) not in running_statuses
+            result.append(row)
+            continue
+        items = sorted(unit["items"], key=lambda x: (int(x.get("season") or 0), int(x.get("episode") or 0)))
+        head = await enrich(items[0])
+        episodes = [int(x.get("episode") or 0) for x in items if int(x.get("episode") or 0)]
+        result.append({
+            "_unit": "group", "key": unit["key"], "id": f"group:{unit['key']}",
+            "title": head["title"], "year": head.get("year") or "", "poster_url": head.get("poster_url") or "",
+            "tmdb_id": head.get("tmdb_id"), "media_type": head.get("media_type"),
+            "status": items[0].get("status"), "status_label": TASK_CENTER_STATUS_LABELS.get(str(items[0].get("status")), str(items[0].get("status"))),
+            "count": len(items),
+            "episode_min": min(episodes) if episodes else None,
+            "episode_max": max(episodes) if episodes else None,
+            "total_size": sum(int(x.get("total_size") or x.get("size") or 0) for x in items),
+            "items": [{**{field: x.get(field) for field in compact_fields},
+                       "status_label": TASK_CENTER_STATUS_LABELS.get(str(x.get("status")), str(x.get("status")))} for x in items],
+        })
+    summary = {
+        "download_speed": sum(int(x.get("speed") or 0) for x in active_items if str(x.get("status")) == "downloading"),
+        "upload_speed": sum(int(x.get("speed") or 0) for x in active_items if str(x.get("status")) == "uploading"),
+    }
+    try:
+        usage = shutil.disk_usage(DOWNLOADS_DIR)
+        summary["disk_free"] = usage.free
+        summary["disk_total"] = usage.total
+    except OSError:
+        pass
+    return {"group": group, "page": page, "page_size": page_size, "total": total, "units_total": len(units), "pages": pages, "counts": counts, "summary": summary, "items": result}
 
 def safe_gopeed_local_file(task: dict[str, Any], local_row: dict[str, Any] | None = None) -> Path | None:
     local = dict(local_row or {})

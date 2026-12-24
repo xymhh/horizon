@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useState, useRef } from "react";
 import {
   Activity, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
   CircleAlert, CloudDownload, CloudUpload, Film, Heart, LoaderCircle, LockKeyhole,
-  LogOut, MoreHorizontal, Pause, Play, Plus, Radio, RefreshCw, RotateCcw, Search, Settings2,
+  HardDrive, LogOut, MoreHorizontal, Pause, Play, Plus, Radio, RefreshCw, RotateCcw, Search, Settings2,
   SlidersHorizontal, Star, Trash2, Tv, X,
 } from "lucide-react";
 import { Badge } from "./components/ui/badge";
@@ -466,7 +466,7 @@ function App() {
       </section>}
       {screen === "tasks" && <section className="tasks-screen">
         {taskError && <InlineMessage text={taskError} retry={()=>void loadQueues()} />}
-        <div className="task-summary"><span><CloudDownload />{size(taskRows.filter(x=>x.status==="downloading").reduce((a,x)=>a+Number(x.speed||0),0))}/s</span><span><CloudUpload />{size(taskRows.filter(x=>x.status==="uploading").reduce((a,x)=>a+Number(x.speed||0),0))}/s</span><span className="task-live"><i />每 2 秒更新</span></div>
+        <div className="task-summary"><span><CloudDownload />{size(taskData.summary?.download_speed || 0)}/s</span><span><CloudUpload />{size(taskData.summary?.upload_speed || 0)}/s</span>{taskData.summary?.disk_free != null && <span><HardDrive />剩 {size(taskData.summary.disk_free)}</span>}<span className="task-live"><i />每 2 秒更新</span></div>
         <div className="task-bulk-actions">
           <Button variant="outline" size="sm" disabled={taskActionBusy} onClick={()=>void runTaskAction("pause_all")}><Pause data-icon="inline-start"/>全暂停</Button>
           <Button variant="outline" size="sm" disabled={taskActionBusy} onClick={()=>void runTaskAction("continue_all")}><Play data-icon="inline-start"/>全启动</Button>
@@ -528,24 +528,32 @@ function StatusLine({label,value}:{label:string;value:string}) { return <div cla
 function NumberSetting({label,value,set}:{label:string;value:unknown;set:(x:number)=>void}) { return <label className="setting-label">{label}<Input type="number" min="0" value={Number(value ?? 0)} onChange={e=>set(Math.max(0,Number(e.target.value)))} /></label>; }
 
 function renderTaskRows(rows:Row[], expanded:string, setExpanded:(x:string)=>void, busy:boolean, onAction:(a:string,ids?:string[],c?:boolean)=>Promise<void>) {
-  const active = rows.filter(x=>["downloading","uploading","pause","paused","failed"].includes(String(x.status)));
-  const queued = rows.filter(x=>!active.includes(x));
-  const groups = new Map<string,Row[]>();
-  queued.forEach(x=>{const k=String(x.tmdb_id||x.title||""); groups.set(k,[...(groups.get(k)||[]),x]);});
+  // 后端已按展示单元分页:进行中每集一行,排队整剧一个 group 单元。
+  const queuedCount=rows.reduce((a,u)=>a+(u._unit==="group"?Number(u.count||0):u._queued?1:0),0);
+  const runningCount=rows.filter(u=>u._unit!=="group"&&!u._queued).length;
+  let queuedHeaderShown=false;
   return <>
-    {active.map(item=><TaskCenterRow key={item.id||item.task_id||item.gopeed_task_id} item={item} busy={busy} onAction={onAction} />)}
-    {[...groups.entries()].map(([key,items])=>{
-      if(items.length===1) return <TaskCenterRow key={key} item={items[0]} busy={busy} onAction={onAction} />;
-      const first=items[0]; const open=expanded===key;
-      const eps=items.map(x=>Number(x.episode||0)).filter(Boolean).sort((a,b)=>a-b);
-      return <div className="task-fold" key={key}>
+    {runningCount>0 && <div className="task-section-head"><b>正在进行</b><span>{runningCount} 集</span></div>}
+    {rows.map(unit=>{
+      const header=(unit._unit==="group"||unit._queued)&&!queuedHeaderShown?(queuedHeaderShown=true,<div className="task-section-head" key="queued-head"><b>排队中</b><span>{queuedCount} 集 · 按剧折叠</span></div>):null;
+      if(unit._unit!=="group") return <>{header}<TaskCenterRow key={unit.id||unit.task_id||unit.gopeed_task_id} item={unit} busy={busy} onAction={onAction} /></>;
+      const key=String(unit.key||unit.id); const open=expanded===key;
+      const items:Row[]=Array.isArray(unit.items)?unit.items:[];
+      const ids=items.map(x=>String(x.gopeed_task_id||x.task_id||x.id)).filter(Boolean);
+      return <>{header}<div className="task-fold" key={key}>
         <button type="button" className="task-fold-head" aria-expanded={open} onClick={()=>setExpanded(open?"":key)}>
-          <span className="task-center-poster">{first.poster_url?<img src={first.poster_url} alt="" loading="lazy"/>:<Film/>}</span>
-          <span className="task-fold-copy"><b>{first.title||"未命名任务"}</b><small>排队 {items.length} 集{eps.length?` · E${eps[0]}–E${eps[eps.length-1]}`:""} · {size(items.reduce((a,x)=>a+Number(x.total_size||x.size||0),0))}</small></span>
-          <span className="task-center-status queued">排队中</span><ChevronDown className={open?"rotated":""}/>
+          <span className="task-center-poster">{unit.poster_url?<img src={unit.poster_url} alt="" loading="lazy"/>:<Film/>}</span>
+          <span className="task-fold-copy"><b>{unit.title||"未命名任务"}{unit.year?<em>{unit.year}</em>:null}</b><small>{unit.episode_min?<strong>E{unit.episode_min}–E{unit.episode_max}</strong>:null}{unit.episode_min?" · ":""}{unit.count} 集{Number(unit.total_size)>0?` · 约 ${size(unit.total_size)}`:""}</small></span>
+          <ChevronDown className={open?"rotated":""}/>
         </button>
-        {open && <div className="task-fold-body">{items.map(item=><TaskCenterRow key={item.id||item.task_id||item.gopeed_task_id} item={item} busy={busy} onAction={onAction} compact />)}</div>}
-      </div>;
+        {open && <div className="task-fold-body">
+          <div className="task-ep-chips">{items.slice(0,30).map(item=><span className="task-ep-chip" key={item.id||item.task_id||item.gopeed_task_id}>E{Number(item.episode||0)||"?"}</span>)}{items.length>30 && <span className="task-ep-chip more">+{items.length-30} 集</span>}</div>
+          <div className="task-fold-actions">
+            <button type="button" disabled={busy} onClick={()=>void onAction("continue",ids)}><Play/>优先下载整组</button>
+            <button type="button" disabled={busy} onClick={()=>{if(window.confirm(`删除《${unit.title||"整组"}》排队的 ${unit.count} 集及关联的本地下载文件？`)) void onAction("delete",ids,true);}}><Trash2/>删除整组</button>
+          </div>
+        </div>}
+      </div></>;
     })}
   </>;
 }

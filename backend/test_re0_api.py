@@ -749,6 +749,32 @@ class TaskCenterApiTests(unittest.TestCase):
         self.assertEqual(download.json()["total"], 1)
         self.assertEqual(len(download.json()["items"]), 1)
 
+    def test_task_center_folds_all_queued_episodes_into_one_group(self):
+        from unittest.mock import AsyncMock, patch
+        rows = [
+            {"id": "run1", "tmdb_id": 40, "media_type": "tv", "title": "凡人修仙传", "status": "downloading", "_kind": "download", "_source": "视界", "season": 1, "episode": 101, "speed": 1000, "planned_name": "e101.mkv"},
+        ] + [
+            {"id": f"q{i}", "task_id": f"q{i}", "tmdb_id": 40, "media_type": "tv", "title": "凡人修仙传", "status": "pending_download", "_kind": "download", "_source": "视界", "season": 1, "episode": i, "size": 100, "planned_name": f"e{i}.mkv"}
+            for i in range(102, 192)
+        ]
+        with patch.object(main, "get_owned_task_center_items", AsyncMock(return_value=rows)), \
+             patch.object(main, "get_task_center_media_metadata", AsyncMock(return_value={})), \
+             patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": False, "missing": []})), \
+             patch.object(main, "get_cd2_task_center_items", AsyncMock(return_value=[])):
+            page = self.client.get("/api/tasks?group=download&page=1&page_size=10")
+        self.assertEqual(page.status_code, 200, page.text)
+        data = page.json()
+        self.assertEqual(data["total"], 91)
+        self.assertEqual(data["pages"], 1)
+        self.assertEqual(len(data["items"]), 2)
+        self.assertEqual(data["items"][0]["id"], "run1")
+        group = data["items"][1]
+        self.assertEqual(group["_unit"], "group")
+        self.assertEqual(group["count"], 90)
+        self.assertEqual((group["episode_min"], group["episode_max"]), (102, 191))
+        self.assertEqual(len(group["items"]), 90)
+        self.assertEqual(data["summary"]["download_speed"], 1000)
+
     def test_task_center_joins_cd2_progress_to_owned_upload_episode(self):
         import asyncio
         from unittest.mock import AsyncMock, patch
