@@ -93,6 +93,16 @@ class ChannelDatabase:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS ttd_plugin_runs (
+                    request_key TEXT PRIMARY KEY,
+                    plugin_id TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending_reconciliation',
+                    job_id TEXT NOT NULL DEFAULT '',
+                    result_json TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_ttd_plugin_runs_status ON ttd_plugin_runs(plugin_id,status,created_at DESC);
                 CREATE TABLE IF NOT EXISTS media_transfer_tasks (
                     task_id TEXT PRIMARY KEY,
                     dedupe_key TEXT NOT NULL,
@@ -151,6 +161,11 @@ class ChannelDatabase:
             media_columns = {row[1] for row in db.execute("PRAGMA table_info(media_transfer_tasks)").fetchall()}
             if "gopeed_req" not in media_columns:
                 db.execute("ALTER TABLE media_transfer_tasks ADD COLUMN gopeed_req TEXT NOT NULL DEFAULT ''")
+            plugin_run_columns = {row[1] for row in db.execute("PRAGMA table_info(ttd_plugin_runs)").fetchall()}
+            if "job_id" not in plugin_run_columns:
+                db.execute("ALTER TABLE ttd_plugin_runs ADD COLUMN job_id TEXT NOT NULL DEFAULT ''")
+            if "result_json" not in plugin_run_columns:
+                db.execute("ALTER TABLE ttd_plugin_runs ADD COLUMN result_json TEXT NOT NULL DEFAULT ''")
             if "manual_transfer_requested" not in message_columns:
                 db.execute("ALTER TABLE channel_messages ADD COLUMN manual_transfer_requested INTEGER NOT NULL DEFAULT 0")
             db.execute(
@@ -301,6 +316,41 @@ class ChannelDatabase:
     def update_transfer_request(self, request_id: str, status: str, message: str = "") -> None:
         with self._lock,self.connect() as db:
             db.execute("UPDATE channel_transfer_requests SET status=?,message=?,updated_at=? WHERE request_id=?",(status,message,self.now(),request_id))
+
+    def reserve_ttd_plugin_run(self, plugin_id: str, request_key: str) -> dict[str, Any]:
+        """Persist an idempotency key before an external plugin run is submitted."""
+        now = self.now()
+        with self._lock, self.connect() as db:
+            row = db.execute(
+                "SELECT * FROM ttd_plugin_runs WHERE plugin_id=? AND status='pending_reconciliation' ORDER BY created_at DESC LIMIT 1",
+                (str(plugin_id),),
+            ).fetchone()
+            if row:
+                return dict(row)
+            db.execute(
+                "INSERT INTO ttd_plugin_runs(request_key,plugin_id,status,created_at,updated_at) VALUES(?,?,'pending_reconciliation',?,?)",
+                (str(request_key), str(plugin_id), now, now),
+            )
+            return dict(db.execute("SELECT * FROM ttd_plugin_runs WHERE request_key=?", (str(request_key),)).fetchone())
+
+    def mark_ttd_plugin_run_accepted(self, request_key: str, job_id: str = "", result_json: str = "") -> None:
+        with self._lock, self.connect() as db:
+            db.execute("UPDATE ttd_plugin_runs SET status='accepted',job_id=?,result_json=?,updated_at=? WHERE request_key=?", (str(job_id), str(result_json), self.now(), str(request_key)))
+
+    def list_pending_ttd_plugin_runs(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute("SELECT * FROM ttd_plugin_runs WHERE status='pending_reconciliation' ORDER BY created_at LIMIT ?", (max(1, min(int(limit), 500)),)).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_ttd_plugin_run(self, request_key: str) -> dict[str, Any] | None:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT * FROM ttd_plugin_runs WHERE request_key=?", (str(request_key),)).fetchone()
+        return dict(row) if row else None
+
+    def latest_ttd_plugin_run(self, plugin_id: str) -> dict[str, Any] | None:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT * FROM ttd_plugin_runs WHERE plugin_id=? AND status='pending_reconciliation' ORDER BY created_at DESC LIMIT 1", (str(plugin_id),)).fetchone()
+        return dict(row) if row else None
 
     def create_media_task(self, task: dict[str, Any]) -> bool:
         now = self.now()
