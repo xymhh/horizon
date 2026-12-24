@@ -3158,7 +3158,10 @@ async def calendar(request: Request):
 async def get_emby_missing_data(media_type: str, media_id: int) -> dict[str, Any]:
     if media_type != "tv":
         return {"configured": False, "missing": [], "count": 0}
-    env = await read_ttd_user_env()
+    # Horizon deployments commonly inject Emby credentials into the container
+    # environment. Keep user.env compatibility while allowing runtime env vars
+    # to provide the active connection settings.
+    env = {**await read_ttd_user_env(), **os.environ}
     base, api_key, user_id = emby_settings_from_env(env)
     if not base or not api_key:
         return {"configured": False, "missing": [], "count": 0}

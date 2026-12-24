@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 import backend.main as main
@@ -986,6 +988,44 @@ class EmbyAliasAndAiSettingsTests(unittest.TestCase):
             "ENV_115_ORGANIZE_STRM_EMBY_API_KEY": "legacy-key",
             "ENV_115_ORGANIZE_STRM_EMBY_USER_ID": "legacy-user",
         }), ("http://legacy:8096", "legacy-key", "legacy-user"))
+
+    def test_emby_missing_uses_container_environment_credentials(self):
+        calls = []
+        transport = httpx.MockTransport(lambda request: self._emby_mock_response(request, calls))
+        real_async_client = httpx.AsyncClient
+
+        def client_factory(*args, **kwargs):
+            return real_async_client(*args, transport=transport, **kwargs)
+
+        async def fake_read_user_env():
+            return {"ENV_TMDB_API_KEY": "tmdb-key"}
+
+        async def fake_tmdb_request(path, params=None):
+            self.assertEqual(path, "tv/42")
+            return ({"seasons": [{"season_number": 1, "episode_count": 3}]}, "")
+
+        with patch.dict("os.environ", {"EMBY_HOST": "http://embyserver:8096", "EMBY_API_KEY": "emby-key"}), \
+             patch.object(main, "read_ttd_user_env", fake_read_user_env), \
+             patch.object(main, "tmdb_request", fake_tmdb_request), \
+             patch.object(main.httpx, "AsyncClient", side_effect=client_factory):
+            result = asyncio.run(main.get_emby_missing_data("tv", 42))
+
+        self.assertTrue(result["configured"])
+        self.assertTrue(result["matched"])
+        self.assertEqual(result["missing"], [{"season": 1, "episode": 3}])
+        self.assertTrue(calls[0]["url"].startswith("http://embyserver:8096/Items?"))
+        self.assertEqual(calls[0]["token"], "emby-key")
+        self.assertTrue(calls[1]["url"].startswith("http://embyserver:8096/Shows/series-42/Episodes?"))
+
+    @staticmethod
+    def _emby_mock_response(request, calls):
+        calls.append({"url": str(request.url), "token": request.headers.get("x-emby-token")})
+        if request.url.path == "/Items":
+            return httpx.Response(200, json={"Items": [{"Id": "series-42", "ProviderIds": {"Tmdb": "42"}}]})
+        return httpx.Response(200, json={"Items": [
+            {"ParentIndexNumber": 1, "IndexNumber": 1},
+            {"ParentIndexNumber": 1, "IndexNumber": 2},
+        ]})
 
     def test_channel_title_cleanup_removes_variety_episode_date_and_subtitle(self):
         cases = {
