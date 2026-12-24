@@ -608,11 +608,38 @@ _TASK_CREATE_LOCK = asyncio.Lock()
 _EPISODE_START_LOCK = asyncio.Lock()
 _TASK_WORKER: asyncio.Task | None = None
 EPISODE_COMPARE_WINDOW_SECONDS = 300
+_CN_NUMERALS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_SEASON_TOKEN = r"(?:\d{1,2}|[一二两三四五六七八九十]{1,3})"
 _EPISODE_PATTERNS = (
     re.compile(r"(?i)s(?P<season>\d{1,2})\s*e(?:p)?(?P<episode>\d{1,4})"),
-    re.compile(r"(?i)(?:第\s*(?P<season>\d{1,2})\s*季\s*)?第\s*(?P<episode>\d{1,4})\s*集"),
+    re.compile(rf"(?i)(?:第\s*(?P<season>{_SEASON_TOKEN})\s*季\s*)?第\s*(?P<episode>\d{{1,4}})\s*[集话]"),
     re.compile(r"(?i)(?:^|\s)ep?\s*(?P<episode>\d{1,4})(?:$|\s)") ,
 )
+
+
+def _season_number(token: Any) -> int:
+    """Convert an Arabic or Chinese season token (2 / 二 / 十二) to int, 0 if invalid."""
+    text = str(token or "").strip()
+    if text.isdigit():
+        return int(text)
+    if not text or any(ch not in _CN_NUMERALS and ch != "十" for ch in text):
+        return 0
+    if "十" in text:
+        tens, _, ones = text.partition("十")
+        return (_CN_NUMERALS.get(tens, 1) if tens else 1) * 10 + (_CN_NUMERALS.get(ones, 0) if ones else 0)
+    return _CN_NUMERALS.get(text, 0) if len(text) == 1 else 0
+
+
+def parse_title_season(title: str) -> int:
+    """Season declared by a channel/message title, e.g. 第二季 / 第2季 / Season 2 / S02. 0 if none."""
+    text = unicodedata.normalize("NFKC", str(title or ""))
+    match = re.search(rf"第\s*({_SEASON_TOKEN})\s*季", text)
+    if match:
+        return _season_number(match.group(1))
+    match = re.search(r"(?i)(?:season|s)\s*(\d{1,2})(?!\d)", text)
+    if match:
+        return int(match.group(1))
+    return 0
 
 
 def parse_media_episode(title: str) -> tuple[int, int]:
@@ -621,7 +648,9 @@ def parse_media_episode(title: str) -> tuple[int, int]:
         match = pattern.search(text)
         if match:
             try:
-                season = int(match.groupdict().get("season") or 1)
+                # Season 0 means "not stated"; callers apply title/folder hints
+                # instead of silently assuming season 1.
+                season = _season_number(match.groupdict().get("season"))
                 episode = int(match.groupdict().get("episode") or 0)
             except (TypeError, ValueError):
                 continue
@@ -636,12 +665,19 @@ def parse_media_episode(title: str) -> tuple[int, int]:
     return 0, 0
 
 
-def parse_resolved_episode_file(file: dict[str, Any]) -> tuple[int, int]:
-    """Parse a season and episode from a resolved share file's name or path."""
+def parse_resolved_episode_file(file: dict[str, Any], title_season_hint: int = 0) -> tuple[int, int]:
+    """Parse a season and episode from a resolved share file's name or path.
+
+    Season precedence: explicit season in the file name, then a season folder
+    in the path, then the season declared by the channel message title
+    (e.g. 第二季), and only then season 1. Share files often carry no season
+    at all (01-第1话.mp4), so defaulting straight to 1 misfiles season 2+.
+    """
     values = [unicodedata.normalize("NFKC", str(file.get(key) or "")).replace("\\", "/") for key in ("name", "path")]
     combined = "/".join(values)
-    season_hint_match = re.search(r"(?i)(?:^|[/\s])(?:s|season|第)\s*(\d{1,2})\s*(?:季)?(?:[/\s]|$)", combined)
-    season_hint = int(season_hint_match.group(1)) if season_hint_match else 1
+    season_hint_match = re.search(rf"(?i)(?:^|[/\s])(?:s|season)\s*(\d{{1,2}})(?:[/\s]|$)|第\s*({_SEASON_TOKEN})\s*季", combined)
+    folder_season = _season_number(season_hint_match.group(1) or season_hint_match.group(2)) if season_hint_match else 0
+    season_hint = folder_season or int(title_season_hint or 0) or 1
     numeric_episode: int | None = None
     for text in values:
         for component in reversed([part for part in text.split("/") if part]):
@@ -1003,6 +1039,7 @@ async def enqueue_episode_share(
     *, source_url: str, title: str, tmdb_id: int, year: str, channel_id: str,
     message_id: int | None, source: str, resolved_files: list[dict[str, Any]],
     emby_missing: set[tuple[int, int]] | None | object = _FETCH_EMBY_MISSING,
+    season_hint: int = 0,
 ) -> dict[str, Any]:
     if emby_missing is _FETCH_EMBY_MISSING:
         emby_missing = await require_emby_missing(tmdb_id)
@@ -1016,7 +1053,7 @@ async def enqueue_episode_share(
     # waiting in the five-minute comparison window for the same tmdb/season/episode.
     largest: dict[tuple[int, int], dict[str, Any]] = {}
     for file in resolved_files:
-        season, episode = parse_resolved_episode_file(file)
+        season, episode = parse_resolved_episode_file(file, season_hint)
         if episode <= 0:
             continue
         key = (season, episode)
@@ -1094,6 +1131,9 @@ async def create_media_transfer_task(
         source_url = urllib.parse.urlunparse(parsed._replace(query=urllib.parse.urlencode(query)))
     if not season and not episode:
         season, episode = parse_media_episode(title)
+    # Season declared by the caller/title (第二季) must reach episode enqueue;
+    # share file names often have no season and would default to season 1.
+    season_hint = int(season or 0) or parse_title_season(title)
     tmdb_id = int(tmdb_id or 0)
     key = task_dedupe_key(tmdb_id, media_type, season, episode, source_url)
     async with _TASK_CREATE_LOCK:
@@ -1107,6 +1147,7 @@ async def create_media_transfer_task(
                 result = await enqueue_episode_share(
                     source_url=source_url, title=title, tmdb_id=tmdb_id, year=year, channel_id=channel_id,
                     message_id=message_id, source=source, resolved_files=files, emby_missing=emby_missing,
+                    season_hint=season_hint,
                 )
                 return {"task_id": "", "source_url": source_url, "title": title, "tmdb_id": tmdb_id,
                         "media_type": "tv", "status": "queued", "duplicate": False, **result}
@@ -1566,6 +1607,8 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
         if tmdb_id <= 0 or tmdb_id not in subscribed_ids:
             continue
         season, episode = parse_media_episode(str(row.get("title") or ""))
+        # matched_title strips 第二季 etc.; keep the raw title's season.
+        season = season or parse_title_season(str(row.get("title") or ""))
         media_type = str(row.get("media_type") or "")
         if media_type != "tv":
             allowed, reason = await task_embl_missing_gate(tmdb_id, media_type, season, episode)
@@ -4115,7 +4158,8 @@ async def channel_actions(request: Request):
             await save_canonical_subscriptions(subscription_state, entries, current)
         task = await create_media_transfer_task(
             source_url=url, title=title, tmdb_id=tmdb_id, media_type=str(message.get("media_type") or ""),
-            year=str(message.get("matched_year") or ""), channel_id=channel_id, message_id=int(message_id), source="telegram",
+            year=str(message.get("matched_year") or ""), season=parse_title_season(str(message.get("title") or "")),
+            channel_id=channel_id, message_id=int(message_id), source="telegram",
         )
         response = {"ok": True, "action": action, "title": title, "subscribed": True, "queued": True, "task": task, "status": "queued", "message": "已加入视界下载队列，正在处理"}
         for field in ("created_count", "skipped_count", "created_episodes", "skipped_episodes"):

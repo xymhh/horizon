@@ -377,3 +377,25 @@ class EmbyAbsentSeriesTest(unittest.TestCase):
             with self.assertRaises(HTTPException) as error:
                 asyncio.run(main.require_emby_missing(999))
         self.assertEqual(error.exception.status_code, 503)
+
+
+class TitleSeasonHintTest(unittest.TestCase):
+    def test_season2_title_with_seasonless_files_creates_s02(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old_db = main.CHANNEL_DB
+            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.sqlite")
+            files = [{"name": f"0{i}-第{i}话-4K.mp4", "size": 10, "req": {"url": f"https://file/{i}"}} for i in (1, 2, 3)]
+            try:
+                with patch.object(main, "start_pending_episode_downloads", AsyncMock(return_value=0)):
+                    result = asyncio.run(main.enqueue_episode_share(
+                        source_url="https://pan.quark.cn/s/share", title="第一序列", tmdb_id=230246,
+                        year="2023", channel_id="", message_id=None, source="auto",
+                        resolved_files=files, emby_missing={(1, 1), (2, 1), (2, 2), (2, 3)},
+                        season_hint=main.parse_title_season("第一序列 第二季(2026) 更至03集")))
+                self.assertEqual(result["created_episodes"],
+                                 [{"season": 2, "episode": 1}, {"season": 2, "episode": 2}, {"season": 2, "episode": 3}])
+                self.assertTrue(all("S02E" in t["planned_name"] for t in main.CHANNEL_DB.list_media_tasks()))
+            finally:
+                main.CHANNEL_DB = old_db

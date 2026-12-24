@@ -492,6 +492,13 @@ class EpisodeFileTransferTests(unittest.TestCase):
         self.assertEqual(main.parse_resolved_episode_file({"name": "S02E03.mkv"}), (2, 3))
         self.assertEqual(main.parse_resolved_episode_file({"name": "第4季第5集.mkv"}), (4, 5))
         self.assertEqual(main.parse_resolved_episode_file({"name": "008.mkv", "path": "Season 2"}), (2, 8))
+        # 第一序列第二季事故：文件名无季号时用频道标题季号，不能默认第一季
+        self.assertEqual(main.parse_title_season("第一序列 第二季(2026) 更至03集"), 2)
+        self.assertEqual(main.parse_title_season("某剧 第十二季"), 12)
+        self.assertEqual(main.parse_title_season("某剧 (2026) 更至03集"), 0)
+        self.assertEqual(main.parse_resolved_episode_file({"name": "01-第1话 滴水之恩-4K.mp4"}, 2), (2, 1))
+        self.assertEqual(main.parse_resolved_episode_file({"name": "第2季第5集.mkv"}, 3), (2, 5))
+        self.assertEqual(main.parse_media_episode("第二季第3集"), (2, 3))
 
     def test_resolve_returns_files_with_original_req(self):
         import asyncio
