@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import json
+import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -321,10 +322,13 @@ class ChannelDatabase:
         """Persist an idempotency key before an external plugin run is submitted."""
         now = self.now()
         with self._lock, self.connect() as db:
-            row = db.execute(
-                "SELECT * FROM ttd_plugin_runs WHERE plugin_id=? AND status='pending_reconciliation' ORDER BY created_at DESC LIMIT 1",
+            rows = db.execute(
+                "SELECT * FROM ttd_plugin_runs WHERE plugin_id=? AND status='pending_reconciliation' ORDER BY created_at DESC",
                 (str(plugin_id),),
-            ).fetchone()
+            ).fetchall()
+            # Pre-contract rows may contain URL-safe keys from an older build.
+            # Never reuse those keys because TTD rejects them by contract.
+            row = next((candidate for candidate in rows if re.fullmatch(r"[a-f0-9]{32}", str(candidate["request_key"] or ""))), None)
             if row:
                 return dict(row)
             db.execute(

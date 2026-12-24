@@ -59,6 +59,7 @@ class Re0ApiTests(unittest.TestCase):
                 first = asyncio.run(main.trigger_ttd_plugin_cycle())
                 second = asyncio.run(main.trigger_ttd_plugin_cycle())
             self.assertFalse(first["triggered"])
+            self.assertRegex(first["request_key"], r"^[a-f0-9]{32}$")
             self.assertEqual(first["request_key"], second["request_key"])
             self.assertEqual(calls[0]["request_key"], calls[1]["request_key"])
             self.assertEqual(calls[0]["params"], {"folder": "x"})
@@ -70,21 +71,21 @@ class Re0ApiTests(unittest.TestCase):
         from backend.channel_db import ChannelDatabase
         path = Path(self.temp.name) / "ttd-restart.sqlite"
         db = ChannelDatabase(path)
-        db.reserve_ttd_plugin_run("quark-to-115", "stable-key")
+        db.reserve_ttd_plugin_run("quark-to-115", "0123456789abcdef0123456789abcdef")
         old_db = main.CHANNEL_DB
         main.CHANNEL_DB = ChannelDatabase(path)
         calls = []
 
         async def fake_ttd(method, endpoint, payload=None):
             calls.append((method, endpoint, payload))
-            return {"jobs": [{"id": "job-42", "request_key": "stable-key", "status": "running"}]}
+            return {"jobs": [{"id": "job-42", "request_key": "0123456789abcdef0123456789abcdef", "status": "running"}]}
 
         try:
             with patch.object(main, "ttd_request", fake_ttd):
                 self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 1)
-            saved = main.CHANNEL_DB.get_ttd_plugin_run("stable-key")
+            saved = main.CHANNEL_DB.get_ttd_plugin_run("0123456789abcdef0123456789abcdef")
             self.assertEqual((saved["status"], saved["job_id"]), ("accepted", "job-42"))
-            self.assertIn("request_key=stable-key", calls[0][1])
+            self.assertIn("request_key=0123456789abcdef0123456789abcdef", calls[0][1])
         finally:
             main.CHANNEL_DB = old_db
 
@@ -93,11 +94,11 @@ class Re0ApiTests(unittest.TestCase):
         path = Path(self.temp.name) / "ttd-lost-response.sqlite"
         old_db = main.CHANNEL_DB
         main.CHANNEL_DB = ChannelDatabase(path)
-        main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "stable-key")
+        main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "0123456789abcdef0123456789abcdef")
         calls = []
         async def fake_ttd(method, endpoint, payload=None):
             calls.append((method, endpoint, payload))
-            if method == "GET" and endpoint.endswith("/jobs?request_key=stable-key"):
+            if method == "GET" and endpoint.endswith("/jobs?request_key=0123456789abcdef0123456789abcdef"):
                 return {"jobs": []}
             if method == "GET":
                 return {"params": {"folder": "x"}}
@@ -105,10 +106,16 @@ class Re0ApiTests(unittest.TestCase):
         try:
             with patch.object(main, "ttd_request", fake_ttd):
                 self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 1)
-            self.assertEqual(calls[-1][2]["request_key"], "stable-key")
-            self.assertEqual(main.CHANNEL_DB.get_ttd_plugin_run("stable-key")["job_id"], "job-replayed")
+            self.assertEqual(calls[-1][2]["request_key"], "0123456789abcdef0123456789abcdef")
+            self.assertEqual(main.CHANNEL_DB.get_ttd_plugin_run("0123456789abcdef0123456789abcdef")["job_id"], "job-replayed")
         finally:
             main.CHANNEL_DB = old_db
+
+    def test_gopeed_marker_is_submission_only_and_final_name_stays_clean(self):
+        marker_name = main.gopeed_reconciliation_name("abc-123", "Film.mkv")
+        self.assertIn("[horizon-abc-123]", marker_name)
+        self.assertTrue(marker_name.startswith("Film "))
+        self.assertEqual(main.format_media_filename("Film", "2024", 1, 0, 0, ".mkv"), "Film (2024) {tmdb-1}.mkv")
 
     def test_gopeed_reconciliation_requires_one_exact_local_marker(self):
         from backend.channel_db import ChannelDatabase
@@ -137,6 +144,42 @@ class Re0ApiTests(unittest.TestCase):
             duplicates = [dict(unique, id="remote-two"), dict(unique, id="remote-three")]
             self.assertEqual(asyncio.run(run_with(duplicates)), 0)
             self.assertEqual(main.CHANNEL_DB.get_media_task(task_id)["status"], "pending_reconciliation")
+        finally:
+            main.CHANNEL_DB = old_db
+
+    def test_invalid_legacy_ttd_request_key_is_left_pending_without_query_or_replay(self):
+        from backend.channel_db import ChannelDatabase
+        path = Path(self.temp.name) / "ttd-invalid-key.sqlite"
+        old_db = main.CHANNEL_DB
+        main.CHANNEL_DB = ChannelDatabase(path)
+        main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "legacy-key-with-invalid-format")
+        calls = []
+        async def fake_ttd(method, endpoint, payload=None):
+            calls.append((method, endpoint, payload))
+            return {"jobs": []}
+        try:
+            with patch.object(main, "ttd_request", fake_ttd):
+                self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 0)
+            self.assertEqual(calls, [])
+            self.assertEqual(main.CHANNEL_DB.get_ttd_plugin_run("legacy-key-with-invalid-format")["status"], "pending_reconciliation")
+        finally:
+            main.CHANNEL_DB = old_db
+
+    def test_new_ttd_run_does_not_reuse_invalid_legacy_pending_key(self):
+        from backend.channel_db import ChannelDatabase
+        path = Path(self.temp.name) / "ttd-legacy-pending.sqlite"
+        old_db = main.CHANNEL_DB
+        main.CHANNEL_DB = ChannelDatabase(path)
+        main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "legacy-key-with-invalid-format")
+        calls = []
+        async def fake_ttd(method, endpoint, payload=None):
+            calls.append((method, endpoint, payload))
+            return {"params": {"folder": "x"}} if method == "GET" else {"job_id": "new-job"}
+        try:
+            with patch.object(main, "ttd_request", fake_ttd):
+                result = asyncio.run(main.trigger_ttd_plugin_cycle())
+            self.assertRegex(result["request_key"], r"^[a-f0-9]{32}$")
+            self.assertEqual(calls[-1][2]["request_key"], result["request_key"])
         finally:
             main.CHANNEL_DB = old_db
 

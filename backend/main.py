@@ -2449,6 +2449,13 @@ async def persist_plugin_settings(
     return {key: value for key, value in merged.items() if key not in SENSITIVE_KEYS}
 
 
+TTD_REQUEST_KEY_PATTERN = re.compile(r"^[a-f0-9]{32}$")
+
+
+def valid_ttd_request_key(value: Any) -> bool:
+    return bool(TTD_REQUEST_KEY_PATTERN.fullmatch(str(value or "")))
+
+
 def ttd_plugin_job_id(value: Any) -> str:
     if not isinstance(value, dict):
         return ""
@@ -2484,7 +2491,8 @@ async def reconcile_ttd_plugin_runs() -> int:
     for run in pending:
         plugin_id = str(run.get("plugin_id") or "")
         request_key = str(run.get("request_key") or "")
-        if not plugin_id or not request_key:
+        if not plugin_id or not valid_ttd_request_key(request_key):
+            logging.warning("跳过格式无效的旧 TTD request_key，禁止查询或重放: %s", request_key)
             continue
         path = f"/api/toolbox/plugins/{urllib.parse.quote(plugin_id, safe='')}/jobs?{urllib.parse.urlencode({'request_key': request_key})}"
         jobs: list[dict[str, Any]] = []
@@ -2559,7 +2567,7 @@ async def trigger_ttd_plugin_cycle() -> dict[str, Any]:
         params = unwrap_params(raw)
         if not params:
             raise HTTPException(status_code=502, detail="TTD 插件设置未返回 params")
-        request_key = secrets.token_urlsafe(24)
+        request_key = secrets.token_hex(16)
         # Persist the intent before the network call. Uncertain outcomes reuse this key.
         run = await asyncio.to_thread(CHANNEL_DB.reserve_ttd_plugin_run, plugin_id, request_key)
         request_key = str(run["request_key"])
