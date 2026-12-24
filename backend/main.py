@@ -903,22 +903,27 @@ async def start_pending_episode_downloads() -> int:
         return await _start_pending_episode_downloads_locked()
 
 
+async def require_emby_missing(tmdb_id: int) -> set[tuple[int, int]]:
+    """Fail closed: without a trustworthy Emby missing list, create nothing."""
+    try:
+        emby = await get_emby_missing_data("tv", tmdb_id)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载") from exc
+    if not emby.get("configured") or not emby.get("matched") or emby.get("error"):
+        raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载")
+    return {
+        (int(item.get("season") or 0), int(item.get("episode") or 0))
+        for item in emby.get("missing", []) if isinstance(item, dict)
+    }
+
+
 async def enqueue_episode_share(
     *, source_url: str, title: str, tmdb_id: int, year: str, channel_id: str,
     message_id: int | None, source: str, resolved_files: list[dict[str, Any]],
     emby_missing: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     if emby_missing is None:
-        try:
-            emby = await get_emby_missing_data("tv", tmdb_id)
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载") from exc
-        if not emby.get("configured") or not emby.get("matched") or emby.get("error"):
-            raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载")
-        emby_missing = {
-            (int(item.get("season") or 0), int(item.get("episode") or 0))
-            for item in emby.get("missing", []) if isinstance(item, dict)
-        }
+        emby_missing = await require_emby_missing(tmdb_id)
     rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
     active_by_episode = {
         (int(item.get("season") or 1), int(item.get("episode") or 0)): item
@@ -1027,11 +1032,12 @@ async def create_media_transfer_task(
         if existing and not (media_type == "tv" and tmdb_id > 0):
             return {**existing, "duplicate": True}
         if media_type == "tv" and tmdb_id > 0:
+            emby_missing = await require_emby_missing(tmdb_id)
             resolved_id, files = await resolve_gopeed_quark_share(source_url)
             try:
                 result = await enqueue_episode_share(
                     source_url=source_url, title=title, tmdb_id=tmdb_id, year=year, channel_id=channel_id,
-                    message_id=message_id, source=source, resolved_files=files,
+                    message_id=message_id, source=source, resolved_files=files, emby_missing=emby_missing,
                 )
                 return {"task_id": "", "source_url": source_url, "title": title, "tmdb_id": tmdb_id,
                         "media_type": "tv", "status": "queued", "duplicate": False, **result}

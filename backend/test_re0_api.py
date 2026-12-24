@@ -557,7 +557,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
         self.assertEqual(first, ("deep-id", files))
         self.assertEqual(second, ("nested-id", files))
 
-    def test_tv_share_creates_all_episode_rows_independent_of_emby_with_limit(self):
+    def test_tv_share_creates_only_missing_episode_rows_with_limit(self):
         import asyncio
         import backend.main as main
         from backend.channel_db import ChannelDatabase
@@ -580,14 +580,14 @@ class EpisodeFileTransferTests(unittest.TestCase):
                      patch.object(main.shutil, "disk_usage", return_value=type("Usage", (), {"free": 100 * 1024**3})()):
                     result = asyncio.run(main.create_media_transfer_task(source_url="https://pan.quark.cn/s/share", title="凡人修仙传", tmdb_id=1234, media_type="tv", year="2020"))
                 rows = main.CHANNEL_DB.list_media_tasks(500)
-                self.assertEqual(result["created_count"], 205)
-                self.assertEqual(result["skipped_count"], 0)
-                self.assertEqual(len(rows), 205)
+                self.assertEqual(result["created_count"], 105)
+                self.assertEqual(result["skipped_count"], 100)
+                self.assertEqual(len(rows), 105)
                 self.assertEqual(len(submitted), 5)
                 self.assertEqual(sum(row["status"] == "downloading" for row in rows), 5)
-                self.assertEqual(sum(row["status"] == "pending_download" for row in rows), 200)
-                self.assertEqual(submitted[0][0], {"url": "https://file/1"})
-                self.assertEqual(submitted[0][1], "凡人修仙传 (2020) {tmdb-1234} S01E01.mkv")
+                self.assertEqual(sum(row["status"] == "pending_download" for row in rows), 100)
+                self.assertEqual(submitted[0][0], {"url": "https://file/101"})
+                self.assertEqual(submitted[0][1], "凡人修仙传 (2020) {tmdb-1234} S01E101.mkv")
                 self.assertEqual(rows[0]["planned_name"], "凡人修仙传 (2020) {tmdb-1234} S01E205.mkv")
             finally:
                 main.CHANNEL_DB = old_db
@@ -606,7 +606,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
         self.assertEqual(result, "file-task")
         self.assertEqual(calls, [("POST", "/api/v1/tasks", {"req": req, "opts": {"name": "剧名 (2024) {tmdb-9} S01E01.mkv", "path": "/app/Downloads"}})])
 
-    def test_unavailable_emby_does_not_block_share_or_use_plugin_done(self):
+    def test_unavailable_emby_blocks_share_safely(self):
         import asyncio
         import backend.main as main
         from backend.channel_db import ChannelDatabase
@@ -620,10 +620,11 @@ class EpisodeFileTransferTests(unittest.TestCase):
                 with patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": False, "missing": []})), \
                      patch.object(main, "get_queues_data", AsyncMock(return_value={"download": [{"tmdb_id": 1234, "season": 1, "episode": 1, "status": "done"}], "upload": []})), \
                      patch.object(main, "start_pending_episode_downloads", AsyncMock()) as start:
-                    result = asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share", title="剧名", tmdb_id=1234, year="2024", channel_id="", message_id=None, source="telegram", resolved_files=files))
-                self.assertEqual(result["created_count"], 1)
-                start.assert_awaited_once()
-                self.assertEqual(len(main.CHANNEL_DB.list_media_tasks()), 1)
+                    with self.assertRaises(HTTPException) as error:
+                        asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share", title="剧名", tmdb_id=1234, year="2024", channel_id="", message_id=None, source="telegram", resolved_files=files))
+                self.assertEqual(error.exception.status_code, 503)
+                start.assert_not_awaited()
+                self.assertEqual(len(main.CHANNEL_DB.list_media_tasks()), 0)
             finally:
                 main.CHANNEL_DB = old_db
 
@@ -982,7 +983,7 @@ class TransferPolicyTests(unittest.TestCase):
         self.assertEqual(main.parse_resolved_episode_file({"name":"017.mkv"}), (1, 17))
         self.assertEqual(main.parse_resolved_episode_file({"name":"第18集.mkv"}), (1, 18))
 
-    def test_emby_unavailable_does_not_fallback_to_plugin_done(self):
+    def test_emby_unavailable_blocks_transfer_safely(self):
         import asyncio
         import backend.main as main
         from backend.channel_db import ChannelDatabase
@@ -996,10 +997,11 @@ class TransferPolicyTests(unittest.TestCase):
                 with patch.object(main, "resolve_gopeed_quark_share", AsyncMock(return_value=("rid",files))) as resolve, \
                      patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured":False,"missing":[]})), \
                      patch.object(main, "get_queues_data", AsyncMock(return_value={"download":[{"tmdb_id":77,"season":1,"episode":1,"status":"done"}],"upload":[]})):
-                    result = asyncio.run(main.create_media_transfer_task(source_url="https://pan.quark.cn/s/share",title="剧集",tmdb_id=77,media_type="tv",year="2024",source="telegram"))
-                self.assertEqual(result["created_count"], 1)
-                resolve.assert_awaited_once()
-                self.assertEqual(len(main.CHANNEL_DB.list_media_tasks()), 1)
+                    with self.assertRaises(HTTPException) as error:
+                        asyncio.run(main.create_media_transfer_task(source_url="https://pan.quark.cn/s/share",title="剧集",tmdb_id=77,media_type="tv",year="2024",source="telegram"))
+                self.assertEqual(error.exception.status_code, 503)
+                resolve.assert_not_awaited()
+                self.assertEqual(len(main.CHANNEL_DB.list_media_tasks()), 0)
             finally:
                 main.CHANNEL_DB = old
 

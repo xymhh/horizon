@@ -278,7 +278,7 @@ class TransferRecoveryTests(unittest.TestCase):
     def test_repeated_share_does_not_recreate_completed_episodes(self):
         self.create_task(status='done', stage='done')
         start = AsyncMock()
-        with patch.object(main, 'start_pending_episode_downloads', start), patch.object(main, 'get_emby_missing_data', AsyncMock(side_effect=AssertionError('Emby must not gate'))):
+        with patch.object(main, 'start_pending_episode_downloads', start), patch.object(main, 'get_emby_missing_data', AsyncMock(return_value={'configured': True, 'matched': True, 'missing': [{'season': 1, 'episode': 1}]})):
             result = asyncio.run(main.enqueue_episode_share(source_url='https://pan.quark.cn/s/share', title='Film', tmdb_id=1, year='2024', channel_id='', message_id=None, source='manual', resolved_files=[{'name': 'S01E01.mp4', 'size': 4, 'req': {'url': 'file'}}]))
         self.assertEqual(result['created_count'], 0)
         self.assertEqual(result['skipped_count'], 1)
