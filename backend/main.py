@@ -2141,7 +2141,23 @@ async def get_task_center_items() -> list[dict[str, Any]]:
                 combined.append(normalize_gopeed_task(task, known))
         except HTTPException as exc:
             logging.warning("task center Gopeed query failed (%s)", type(exc).__name__)
-    combined.extend(await get_cd2_task_center_items())
+    cd2_items = await get_cd2_task_center_items()
+    # CD2 progress entries identify files by their mounted filename, while the
+    # Horizon row carries the TMDB episode identity. Join by normalized planned
+    # filename so the live CD2 counters replace the pending Horizon counters.
+    owned_by_filename = {
+        normalize_subscription_title(str(item.get("planned_name") or item.get("name") or "")): item
+        for item in combined
+        if item.get("_source") == "视界" and (item.get("planned_name") or item.get("name"))
+    }
+    for item in cd2_items:
+        filename_key = normalize_subscription_title(str(item.get("planned_name") or item.get("name") or ""))
+        known = owned_by_filename.get(filename_key) if filename_key else None
+        if known:
+            item = {**known, **item}
+            item["_kind"] = "upload"
+            item["_source"] = "CD2"
+        combined.append(item)
     by_key: dict[str, dict[str, Any]] = {}
     for raw in combined:
         status = queue_status(raw)

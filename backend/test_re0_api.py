@@ -538,6 +538,32 @@ class TaskCenterApiTests(unittest.TestCase):
         self.assertEqual(download.json()["total"], 1)
         self.assertEqual(len(download.json()["items"]), 1)
 
+    def test_task_center_joins_cd2_progress_to_owned_upload_episode(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        owned = {
+            "id": "owned-upload", "task_id": "owned-upload", "tmdb_id": 314,
+            "media_type": "tv", "title": "剧集", "season": 2, "episode": 7,
+            "planned_name": "剧集 (2024) {tmdb-314} S02E07.mkv",
+            "status": "uploading", "_kind": "upload", "_source": "视界",
+        }
+        cd2 = {
+            "id": "cd2-upload", "name": "剧集 (2024) {tmdb-314} S02E07.mkv",
+            "planned_name": "剧集 (2024) {tmdb-314} S02E07.mkv",
+            "status": "uploading", "transferred": 75, "total_size": 100,
+            "_kind": "upload", "_source": "CD2",
+        }
+        with patch.object(main, "get_owned_task_center_items", AsyncMock(return_value=[owned])), \
+             patch.object(main, "get_cd2_task_center_items", AsyncMock(return_value=[cd2])), \
+             patch.object(main, "GOPEED_TOKEN", ""):
+            items = asyncio.run(main.get_task_center_items())
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["tmdb_id"], 314)
+        self.assertEqual(items[0]["season"], 2)
+        self.assertEqual(items[0]["episode"], 7)
+        self.assertEqual(items[0]["transferred"], 75)
+        self.assertEqual(items[0]["_source"], "CD2")
+
     def test_task_center_metadata_fills_poster_when_cached_title_has_none(self):
         import asyncio
         from unittest.mock import AsyncMock, patch
