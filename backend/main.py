@@ -2934,13 +2934,13 @@ async def read_ttd_user_env() -> dict[str, str]:
 
 
 def emby_settings_from_env(env: dict[str, Any]) -> tuple[str, str, str]:
-    """Read current TTD names and legacy 115 organize STRM aliases."""
+    """Read TTD user.env names first, followed by compatible legacy aliases."""
     base = next((str(env.get(key) or "").strip() for key in (
-        "ENV_EMBY_BASE_URL", "ENV_EMBY_URL", "EMBY_HOST",
+        "EMBY_HOST", "ENV_EMBY_BASE_URL", "ENV_EMBY_URL",
         "ENV_115_ORGANIZE_STRM_EMBY_HOST", "ENV_115_ORGANIZE_STRM_EMBY_BASE_URL", "ENV_115_ORGANIZE_STRM_EMBY_URL",
     ) if str(env.get(key) or "").strip()), "").rstrip("/")
     api_key = next((str(env.get(key) or "").strip() for key in (
-        "ENV_EMBY_API_KEY", "ENV_EMBY_TOKEN", "EMBY_API_KEY",
+        "EMBY_API_KEY", "ENV_EMBY_API_KEY", "ENV_EMBY_TOKEN",
         "ENV_115_ORGANIZE_STRM_EMBY_API_KEY", "ENV_115_ORGANIZE_STRM_EMBY_TOKEN",
     ) if str(env.get(key) or "").strip()), "")
     user_id = next((str(env.get(key) or "").strip() for key in (

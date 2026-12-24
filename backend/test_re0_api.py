@@ -973,6 +973,14 @@ class EmbyAliasAndAiSettingsTests(unittest.TestCase):
         self.assertEqual(main.emby_settings_from_env({
             "EMBY_HOST": "http://emby:8096/", "EMBY_API_KEY": "secret", "EMBY_USER_ID": "user-1",
         }), ("http://emby:8096", "secret", "user-1"))
+        parsed_ttd_env = main.parse_user_env(
+            "EMBY_HOST='http://ttd-emby:8096/'\nEMBY_API_KEY=ttd-secret\nEMBY_USER_ID=ttd-user\n"
+        )
+        self.assertEqual(main.emby_settings_from_env(parsed_ttd_env),
+                         ("http://ttd-emby:8096", "ttd-secret", "ttd-user"))
+        self.assertEqual(main.emby_settings_from_env({
+            **parsed_ttd_env, "ENV_EMBY_BASE_URL": "http://stale-emby:8096", "ENV_EMBY_API_KEY": "stale-key",
+        }), ("http://ttd-emby:8096", "ttd-secret", "ttd-user"))
         self.assertEqual(main.emby_settings_from_env({
             "ENV_115_ORGANIZE_STRM_EMBY_HOST": "http://legacy:8096",
             "ENV_115_ORGANIZE_STRM_EMBY_API_KEY": "legacy-key",
