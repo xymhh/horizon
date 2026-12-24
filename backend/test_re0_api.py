@@ -756,7 +756,7 @@ class TaskCenterApiTests(unittest.TestCase):
             "id": "owned-upload", "task_id": "owned-upload", "tmdb_id": 314,
             "media_type": "tv", "title": "剧集", "season": 2, "episode": 7,
             "planned_name": "剧集 (2024) {tmdb-314} S02E07.mkv",
-            "status": "uploading", "_kind": "upload", "_source": "视界",
+            "status": "uploading", "_kind": "upload", "_source": "视界", "downloaded": 100, "size": 100,
         }
         cd2 = {
             "id": "cd2-upload", "name": "剧集 (2024) {tmdb-314} S02E07.mkv",
@@ -773,6 +773,7 @@ class TaskCenterApiTests(unittest.TestCase):
         self.assertEqual(items[0]["season"], 2)
         self.assertEqual(items[0]["episode"], 7)
         self.assertEqual(items[0]["transferred"], 75)
+        self.assertEqual(items[0]["downloaded"], 75)  # CD2 upload progress, not local copy 100
         self.assertEqual(items[0]["_source"], "CD2")
 
     def test_task_center_metadata_fills_poster_when_cached_title_has_none(self):

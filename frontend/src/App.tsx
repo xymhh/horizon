@@ -41,7 +41,8 @@ function size(value: unknown) {
   return `${n} B`;
 }
 function percent(item: Row) {
-  return Math.min(100, Math.round(Number(item.downloaded || item.transferred || 0) / Math.max(1, Number(item.total_size || item.size || 1)) * 100));
+  const done = item._source === "CD2" || item.status === "uploading" || item.status === "pending_upload" ? Number(item.transferred || 0) : Number(item.downloaded || item.transferred || 0);
+  return Math.min(100, Math.round(done / Math.max(1, Number(item.total_size || item.size || 1)) * 100));
 }
 async function api(path: string, init?: RequestInit) {
   const res = await fetch(`/api${path}`, { credentials: "same-origin", ...init, headers: { "Content-Type": "application/json", ...(init?.headers || {}) } });
@@ -536,7 +537,7 @@ const TaskCenterRow = memo(function TaskCenterRow({item,busy,onAction}:{item:Row
     <div className="task-center-main">
       <div className="task-center-head"><div><b title={item.title || "未命名任务"}>{item.title || "未命名任务"}</b><span>{meta || "媒体信息"}</span></div><span className={`task-center-status ${failed ? "danger" : status === "pending_download" || status === "pending_upload" ? "queued" : ""}`}>{item.status_label || statusText(status)}</span></div>
       <div className="task-center-meta"><span>{size(item.total_size || item.size)}</span>{item._source && <span>{item._source}</span>}{item.speed > 0 && <span>{size(item.speed)}/s</span>}</div>
-      {active && <div className="task-center-progress"><Progress value={progress} /><span>{progress}% · {size(item.downloaded || item.transferred)} / {size(item.total_size || item.size)}</span></div>}
+      {active && <div className="task-center-progress"><Progress value={progress} /><span>{progress}% · {size(item._source === "CD2" || String(status) === "uploading" || String(status) === "pending_upload" ? item.transferred : item.downloaded || item.transferred)} / {size(item.total_size || item.size)}</span></div>}
       {status === "pending_download" && <small className="task-center-note">等待下载槽位</small>}
       {status === "pending_upload" && <small className="task-center-note">等待上传槽位</small>}
       {failed && <p className="task-error">{item.error || "任务失败"}</p>}

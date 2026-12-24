@@ -2189,6 +2189,8 @@ async def get_cd2_task_center_items() -> list[dict[str, Any]]:
             "size": raw.get("size") or raw.get("total_size") or 0,
             "total_size": raw.get("size") or raw.get("total_size") or 0,
             "transferred": raw.get("transferred") or raw.get("uploaded") or 0,
+            "downloaded": raw.get("transferred") or raw.get("uploaded") or 0,
+            "speed": raw.get("speed") or 0,
             "status": status, "_kind": "upload", "_source": "CD2",
         })
     return items
@@ -2295,6 +2297,9 @@ async def get_task_center_items() -> list[dict[str, Any]]:
         known = owned_by_filename.get(filename_key) if filename_key else None
         if known:
             item = {**known, **item}
+            # Owned row's downloaded=size is local copy progress; CD2 transferred is real upload progress.
+            item["downloaded"] = item.get("transferred") or 0
+            item["speed"] = item.get("speed") or 0
             item["_kind"] = "upload"
             item["_source"] = "CD2"
         combined.append(item)
@@ -2307,6 +2312,9 @@ async def get_task_center_items() -> list[dict[str, Any]]:
         if not group:
             continue
         item = {**raw, "status": status, "_task_group": group}
+        if group == "upload" and item.get("_source") != "CD2":
+            item["downloaded"] = item.get("transferred") or 0
+            item["speed"] = 0
         key = task_center_identity(item)
         previous = by_key.get(key)
         if not previous or task_center_priority(item) > task_center_priority(previous):
@@ -3451,6 +3459,9 @@ async def get_emby_missing_data(media_type: str, media_id: int) -> dict[str, Any
             episode_response.raise_for_status()
             existing = {(int(x.get("ParentIndexNumber") or 0), int(x.get("IndexNumber") or 0)) for x in episode_response.json().get("Items", []) if x.get("IndexNumber") is not None}
         tmdb, _ = await tmdb_request(f"tv/{media_id}", {"language": "zh-CN"})
+        last_aired = tmdb.get("last_episode_to_air") or {}
+        aired_season = int(last_aired.get("season_number") or 0)
+        aired_episode = int(last_aired.get("episode_number") or 0)
         missing = []
         for season in tmdb.get("seasons", []):
             season_number = int(season.get("season_number") or 0)
@@ -3458,6 +3469,8 @@ async def get_emby_missing_data(media_type: str, media_id: int) -> dict[str, Any
             if season_number <= 0:
                 continue
             for episode_number in range(1, episode_count + 1):
+                if aired_season and (season_number, episode_number) > (aired_season, aired_episode):
+                    continue
                 if (season_number, episode_number) not in existing:
                     missing.append({"season": season_number, "episode": episode_number})
         return {"configured": True, "matched": True, "missing": missing, "count": len(missing)}
