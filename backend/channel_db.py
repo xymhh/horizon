@@ -170,6 +170,8 @@ class ChannelDatabase:
                 db.execute("ALTER TABLE ttd_plugin_runs ADD COLUMN result_json TEXT NOT NULL DEFAULT ''")
             if "payload_json" not in plugin_run_columns:
                 db.execute("ALTER TABLE ttd_plugin_runs ADD COLUMN payload_json TEXT NOT NULL DEFAULT ''")
+            if "upload_backup_path" not in media_columns:
+                db.execute("ALTER TABLE media_transfer_tasks ADD COLUMN upload_backup_path TEXT NOT NULL DEFAULT ''")
             if "media_metadata" not in media_columns:
                 db.execute("ALTER TABLE media_transfer_tasks ADD COLUMN media_metadata TEXT NOT NULL DEFAULT ''")
             if "manual_transfer_requested" not in message_columns:
@@ -397,7 +399,7 @@ class ChannelDatabase:
         return dict(row) if row else None
 
     def update_media_task(self, task_id: str, **fields: Any) -> None:
-        allowed = {"gopeed_task_id","gopeed_req","download_path","planned_name","size","downloaded","speed","status","stage","error","media_metadata"}
+        allowed = {"gopeed_task_id","gopeed_req","download_path","planned_name","size","downloaded","speed","status","stage","error","media_metadata","upload_backup_path"}
         values = {key:value for key,value in fields.items() if key in allowed}
         if not values:
             return

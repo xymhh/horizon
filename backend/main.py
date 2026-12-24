@@ -1296,14 +1296,60 @@ async def _owned_download_step(row: dict[str, Any], task: dict[str, Any] | None,
             return None
 
 
+async def recover_owned_upload(row: dict[str, Any], cd2_available: bool, cd2_by_name: dict[str, dict[str, Any]], states: dict[str, str] | None) -> None:
+    """Preserve an orphaned mount target before an explicitly requested retry."""
+    task_id = str(row["task_id"])
+    name = str(row.get("planned_name") or "")
+    if not cd2_available or states is None:
+        return
+    remote = cd2_by_name.get(name)
+    if remote and remote.get("status") not in {"failed", "done"}:
+        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, error="CD2 仍有活动上传，恢复请求保留待处理")
+        return
+    source = Path(str(row.get("download_path") or ""))
+    try:
+        source.resolve().relative_to(DOWNLOADS_DIR.resolve())
+        if not source.is_file():
+            raise FileNotFoundError("本地源文件不存在")
+        if states.get(name) == "done":
+            await _finish_owned_upload(task_id, source, int(row.get("size") or 0))
+            return
+        destination = Path(str((await get_settings_data()).get("cd2_upload_dir") or DEFAULT_SETTINGS["cd2_upload_dir"]))
+        target = destination / name
+        target.resolve().relative_to(destination.resolve())
+        backup = Path(str(row.get("upload_backup_path") or destination / ".horizon-recovery" / task_id / name))
+        backup.resolve().relative_to(destination.resolve())
+        # Save the backup location before a rename can succeed with its response lost.
+        if not row.get("upload_backup_path"):
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, upload_backup_path=str(backup), error="已确认 CD2 无活动上传，保留旧目标后恢复")
+        if target.exists():
+            if backup.exists():
+                await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, error="旧目标与恢复备份同时存在，保留两者等待确认")
+                return
+            await asyncio.to_thread(backup.parent.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(os.rename, target, backup)
+            # Wait for a fresh 115 listing to confirm the original name is free.
+            return
+        if states.get(name) == "uploading":
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, error="旧目标已保留，等待 115 原文件名释放后由后台重试")
+            return
+        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error="旧目标已保留，等待后台上传槽位")
+    except (OSError, ValueError) as exc:
+        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, error=f"恢复待对账（{type(exc).__name__}），本地源文件及旧目标保留")
+
+
 async def _owned_upload_step(
     row: dict[str, Any], semaphore: asyncio.Semaphore,
     cd2_by_name: dict[str, dict[str, Any]], n115_by_name: dict[str, str] | None = None,
+    cd2_available: bool = False,
 ) -> None:
     async with semaphore:
         task_id = str(row["task_id"])
         stage = str(row.get("stage") or "")
         path = Path(row.get("download_path") or "")
+        if stage == "upload_recovery":
+            await recover_owned_upload(row, cd2_available, cd2_by_name, n115_by_name)
+            return
         if stage == "upload":
             if path.is_file():
                 # Older completed downloads did not persist ffprobe output.
@@ -1360,7 +1406,7 @@ async def sync_media_transfer_tasks() -> None:
     local_tasks = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 500)
     active = [task for task in local_tasks if task.get("status") not in {"done", "failed"}]
     download_rows = [row for row in active if str(row.get("stage") or "download") == "download" and row.get("gopeed_task_id")]
-    upload_rows = [row for row in active if str(row.get("stage") or "") in {"upload", "cd2_copy"}]
+    upload_rows = [row for row in active if str(row.get("stage") or "") in {"upload", "cd2_copy", "upload_recovery"}]
     by_id: dict[str, dict[str, Any]] = {}
     if download_rows:
         headers = {"X-Api-Token": GOPEED_TOKEN} if GOPEED_TOKEN else {}
@@ -1385,23 +1431,30 @@ async def sync_media_transfer_tasks() -> None:
     if not upload_rows:
         return
     cd2_by_name: dict[str, dict[str, Any]] = {}
+    cd2_available = False
     cd2_token = await asyncio.to_thread(cd2_client.read_token, CD2_TOKEN_FILE)
     if cd2_token:
         try:
             cd2_rows = await asyncio.to_thread(cd2_client.get_upload_tasks, cd2_token)
-            cd2_by_name = {str(row.get("name") or ""): row for row in cd2_rows}
+            for row in cd2_rows:
+                name = str(row.get("name") or "")
+                if name in cd2_by_name:
+                    cd2_by_name[name] = {"status": "uploading", "error": "CD2 同名上传不唯一"}
+                else:
+                    cd2_by_name[name] = row
+            cd2_available = True
         except (grpc.RpcError, OSError, ValueError) as exc:
             logging.warning("owned CD2 queue poll failed (%s)", type(exc).__name__)
-    n115_by_name: dict[str, str] = {}
-    if any(str(row.get("stage") or "") == "cd2_copy" for row in upload_rows):
+    n115_by_name: dict[str, str] | None = None
+    if any(str(row.get("stage") or "") in {"cd2_copy", "upload_recovery"} for row in upload_rows):
         try:
             n115_by_name = await get_115_upload_states({str(row.get("planned_name") or ""): int(row.get("size") or 0) for row in upload_rows})
         except (HTTPException, httpx.HTTPError, ValueError) as exc:
             logging.warning("115 upload completion check unavailable (%s)", type(exc).__name__)
-    rows_to_process = [row for row in upload_rows if str(row.get("stage") or "") == "cd2_copy"]
-    rows_to_process.extend(pending_uploads_to_start(upload_rows, upload_limit, n115_by_name))
+    rows_to_process = [row for row in upload_rows if str(row.get("stage") or "") in {"cd2_copy", "upload_recovery"}]
+    rows_to_process.extend(pending_uploads_to_start(upload_rows, upload_limit, n115_by_name or {}))
     upload_semaphore = asyncio.Semaphore(upload_limit)
-    results = await asyncio.gather(*(_owned_upload_step(row, upload_semaphore, cd2_by_name, n115_by_name) for row in rows_to_process), return_exceptions=True)
+    results = await asyncio.gather(*(_owned_upload_step(row, upload_semaphore, cd2_by_name, n115_by_name, cd2_available) for row in rows_to_process), return_exceptions=True)
     for result in results:
         if isinstance(result, Exception):
             logging.warning("owned upload pipeline step failed (%s)", type(result).__name__)
@@ -2403,19 +2456,19 @@ async def task_actions(request: Request):
                     if states.get(str(row.get("planned_name") or "")) == "uploading":
                         raise HTTPException(status_code=409, detail="115 仍在上传该文件，暂不能删除")
                 await _delete_gopeed_task(gopeed_id, task, row)
-            elif row and str(row.get("stage") or "") in {"upload", "cd2_copy"}:
+            elif row and str(row.get("stage") or "") in {"upload", "cd2_copy", "upload_recovery"}:
                 path = safe_gopeed_local_file({}, row)
                 if not path:
                     raise HTTPException(status_code=409, detail="找不到可重试的本地上传文件")
-                states = await get_115_upload_states()
-                if states.get(str(row.get("planned_name") or "")) == "uploading":
-                    raise HTTPException(status_code=409, detail="115 仍在上传该文件，请等待云端状态结束后再重试")
-                await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), status="pending_upload", stage="upload", error="")
-                await copy_media_task_to_cd2(str(row["task_id"]), path)
+                # A retry requests reconciliation first. The worker must confirm
+                # CD2 is readable and has no active upload before preserving a target.
+                await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), status="pending_upload", stage="upload_recovery", error="已请求上传恢复，等待后台核查 CD2 与 115")
             elif task is not None:
                 await gopeed_request("PUT", f"/api/v1/tasks/{urllib.parse.quote(gopeed_id, safe='')}/continue", timeout=15)
                 if row:
                     await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), status="downloading", stage="download", error="")
+            elif row and row.get("stage") == "submit" and row.get("status") == "pending_reconciliation":
+                raise HTTPException(status_code=409, detail="Gopeed 提交结果待对账，未重建任务")
             elif row and str(row.get("gopeed_req") or ""):
                 await asyncio.to_thread(reset_media_task_for_redownload, str(row["task_id"]))
                 await start_pending_episode_downloads()

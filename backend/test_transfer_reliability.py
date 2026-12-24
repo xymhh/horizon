@@ -188,6 +188,79 @@ class TransferRecoveryTests(unittest.TestCase):
         self.assertNotIn('[horizon-', saved['planned_name'])
         self.assertEqual(json.loads(saved['media_metadata']), metadata)
 
+    def test_task_retry_queues_background_upload_recovery(self):
+        from fastapi.testclient import TestClient
+        downloads = self.root / 'downloads'
+        downloads.mkdir()
+        source = downloads / 'Film.mkv'
+        source.write_bytes(b'data')
+        self.create_task(stage='cd2_copy', download_path=str(source))
+        with patch.object(main, 'DOWNLOADS_DIR', downloads), patch.object(main, 'ADMIN_PASSWORD', 'test-password'), patch.object(main, '_task_action_gopeed_map', AsyncMock(return_value={})), patch.object(main, 'copy_media_task_to_cd2', AsyncMock()) as copy:
+            client = TestClient(main.app)
+            client.post('/api/login', json={'credential': 'test-password'})
+            response = client.post('/api/task-actions', json={'action': 'retry', 'ids': ['local']})
+        self.assertTrue(response.json()['ok'])
+        self.assertEqual(self.database.get_media_task('local')['stage'], 'upload_recovery')
+        copy.assert_not_awaited()
+
+    def test_task_retry_never_resubmits_uncertain_gopeed_submission(self):
+        from fastapi.testclient import TestClient
+        self.create_task(stage='submit', status='pending_reconciliation', gopeed_req='{"url":"file"}')
+        with patch.object(main, 'ADMIN_PASSWORD', 'test-password'), patch.object(main, '_task_action_gopeed_map', AsyncMock(return_value={})), patch.object(main, 'start_pending_episode_downloads', AsyncMock()) as start:
+            client = TestClient(main.app)
+            client.post('/api/login', json={'credential': 'test-password'})
+            response = client.post('/api/task-actions', json={'action': 'retry', 'ids': ['local']})
+        self.assertFalse(response.json()['ok'])
+        self.assertEqual(self.database.get_media_task('local')['stage'], 'submit')
+        start.assert_not_awaited()
+
+    def test_recovery_preserves_existing_target_and_waits_for_fresh_115_state(self):
+        downloads = self.root / 'downloads'
+        downloads.mkdir()
+        source = downloads / 'Film.mkv'
+        source.write_bytes(b'data')
+        destination = self.root / 'cloud'
+        destination.mkdir()
+        target = destination / source.name
+        target.write_bytes(b'old target data')
+        row = self.create_task(stage='upload_recovery', download_path=str(source))
+        with patch.object(main, 'DOWNLOADS_DIR', downloads), patch.object(main, 'get_settings_data', AsyncMock(return_value={'cd2_upload_dir': str(destination)})):
+            asyncio.run(main.recover_owned_upload(row, False, {}, {'Film.mkv': 'uploading'}))
+            self.assertTrue(target.exists())
+            asyncio.run(main.recover_owned_upload(row, True, {'Film.mkv': {'status': 'uploading'}}, {'Film.mkv': 'uploading'}))
+            self.assertTrue(target.exists())
+            asyncio.run(main.recover_owned_upload(row, True, {}, {'Film.mkv': 'uploading'}))
+            saved = self.database.get_media_task('local')
+            backup = Path(saved['upload_backup_path'])
+            self.assertEqual(backup.read_bytes(), b'old target data')
+            self.assertFalse(target.exists())
+            self.assertEqual(saved['stage'], 'upload_recovery')
+            # A process restart must recover the persisted backup location.
+            reopened = ChannelDatabase(self.database.path)
+            with patch.object(main, 'CHANNEL_DB', reopened):
+                asyncio.run(main.recover_owned_upload(saved, True, {}, {'Film.mkv': 'uploading'}))
+                self.assertEqual(reopened.get_media_task('local')['stage'], 'upload_recovery')
+                asyncio.run(main.recover_owned_upload(saved, True, {}, {}))
+                self.assertEqual(reopened.get_media_task('local')['stage'], 'upload')
+            self.assertEqual(source.read_bytes(), b'data')
+            self.assertEqual(backup.read_bytes(), b'old target data')
+
+    def test_recovery_backup_intent_write_failure_never_moves_target(self):
+        downloads = self.root / 'downloads'
+        downloads.mkdir()
+        source = downloads / 'Film.mkv'
+        source.write_bytes(b'data')
+        destination = self.root / 'cloud'
+        destination.mkdir()
+        target = destination / source.name
+        target.write_bytes(b'old data')
+        row = self.create_task(stage='upload_recovery', download_path=str(source))
+        with patch.object(main, 'DOWNLOADS_DIR', downloads), patch.object(main, 'get_settings_data', AsyncMock(return_value={'cd2_upload_dir': str(destination)})), patch.object(self.database, 'update_media_task', side_effect=sqlite3.OperationalError('disk full')):
+            with self.assertRaises(sqlite3.OperationalError):
+                asyncio.run(main.recover_owned_upload(row, True, {}, {}))
+        self.assertEqual(target.read_bytes(), b'old data')
+        self.assertEqual(source.read_bytes(), b'data')
+
     def test_repeated_share_does_not_recreate_completed_episodes(self):
         self.create_task(status='done', stage='done')
         start = AsyncMock()
