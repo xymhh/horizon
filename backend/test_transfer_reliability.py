@@ -333,3 +333,30 @@ if __name__ == '__main__':
         self.assertEqual([e["episode"] for e in result["created_episodes"]], [22, 23, 24])
         self.assertEqual(result["skipped_count"], 21)
         self.assertEqual(sorted(t["episode"] for t in self.database.list_media_tasks()), [22, 23, 24])
+
+
+class EmbyAbsentSeriesTest(unittest.TestCase):
+    def test_series_absent_from_emby_creates_all_episodes(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old_db = main.CHANNEL_DB
+            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.sqlite")
+            files = [{"name": f"S02E0{i}.mkv", "size": 10, "req": {"url": f"https://file/{i}"}} for i in (1, 2, 3)]
+            try:
+                with patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": True, "matched": False, "missing": [{"season": 2, "episode": 1}], "count": 1})), \
+                     patch.object(main, "start_pending_episode_downloads", AsyncMock()):
+                    result = asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share", title="第一序列", tmdb_id=999, year="2026", channel_id="", message_id=None, source="telegram", resolved_files=files))
+                self.assertEqual(result["created_count"], 3)
+                self.assertEqual(result["skipped_count"], 0)
+            finally:
+                main.CHANNEL_DB = old_db
+
+    def test_emby_connection_error_still_blocks(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from fastapi import HTTPException
+        with patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": True, "matched": False, "missing": [], "error": "Emby 暂时不可用"})):
+            with self.assertRaises(HTTPException) as error:
+                asyncio.run(main.require_emby_missing(999))
+        self.assertEqual(error.exception.status_code, 503)

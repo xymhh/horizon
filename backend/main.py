@@ -961,14 +961,23 @@ async def start_pending_episode_downloads() -> int:
         return await _start_pending_episode_downloads_locked()
 
 
-async def require_emby_missing(tmdb_id: int) -> set[tuple[int, int]]:
-    """Fail closed: without a trustworthy Emby missing list, create nothing."""
+_FETCH_EMBY_MISSING = object()
+
+
+async def require_emby_missing(tmdb_id: int) -> set[tuple[int, int]] | None:
+    """Return missing episodes, or None when Emby has no such series (all missing).
+
+    Fail closed only when Emby is unconfigured or unreachable; a series absent
+    from the library is not an error, every episode in the share is missing.
+    """
     try:
         emby = await get_emby_missing_data("tv", tmdb_id)
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载") from exc
-    if not emby.get("configured") or not emby.get("matched") or emby.get("error"):
+    if not emby.get("configured") or emby.get("error"):
         raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载")
+    if not emby.get("matched"):
+        return None
     return {
         (int(item.get("season") or 0), int(item.get("episode") or 0))
         for item in emby.get("missing", []) if isinstance(item, dict)
@@ -978,9 +987,9 @@ async def require_emby_missing(tmdb_id: int) -> set[tuple[int, int]]:
 async def enqueue_episode_share(
     *, source_url: str, title: str, tmdb_id: int, year: str, channel_id: str,
     message_id: int | None, source: str, resolved_files: list[dict[str, Any]],
-    emby_missing: set[tuple[int, int]] | None = None,
+    emby_missing: set[tuple[int, int]] | None | object = _FETCH_EMBY_MISSING,
 ) -> dict[str, Any]:
-    if emby_missing is None:
+    if emby_missing is _FETCH_EMBY_MISSING:
         emby_missing = await require_emby_missing(tmdb_id)
     rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
     active_by_episode = {
@@ -1001,7 +1010,7 @@ async def enqueue_episode_share(
     created: list[dict[str, int]] = []
     skipped: list[dict[str, int]] = []
     for (season, episode), file in sorted(largest.items()):
-        if (season, episode) not in emby_missing:
+        if emby_missing is not None and (season, episode) not in emby_missing:
             skipped.append({"season": season, "episode": episode})
             continue
         existing = active_by_episode.get((season, episode))
@@ -2418,7 +2427,7 @@ async def task_center(request: Request, group: str = "download", page: int = 1, 
         if item["media_type"] == "tv" and tmdb_id > 0 and cache_key not in missing_cache:
             try:
                 missing = await get_emby_missing_data("tv", tmdb_id)
-                missing_cache[cache_key] = int(missing.get("count") or 0) if missing.get("configured") and missing.get("matched") and not missing.get("error") else None
+                missing_cache[cache_key] = int(missing.get("count") or 0) if missing.get("configured") and not missing.get("error") else None
             except (HTTPException, TypeError, ValueError):
                 missing_cache[cache_key] = None
         missing_count = missing_cache.get(cache_key)
@@ -3509,13 +3518,14 @@ async def get_emby_missing_data(media_type: str, media_id: int) -> dict[str, Any
             series_response.raise_for_status()
             series_items = series_response.json().get("Items", [])
             series = next((x for x in series_items if str((x.get("ProviderIds") or {}).get("Tmdb", "")) == str(media_id)), None)
-            if not series:
-                return {"configured": True, "missing": [], "count": 0, "matched": False}
-            episode_response = await client.get(
-                f"{base}/Shows/{series['Id']}/Episodes", params={"Fields": "ParentIndexNumber,IndexNumber", "UserId": user_id},
-            )
-            episode_response.raise_for_status()
-            existing = {(int(x.get("ParentIndexNumber") or 0), int(x.get("IndexNumber") or 0)) for x in episode_response.json().get("Items", []) if x.get("IndexNumber") is not None}
+            if series:
+                episode_response = await client.get(
+                    f"{base}/Shows/{series['Id']}/Episodes", params={"Fields": "ParentIndexNumber,IndexNumber", "UserId": user_id},
+                )
+                episode_response.raise_for_status()
+                existing = {(int(x.get("ParentIndexNumber") or 0), int(x.get("IndexNumber") or 0)) for x in episode_response.json().get("Items", []) if x.get("IndexNumber") is not None}
+            else:
+                existing = set()
         tmdb, _ = await tmdb_request(f"tv/{media_id}", {"language": "zh-CN"})
         last_aired = tmdb.get("last_episode_to_air") or {}
         aired_season = int(last_aired.get("season_number") or 0)
@@ -3531,7 +3541,7 @@ async def get_emby_missing_data(media_type: str, media_id: int) -> dict[str, Any
                     continue
                 if (season_number, episode_number) not in existing:
                     missing.append({"season": season_number, "episode": episode_number})
-        return {"configured": True, "matched": True, "missing": missing, "count": len(missing)}
+        return {"configured": True, "matched": bool(series), "missing": missing, "count": len(missing)}
     except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
         logging.warning("Emby missing-episode lookup failed (%s)", type(exc).__name__)
         return {"configured": True, "missing": [], "count": 0, "error": "Emby 暂时不可用"}
