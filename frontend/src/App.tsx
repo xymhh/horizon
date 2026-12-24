@@ -15,7 +15,7 @@ import { Textarea } from "./components/ui/textarea";
 
 type Row = Record<string, any>;
 type Screen = "explore" | "channels" | "tasks" | "settings";
-type ExploreTab = "movie" | "tv" | "calendar" | "rankings";
+type ExploreTab = "movie" | "tv" | "calendar" | "rankings" | "subscribed";
 type TaskGroup = "download" | "upload" | "failed";
 const NAV: { id: Screen; label: string; icon: typeof Film }[] = [
   { id: "explore", label: "探索", icon: Search },
@@ -24,8 +24,7 @@ const NAV: { id: Screen; label: string; icon: typeof Film }[] = [
   { id: "settings", label: "设置", icon: Settings2 },
 ];
 const EMPTY_SETTINGS: Row = {
-  enable_channel_monitor: true, monitor_channels: "", subscription_whitelist: "",
-  subscription_blacklist: "", use_ttd_whitelist: true, max_downloads: 5,
+  enable_channel_monitor: true, monitor_channels: "", max_downloads: 5,
   max_uploads: 2, disk_reserve_gb: 20, cd2_upload_dir: "/CloudNAS/TTD/频道", proxy_url: "", dry_run: false,
   ai_identification_enabled: false, ai_api_base_url: "", ai_api_key: "", ai_api_key_configured: false, ai_model: "",
 };
@@ -161,7 +160,7 @@ function App() {
 
   const notify = useCallback((text: string) => { setNotice(text); window.setTimeout(() => setNotice(""), 3200); }, []);
   const loadSubscriptions = useCallback(async () => {
-    try { const data = await api("/subscriptions"); setSubscribed(Array.isArray(data.items) ? data.items : String(data.subscription_whitelist || "").split(/\r?\n/).filter(Boolean).map((title: string) => ({ title }))); } catch { setSubscribed([]); }
+    try { const data = await api("/subscriptions"); setSubscribed((Array.isArray(data.items) ? data.items : []).filter((item: Row) => Number(item.tmdb_id || 0) > 0)); } catch { setSubscribed([]); }
   }, []);
   const loadQueues = useCallback(async (group: TaskGroup = taskGroup, page: number = taskPage) => {
     const requestSequence = ++taskRequestSequence.current;
@@ -245,7 +244,8 @@ function App() {
   }, [logged, channelId, channelPage]);
   useEffect(() => { setChannelPage(1); }, [channelId]);
   useEffect(() => {
-    const candidates = items.filter(x => x.media_type === "tv" && x.tmdb_id).slice(0, 12);
+    const source = exploreTab === "subscribed" ? subscribed : items;
+    const candidates = source.filter(x => (x.media_type === "tv" || !x.media_type) && x.tmdb_id).slice(0, 30);
     if (!candidates.length) { setMissingById({}); return; }
     let active = true;
     Promise.all(candidates.map(async item => {
@@ -253,7 +253,7 @@ function App() {
       catch { return [String(item.tmdb_id), 0] as const; }
     })).then(entries => { if (active) setMissingById(Object.fromEntries(entries.filter(([, count]) => count > 0))); });
     return () => { active = false; };
-  }, [items]);
+  }, [items, subscribed, exploreTab]);
   useEffect(() => {
     if (!detail) return;
     setMissing(null); setResources([]); setRe0Resources([]); setRe0ResourceError("");
@@ -298,7 +298,7 @@ function App() {
       const isOn = isSubscribed(item);
       await api("/subscriptions", {
         method: isOn ? "DELETE" : "POST",
-        body: JSON.stringify({ title, tmdb_id: Number(item.tmdb_id || 0), media_type: item.media_type || "" }),
+        body: JSON.stringify({ title, tmdb_id: Number(item.tmdb_id || 0), media_type: item.media_type || "", poster_url: item.poster_url || "", year: item.year || "", rating: item.rating }),
       });
       await loadSubscriptions(); notify(isOn ? "已取消订阅" : "已加入订阅");
     } catch (e) { notify((e as Error).message); }
@@ -451,7 +451,7 @@ function App() {
     <main className="main-content">
       {screen === "explore" && <section className="explore-screen">
         <div className="search-wrap"><Search /><Input aria-label="搜索电影或剧集" placeholder="搜索电影、剧集…" value={search} onChange={e => setSearch(e.target.value)} /><button aria-label="清除搜索" onClick={() => setSearch("")}><X /></button></div>
-        <div className="explore-tabs" role="tablist" aria-label="探索分类">{([['movie','电影'],['tv','剧集'],['calendar','追剧日历'],['rankings','榜单']] as [ExploreTab,string][]).map(([id,label]) => <button role="tab" aria-selected={exploreTab===id} className={exploreTab===id?'active':''} key={id} onClick={() => { setExploreTab(id); setSearch(""); }}>{label}</button>)}</div>
+        <div className="explore-tabs" role="tablist" aria-label="探索分类">{([['movie','电影'],['tv','剧集'],['calendar','追剧日历'],['rankings','榜单'],['subscribed','已订阅']] as [ExploreTab,string][]).map(([id,label]) => <button role="tab" aria-selected={exploreTab===id} className={exploreTab===id?'active':''} key={id} onClick={() => { setExploreTab(id); setSearch(""); }}>{label}</button>)}</div>
         {(exploreTab === "movie" || exploreTab === "tv") && <>
           <div className="filter-strip"><ChipRow label="类型" values={["全部", ...genres.map(x => x.name)]} value={genre} onChange={setGenre} /><ChipRow label="地区" values={FILTERS["地区"]} value={region} onChange={setRegion} /><ChipRow label="年份" values={FILTERS["年份"]} value={year} onChange={setYear} /><div className="sort-control"><SlidersHorizontal /><CustomSelect label="排序" value={sort} onChange={setSort} options={[{value:"popularity.desc",label:"最热门"},{value:"vote_average.desc",label:"评分最高"},{value:"release_date.desc",label:"最新上映"},{value:"first_air_date.desc",label:"最新开播"}]} /></div></div>
           {error && <InlineMessage text={error} retry={() => void loadExplore()} />}
@@ -466,6 +466,10 @@ function App() {
             <div className="poster-grid">{rankItems.filter(x => rankMedia === "全部" || x.media_label === rankMedia).map((item,i)=><Poster key={`${item.id}-${i}`} item={item} subscribed={isSubscribed(item)} missing={missingById[String(item.tmdb_id)]} onClick={()=>void openDetail(item)} />)}</div>
           </> : <EmptyState title="榜单暂无缓存" detail={rankError || "等待 TTD 更新真实榜单数据。"} />}
         </>}
+        {exploreTab === "subscribed" && <>{subscribed.length ? <>
+          <p className="settings-help">订阅只认 TMDB 编号，频道新消息匹配上已订阅编号且 Emby 缺集才自动转存。</p>
+          {([["缺集待补", subscribed.filter(x=>Number(missingById[String(x.tmdb_id)]||0)>0)],["暂无缺集", subscribed.filter(x=>!(Number(missingById[String(x.tmdb_id)]||0)>0))]] as [string,Row[]][]).map(([label,group])=>group.length>0&&<section key={label} className="channel-search-results"><h2>{label} <span>{group.length} 部</span></h2><div className="poster-grid">{group.map(item=><Poster key={item.tmdb_id} item={{...item, media_label:item.media_label||(item.media_type==="tv"?"剧集":"电影")}} subscribed missing={missingById[String(item.tmdb_id)]} onClick={()=>void openDetail(item)} />)}</div></section>)}
+        </> : <EmptyState title="还没有已订阅" detail="在电影、剧集或榜单详情里点订阅，按 TMDB 编号加入。" />}</>}
       </section>}
       {screen === "channels" && <section className="channel-screen">
         <div className="channel-select-wrap"><button className="channel-select" aria-expanded={channelMenu} onClick={()=>setChannelMenu(x=>!x)}><Radio />{channel ? channel.title || channelId : "选择频道"}<ChevronDown /></button>{channelMenu && <div className="channel-menu" role="listbox">{Object.entries(channels).map(([id,info])=><button key={id} role="option" aria-selected={id===channelId} onClick={()=>{setChannelId(id);setChannelPage(1);setChannelMenu(false);}}><span className="channel-status" />{info.title || id}<small>{info.username ? `@${info.username}` : id}</small></button>)}</div>}</div>
@@ -492,7 +496,7 @@ function App() {
         {settingsError && <InlineMessage text={settingsError} retry={()=>void loadSettings()} />}
         <SettingsSection n="01" title="TTD 连接" note="TMDB 与频道配置沿用 TTD 中的现有凭据。"><StatusLine label="连接状态" value={settingsError ? "未连接" : "已读取设置"} /><StatusLine label="TMDB 密钥" value={integrations.tmdb_configured ? "已配置" : "未配置"} /><p className="settings-help">API 凭据继续由服务端从 TTD 配置读取，浏览器不会接触密钥。</p></SettingsSection>
         <SettingsSection n="02" title="渠道登录与积分解锁" note="Re0 沿用 TTD 已授权账号，默认只转免费或已解锁资源。"><div className="provider-grid">{["Re0", "dian115", "hdhaven"].map(x=><StatusLine key={x} label={x} value={integrations.cloud_logins?.[x] ? (x === "Re0" ? "已连接" : "已登录") : "未接入"} />)}</div><label className="setting-label">每日积分预算<Input type="number" min="0" value={settings.unlock_budget ?? 0} onChange={e=>setSettings({...settings,unlock_budget:Math.max(0,Number(e.target.value))})} /><small>默认 0，不自动执行付费解锁。</small></label></SettingsSection>
-        <SettingsSection n="03" title="频道设置"><div className="setting-line"><div><b>启用频道监控</b><small>按 TTD 插件当前配置同步</small></div><Switch checked={!!settings.enable_channel_monitor} onCheckedChange={v=>setSettings({...settings,enable_channel_monitor:v})} /></div><div className="setting-line"><div><b>视界自动转存</b><small>命中订阅且 Emby 标记缺集后进入 Horizon 转存队列</small></div><Switch checked={settings.auto_transfer_enabled !== false} onCheckedChange={v=>setSettings({...settings,auto_transfer_enabled:v})} /></div><label className="setting-label">监控频道（每行一个）<Textarea rows={4} value={settings.monitor_channels || ""} onChange={e=>setSettings({...settings,monitor_channels:e.target.value})} /></label><label className="setting-label">视界订阅白名单（每行一条）<Textarea rows={5} value={settings.subscription_whitelist || ""} onChange={e=>setSettings({...settings,subscription_whitelist:e.target.value})} /><small>视界保存订阅唯一数据，并在保存设置时同步到 TTD 插件白名单。</small></label></SettingsSection>
+        <SettingsSection n="03" title="频道设置"><div className="setting-line"><div><b>启用频道监控</b><small>按 TTD 插件当前配置同步</small></div><Switch checked={!!settings.enable_channel_monitor} onCheckedChange={v=>setSettings({...settings,enable_channel_monitor:v})} /></div><div className="setting-line"><div><b>视界自动转存</b><small>命中订阅且 Emby 标记缺集后进入 Horizon 转存队列</small></div><Switch checked={settings.auto_transfer_enabled !== false} onCheckedChange={v=>setSettings({...settings,auto_transfer_enabled:v})} /></div><label className="setting-label">监控频道（每行一个）<Textarea rows={4} value={settings.monitor_channels || ""} onChange={e=>setSettings({...settings,monitor_channels:e.target.value})} /></label><div className="setting-line"><div><b>自动转存规则</b><small>只转已订阅的 TMDB 编号，没订阅、没匹配上编号的一律不转。</small></div><Button type="button" variant="outline" onClick={()=>{setScreen("explore");setExploreTab("subscribed");}}>去已订阅</Button></div></SettingsSection>
         <SettingsSection n="04" title="Emby 连接"><StatusLine label="缺集检测" value={integrations.emby_configured ? "已配置" : "未接入或未配置"} /><p className="settings-help">未获得可验证的 Emby 库与季集基准时，海报和详情不显示缺集数量。</p></SettingsSection>
         <SettingsSection n="05" title="AI 辅助识别" note="规则和 TMDB 标题匹配失败时，使用兼容 OpenAI Chat Completions 的接口识别剧名、年份、季数与集数。识别结果会缓存一天。默认关闭。"><div className="setting-line"><div><b>启用 AI 辅助识别</b><small>仅在常规匹配失败后调用</small></div><Switch checked={!!settings.ai_identification_enabled} onCheckedChange={v=>setSettings({...settings,ai_identification_enabled:v})} /></div><label className="setting-label">接口地址<Input value={settings.ai_api_base_url || ""} onChange={e=>setSettings({...settings,ai_api_base_url:e.target.value})} placeholder="https://api.example.com/v1" /></label><label className="setting-label">API Key<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={settings.ai_api_key || ""} onChange={e=>setSettings({...settings,ai_api_key:e.target.value})} placeholder={settings.ai_api_key_configured ? "已保存 · 输入新密钥可替换" : "输入 API Key"} /><small>{settings.ai_api_key_configured ? "已配置，密钥不会回显。留空会保留现有密钥。" : "密钥仅保存在服务端。"}</small></label><label className="setting-label">模型名<Input value={settings.ai_model || ""} onChange={e=>setSettings({...settings,ai_model:e.target.value})} placeholder="模型名称" /></label><Button type="button" variant="outline" disabled={aiTesting} onClick={()=>void testAiSettings()}>{aiTesting&&<LoaderCircle className="animate-spin"/>}测试 AI 接口</Button></SettingsSection>
         <SettingsSection n="06" title="CD2 令牌和设置"><label className="setting-label">CD2 API 令牌<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={tokenDraft} onChange={e=>setTokenDraft(e.target.value)} placeholder={tokenSet?"已设置 · 输入新令牌可替换":"尚未设置"} /><small>{tokenSet?"已设置，明文不会回显。":"令牌只用于读取 CD2 上传进度，保存在服务器文件中。"}</small></label><div className="inline-actions"><Button type="button" onClick={()=>void saveToken()} disabled={!tokenDraft.trim()}>保存令牌</Button>{tokenSet&&<Button type="button" variant="outline" onClick={()=>void clearToken()}>清除令牌</Button>}</div><label className="setting-label">上传目录<Input value={settings.cd2_upload_dir || ""} onChange={e=>setSettings({...settings,cd2_upload_dir:e.target.value})} placeholder="输入 CD2 目标目录" /><small>当前版本保留目录路径输入；目录浏览依赖 CD2 文件浏览能力。</small></label></SettingsSection>

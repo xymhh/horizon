@@ -459,9 +459,35 @@ class ChannelDatabase:
         return [dict(row) for row in rows]
 
     def find_tmdb_by_title(self, title: str) -> dict[str, Any] | None:
-        """Resolve a legacy whitelist title only when channel matches identify one TMDB item."""
+        """Resolve a title only when channel matches identify one TMDB item."""
         matches = self.find_tmdb_matches_by_title(title)
         return matches[0] if len(matches) == 1 else None
+
+    def media_info_by_tmdb_ids(self, tmdb_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """Poster/year/rating for subscribed TMDB IDs from matched channel rows."""
+        ids = [int(x) for x in tmdb_ids if int(x or 0) > 0]
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        with self._lock, self.connect() as db:
+            rows = db.execute(
+                f"SELECT tmdb_id, matched_title, matched_year, poster_url, rating FROM channel_messages "
+                f"WHERE tmdb_id IN ({marks}) AND poster_url IS NOT NULL AND poster_url != '' "
+                f"ORDER BY COALESCE(date,'') DESC, message_id DESC",
+                ids,
+            ).fetchall()
+            mapping = db.execute(
+                f"SELECT tmdb_id, title, year, poster_url, rating FROM title_tmdb_mapping WHERE tmdb_id IN ({marks})",
+                ids,
+            ).fetchall()
+        info: dict[int, dict[str, Any]] = {}
+        for row in mapping:
+            info[int(row["tmdb_id"])] = {"title": row["title"], "year": row["year"] or "", "poster_url": row["poster_url"] or "", "rating": row["rating"]}
+        for row in rows:
+            key = int(row["tmdb_id"])
+            if key not in info or not info[key].get("poster_url"):
+                info[key] = {"title": row["matched_title"] or "", "year": row["matched_year"] or "", "poster_url": row["poster_url"] or "", "rating": row["rating"]}
+        return info
 
     def search_resource_groups(self, query: str, active_channels: list[str] | None, tmdb_id: int | None = None, limit: int = 100, include_unmatched: bool = False) -> list[dict[str, Any]]:
         active = [str(x) for x in active_channels] if active_channels is not None else None

@@ -292,7 +292,7 @@ class Re0ApiTests(unittest.TestCase):
         self.assertNotIn("do-not-log", diagnostic)
         self.assertNotIn("secret-value", diagnostic)
 
-    def test_settings_whitelist_is_horizon_owned_without_plugin_mirroring(self):
+    def test_settings_has_no_black_white_list_keywords(self):
         import json
         from backend.channel_db import ChannelDatabase
         old_db = main.CHANNEL_DB
@@ -300,16 +300,16 @@ class Re0ApiTests(unittest.TestCase):
         main.CHANNEL_DB.upsert_message("channel", {"id": 1, "title": "雪中悍刀行 (2021)", "matched_title": "雪中悍刀行", "tmdb_id": 2021, "media_type": "tv", "link": "https://example.test/1"})
         main.write_phase1_state({"settings_migrated_from_ttd": True, "settings": {**main.DEFAULT_SETTINGS}, "subscriptions_migrated_v2": True, "subscriptions": [{"title":"雪中悍刀行","tmdb_id":2021,"media_type":"tv"}]})
         try:
-            with patch.object(main, "get_plugin_settings_params", side_effect=AssertionError("runtime must not query plugin settings")), patch.object(main, "persist_plugin_settings", side_effect=AssertionError("runtime must not write plugin settings")):
-                settings = self.client.get("/api/settings")
-                self.assertEqual(settings.status_code, 200, settings.text)
-                self.assertEqual(settings.json()["subscription_whitelist"], "雪中悍刀行")
-                saved = self.client.put("/api/settings", json={"subscription_whitelist":"遮天", "monitor_channels":"c1\nc2"})
-                self.assertEqual(saved.status_code, 200, saved.text)
-                self.assertEqual(saved.json()["subscription_whitelist"], "遮天")
-                self.assertEqual(saved.json()["monitor_channels"], "c1\nc2")
+            settings = self.client.get("/api/settings")
+            self.assertEqual(settings.status_code, 200, settings.text)
+            self.assertNotIn("subscription_whitelist", settings.json())
+            self.assertNotIn("subscription_blacklist", settings.json())
+            saved = self.client.put("/api/settings", json={"subscription_whitelist":"遮天", "subscription_blacklist":"雪中悍刀行", "monitor_channels":"c1\nc2"})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertNotIn("subscription_whitelist", saved.json())
+            self.assertEqual(saved.json()["monitor_channels"], "c1\nc2")
             state = json.loads(main.PHASE1_STATE_FILE.read_text(encoding="utf-8"))
-            self.assertEqual(state["subscriptions"], [{"title":"遮天","tmdb_id":None,"media_type":None}])
+            self.assertEqual(state["subscriptions"], [{"title":"雪中悍刀行","tmdb_id":2021,"media_type":"tv"}])
             self.assertEqual(state["settings"]["monitor_channels"], "c1\nc2")
         finally:
             main.CHANNEL_DB = old_db
@@ -317,13 +317,13 @@ class Re0ApiTests(unittest.TestCase):
     def test_subscription_add_and_remove_is_horizon_owned_by_tmdb_id(self):
         import json
         main.write_phase1_state({"settings_migrated_from_ttd": True, "settings": {**main.DEFAULT_SETTINGS}, "subscriptions_migrated_v2": True, "subscriptions": []})
-        with patch.object(main, "get_plugin_settings_params", side_effect=AssertionError("plugin setting is not the subscription source")), patch.object(main, "persist_plugin_settings", side_effect=AssertionError("do not mirror back to discarded plugin")):
-            added = self.client.post("/api/subscriptions", json={"title":"雪中悍刀行","tmdb_id":2021,"media_type":"tv"})
-            self.assertEqual(added.status_code,200,added.text)
-            self.assertEqual(self.client.get("/api/subscriptions").json()["items"],[{"title":"雪中悍刀行","tmdb_id":2021,"media_type":"tv"}])
-            removed = self.client.request("DELETE","/api/subscriptions",json={"title":"雪中悍刀行","tmdb_id":2021})
-            self.assertEqual(removed.status_code,200,removed.text)
-            self.assertEqual(self.client.get("/api/subscriptions").json()["items"],[])
+        added = self.client.post("/api/subscriptions", json={"title":"雪中悍刀行","tmdb_id":2021,"media_type":"tv"})
+        self.assertEqual(added.status_code,200,added.text)
+        items=self.client.get("/api/subscriptions").json()["items"]
+        self.assertEqual([(i["title"],i["tmdb_id"],i["media_type"]) for i in items],[("雪中悍刀行",2021,"tv")])
+        removed = self.client.request("DELETE","/api/subscriptions",json={"title":"雪中悍刀行","tmdb_id":2021})
+        self.assertEqual(removed.status_code,200,removed.text)
+        self.assertEqual(self.client.get("/api/subscriptions").json()["items"],[])
         state=json.loads(main.PHASE1_STATE_FILE.read_text(encoding="utf-8"))
         self.assertEqual(state["subscriptions"],[])
 
@@ -977,31 +977,19 @@ class Cd2UploadPipelineTests(unittest.TestCase):
         self.assertEqual(main.parse_resolved_episode_file({"name": "S04E2026.mkv", "path": "现在就出发 (2026)"}), (4, 20))
 
 class TransferPolicyTests(unittest.TestCase):
-    def test_empty_whitelist_blacklist_and_short_drama_are_enforced(self):
+    def test_auto_transfer_only_recognizes_subscribed_tmdb_id(self):
         import asyncio
         import backend.main as main
-        from unittest.mock import AsyncMock, patch
-        async def check(settings, source, title="云初令", tmdb_id=310818):
-            with patch.object(main, "get_settings_data", AsyncMock(return_value=settings)), \
-                 patch.object(main, "subscribed_tmdb_ids_for_title", return_value={tmdb_id}):
-                return await main.transfer_policy_gate(source=source, title=title, tmdb_id=tmdb_id, media_type="tv")
-        empty = asyncio.run(check({"subscription_whitelist":"", "subscription_blacklist":""}, "auto"))
-        blacklisted = asyncio.run(check({"subscription_whitelist":"云初令", "subscription_blacklist":"云初令"}, "manual"))
-        short_drama = asyncio.run(check({"subscription_whitelist":"云初令"}, "manual", "某剧（24集）"))
-        self.assertFalse(empty[0])
-        self.assertFalse(blacklisted[0])
-        self.assertFalse(short_drama[0])
-
-    def test_manual_transfer_is_not_blocked_by_whitelist_name_mismatch(self):
-        import asyncio
-        import backend.main as main
-        from unittest.mock import AsyncMock, patch
-        with patch.object(main, "get_settings_data", AsyncMock(return_value={"subscription_whitelist":"另一个剧", "subscription_blacklist":""})), \
-             patch.object(main, "subscribed_tmdb_ids_for_title", return_value={310818}):
-            manual = asyncio.run(main.transfer_policy_gate(source="manual", title="云初令", tmdb_id=310818, media_type="tv"))
-            automatic = asyncio.run(main.transfer_policy_gate(source="auto", title="云初令", tmdb_id=310818, media_type="tv"))
+        from unittest.mock import patch
+        with patch.object(main, "subscribed_tmdb_ids", return_value={310818}):
+            subscribed = asyncio.run(main.transfer_policy_gate(source="auto", title="随便什么标题", tmdb_id=310818, media_type="tv"))
+            unsubscribed = asyncio.run(main.transfer_policy_gate(source="auto", title="云初令", tmdb_id=999999, media_type="tv"))
+            unmatched = asyncio.run(main.transfer_policy_gate(source="auto", title="云初令", tmdb_id=0, media_type="tv"))
+            manual = asyncio.run(main.transfer_policy_gate(source="manual", title="某剧（24集）", tmdb_id=0, media_type="tv"))
+        self.assertTrue(subscribed[0])
+        self.assertFalse(unsubscribed[0])
+        self.assertFalse(unmatched[0])
         self.assertTrue(manual[0])
-        self.assertFalse(automatic[0])
 
     def test_episode_number_parser_uses_single_episode_after_sxxe_and_ignores_year(self):
         import backend.main as main
@@ -1166,11 +1154,9 @@ class HorizonSettingsOwnershipTests(unittest.TestCase):
 
     def test_settings_and_subscriptions_do_not_depend_on_ttd_plugin(self):
         from unittest.mock import patch
-        with patch.object(main,"get_plugin_settings_params",side_effect=AssertionError("plugin must not be queried after migration")), \
-             patch.object(main,"persist_plugin_settings",side_effect=AssertionError("plugin must not be written")):
-            settings=self.client.get("/api/settings")
-            saved=self.client.put("/api/settings",json={"max_downloads":4,"monitor_channels":"c1\nc2","subscription_whitelist":"云初令"})
-            subscriptions=self.client.get("/api/subscriptions")
+        settings=self.client.get("/api/settings")
+        saved=self.client.put("/api/settings",json={"max_downloads":4,"monitor_channels":"c1\nc2","subscription_whitelist":"云初令"})
+        subscriptions=self.client.get("/api/subscriptions")
         self.assertEqual(settings.status_code,200,settings.text)
         self.assertEqual(settings.json()["max_downloads"],3)
         self.assertEqual(saved.status_code,200,saved.text)

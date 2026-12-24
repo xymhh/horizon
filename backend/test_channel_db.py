@@ -97,16 +97,16 @@ class ChannelDatabaseTests(unittest.TestCase):
                 with patch.object(main, "get_settings_data", get_settings):
                     # A legacy title is ambiguous across two channel-confirmed TMDB IDs.
                     legacy = client.get("/api/subscriptions").json()["items"]
-                    self.assertEqual(legacy, [{"title": "雪中悍刀行", "tmdb_id": None, "media_type": None}])
+                    self.assertEqual(legacy, [])
                     added = client.post("/api/subscriptions", json={"title": "雪中悍刀行", "tmdb_id": 2026, "media_type": "tv"})
                     self.assertEqual(added.status_code, 200, added.text)
                     items = client.get("/api/subscriptions").json()["items"]
-                    self.assertEqual([(item["tmdb_id"], item["title"]) for item in items], [(None, "雪中悍刀行"), (2026, "雪中悍刀行")])
+                    self.assertEqual([(item["tmdb_id"], item["title"]) for item in items], [(2026, "雪中悍刀行")])
                     removed = client.request("DELETE", "/api/subscriptions", json={"title": "雪中悍刀行", "tmdb_id": 2026})
                     self.assertEqual(removed.status_code, 200, removed.text)
-                    self.assertEqual(client.get("/api/subscriptions").json()["items"], [{"title": "雪中悍刀行", "tmdb_id": None, "media_type": None}])
+                    self.assertEqual(client.get("/api/subscriptions").json()["items"], [])
                     self.assertEqual(settings["subscription_whitelist"], "雪中悍刀行")
-                    self.assertEqual(json.loads(main.PHASE1_STATE_FILE.read_text(encoding="utf-8"))["subscriptions"], [{"title": "雪中悍刀行", "tmdb_id": None, "media_type": None}])
+                    self.assertEqual(json.loads(main.PHASE1_STATE_FILE.read_text(encoding="utf-8"))["subscriptions"], [])
             finally:
                 main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE, main.CHANNEL_DB = old
 

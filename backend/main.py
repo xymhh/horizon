@@ -56,9 +56,6 @@ CHANNEL_DB = ChannelDatabase(CHANNEL_DB_FILE)
 DEFAULT_SETTINGS: dict[str, Any] = {
     "enable_channel_monitor": True,
     "monitor_channels": "",
-    "subscription_whitelist": "",
-    "subscription_blacklist": "",
-    "use_ttd_whitelist": True,
     "max_downloads": 5,
     "max_uploads": 2,
     "disk_reserve_gb": 20,
@@ -70,6 +67,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ai_api_key": "",
     "ai_model": "",
 }
+
+# 已删除的黑白名单关键字设置，读到旧状态时直接丢弃。
+LEGACY_SETTING_KEYS = {"subscription_whitelist", "subscription_blacklist", "use_ttd_whitelist", "use_ttd_subscriptions"}
 
 MOCK_SETTINGS: dict[str, Any] = dict(DEFAULT_SETTINGS)
 
@@ -1062,25 +1062,12 @@ async def enqueue_episode_share(
 
 
 async def transfer_policy_gate(*, source: str, title: str, tmdb_id: int, media_type: str) -> tuple[bool, str]:
-    """Apply subscription, blacklist and short-drama guards before share resolution."""
-    settings = await get_settings_data()
-    blacklisted = subscription_lines(settings.get("subscription_blacklist"))
-    if any(subscription_matches(title, blocked) for blocked in blacklisted):
-        return False, "该作品命中黑名单，已阻止转存"
-    normalized_title = unicodedata.normalize("NFKC", str(title or ""))
-    if re.search(r"[（(]\s*\d{1,4}\s*集\s*[）)]", normalized_title):
-        return False, "识别为短剧资源，已阻止自动转存"
-    # A user-triggered manual transfer is itself explicit subscription intent.
+    """自动转存只认订阅的 TMDB ID，不再按黑白名单关键字匹配。"""
+    # 手动转存本身就是明确意图，不受订阅限制。
     if source in {"manual", "telegram"}:
         return True, ""
-    whitelist = subscription_lines(settings.get("subscription_whitelist"))
-    if not whitelist:
-        return False, "订阅白名单为空，默认不自动转存"
-    subscribed_ids = subscribed_tmdb_ids_for_title(title)
-    if tmdb_id <= 0 or tmdb_id not in subscribed_ids:
-        return False, "该 TMDB 版本不在订阅白名单中"
-    if not any(subscription_matches(title, value) for value in whitelist):
-        return False, "该作品不在订阅白名单中"
+    if tmdb_id <= 0 or tmdb_id not in subscribed_tmdb_ids():
+        return False, "该 TMDB 版本未订阅，不自动转存"
     return True, ""
 
 
@@ -1098,7 +1085,7 @@ async def create_media_transfer_task(
     allowed_by_policy, policy_reason = await transfer_policy_gate(source=source, title=title, tmdb_id=int(tmdb_id or 0), media_type=media_type)
     if not allowed_by_policy:
         raise HTTPException(status_code=409, detail=policy_reason)
-    if source == "auto" and tmdb_id > 0 and tmdb_id not in subscribed_tmdb_ids_for_title(title):
+    if source == "auto" and tmdb_id > 0 and tmdb_id not in subscribed_tmdb_ids():
         raise HTTPException(status_code=409, detail="自动转存 TMDB ID 与视界订阅版本不一致")
     if share_pw and not urllib.parse.parse_qs(urllib.parse.urlparse(source_url).query).get("pwd"):
         parsed = urllib.parse.urlparse(source_url)
@@ -2133,25 +2120,9 @@ async def get_tg_channel_info(channel_ids: list[str]) -> dict[str, dict[str, Any
 
 async def get_settings_data() -> dict[str, Any]:
     state = await asyncio.to_thread(read_phase1_state)
-    stored = state.get("settings") if isinstance(state.get("settings"), dict) else None
-    if stored is None and not state.get("settings_migrated_from_ttd"):
-        # One-time compatibility import. Runtime settings become Horizon-owned after this write.
-        if MOCK_DATA:
-            legacy: dict[str, Any] = dict(MOCK_SETTINGS)
-        else:
-            legacy = {}
-            try:
-                legacy = await get_plugin_settings_params(live=True)
-            except HTTPException as exc:
-                logging.warning("legacy TTD settings import unavailable (%s)", type(exc).__name__)
-        stored = {key: value for key, value in legacy.items() if key in DEFAULT_SETTINGS and key not in SENSITIVE_KEYS}
-        state["settings"] = {**DEFAULT_SETTINGS, **stored}
-        state["settings_migrated_from_ttd"] = True
-        await asyncio.to_thread(write_phase1_state, state)
-    result = {**DEFAULT_SETTINGS, **(stored or {})}
-    entries = canonical_subscription_entries(state)
-    if entries:
-        result["subscription_whitelist"] = plugin_whitelist_from_subscriptions(entries)
+    stored = state.get("settings") if isinstance(state.get("settings"), dict) else {}
+    stored = {key: value for key, value in stored.items() if key not in LEGACY_SETTING_KEYS}
+    result = {**DEFAULT_SETTINGS, **stored}
     phase = state.get("preferences") if isinstance(state.get("preferences"), dict) else {}
     result["auto_transfer_enabled"] = bool(phase.get("auto_transfer_enabled", True))
     result["unlock_budget"] = int(phase.get("unlock_budget", 0) or 0)
@@ -2673,34 +2644,6 @@ def unwrap_params(raw):
     return raw if isinstance(raw, dict) else {}
 
 
-async def get_plugin_settings_params(*, live: bool = False) -> dict[str, Any]:
-    if MOCK_DATA and not live:
-        return dict(MOCK_SETTINGS)
-    raw = unwrap_params(
-        await ttd_request("GET", "/api/toolbox/plugins/quark-to-115/settings")
-    )
-    return {**DEFAULT_SETTINGS, **raw}
-
-
-async def persist_plugin_settings(
-    current: dict[str, Any], payload: dict[str, Any], *, live: bool = False
-) -> dict[str, Any]:
-    safe_payload = {key: value for key, value in payload.items() if key not in SENSITIVE_KEYS}
-    if "use_ttd_whitelist" in safe_payload:
-        safe_payload["use_ttd_subscriptions"] = safe_payload.pop("use_ttd_whitelist")
-    merged = {**DEFAULT_SETTINGS, **current, **safe_payload}
-    if live or not MOCK_DATA:
-        merged.pop("use_ttd_whitelist", None)
-        await ttd_request(
-            "PUT",
-            "/api/toolbox/plugins/quark-to-115/settings",
-            {"params": merged},
-        )
-    else:
-        MOCK_SETTINGS.update(merged)
-        merged = dict(MOCK_SETTINGS)
-    return {key: value for key, value in merged.items() if key not in SENSITIVE_KEYS}
-
 
 TTD_REQUEST_KEY_PATTERN = re.compile(r"^[a-f0-9]{32}$")
 
@@ -2895,26 +2838,11 @@ def enqueue_manual_inbox(data_dir: Path, url: str, text: str) -> bool:
     return True
 
 
-def subscription_lines(value: Any) -> list[str]:
-    lines: list[str] = []
-    seen: set[str] = set()
-    for raw in str(value or "").splitlines():
-        line = raw.strip()
-        normalized = normalize_subscription_title(line)
-        if line and normalized and normalized not in seen:
-            lines.append(line)
-            seen.add(normalized)
-    return lines
-
 
 def normalize_subscription_title(value: str) -> str:
     value = unicodedata.normalize("NFKC", str(value or "")).casefold()
     return re.sub(r"[\W_]+", "", value, flags=re.UNICODE)
 
-
-def subscription_matches(left: str, right: str) -> bool:
-    a, b = normalize_subscription_title(left), normalize_subscription_title(right)
-    return bool(a and b and (a in b or b in a))
 
 
 def auto_transfer_enabled(state: dict[str, Any] | None = None) -> bool:
@@ -2926,11 +2854,7 @@ def auto_transfer_enabled(state: dict[str, Any] | None = None) -> bool:
 async def settings(request: Request):
     require_auth(request)
     current = await get_settings_data()
-    _, subscription_entries = await load_canonical_subscriptions(current)
-    current["subscription_whitelist"] = plugin_whitelist_from_subscriptions(subscription_entries)
-    if "use_ttd_subscriptions" in current:
-        current["use_ttd_whitelist"] = current.pop("use_ttd_subscriptions")
-    public = {key: value for key, value in current.items() if key not in SENSITIVE_KEYS}
+    public = {key: value for key, value in current.items() if key not in SENSITIVE_KEYS and key not in LEGACY_SETTING_KEYS}
     phase_state = await asyncio.to_thread(read_phase1_state)
     public["unlock_budget"] = int(phase_state.get("preferences", {}).get("unlock_budget", 0) or 0)
     public["auto_transfer_enabled"] = auto_transfer_enabled(phase_state)
@@ -2945,40 +2869,23 @@ async def update_settings(request: Request):
     payload = await request.json()
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="设置内容格式不正确")
+    for key in LEGACY_SETTING_KEYS:
+        payload.pop(key, None)
     async with _SETTINGS_LOCK:
         current = await get_settings_data()
-        state, entries = await load_canonical_subscriptions(current)
+        state = await asyncio.to_thread(read_phase1_state)
         app_settings = {
             "unlock_budget": max(0, int(payload.pop("unlock_budget", current.get("unlock_budget", 0)) or 0)),
             "auto_transfer_enabled": bool(payload.pop("auto_transfer_enabled", current.get("auto_transfer_enabled", True))),
         }
-        if "subscription_whitelist" in payload:
-            requested_titles = subscription_lines(payload.pop("subscription_whitelist"))
-            existing_by_title: dict[str, list[dict[str, Any]]] = {}
-            for entry in entries:
-                existing_by_title.setdefault(normalize_subscription_title(entry["title"]), []).append(entry)
-            updated_entries = []
-            for title in requested_titles:
-                key = normalize_subscription_title(title)
-                matched_entries = existing_by_title.get(key)
-                if matched_entries:
-                    updated_entries.extend({**entry, "title": title} for entry in matched_entries)
-                else:
-                    match = await asyncio.to_thread(CHANNEL_DB.find_tmdb_by_title, title)
-                    updated_entries.append({"title": title, "tmdb_id": int(match["tmdb_id"]) if match else None, "media_type": match.get("media_type") if match else None})
-            entries = canonical_subscription_entries({"subscriptions": updated_entries})
-            state["subscriptions"] = entries
         local_payload = {key: value for key, value in payload.items() if key in DEFAULT_SETTINGS and key not in SENSITIVE_KEYS}
         existing_ai_key = str((state.get("settings") or {}).get("ai_api_key") or "")
         submitted_ai_key = str(payload.get("ai_api_key") or "").strip()
         local_payload["ai_api_key"] = submitted_ai_key or existing_ai_key
-        state["settings"] = {**current, **local_payload}
-        state["settings_migrated_from_ttd"] = True
+        state["settings"] = {key: value for key, value in {**current, **local_payload}.items() if key not in LEGACY_SETTING_KEYS}
         state.setdefault("preferences", {}).update(app_settings)
-        local_settings = dict(state["settings"])
-        _, entries = await save_canonical_subscriptions(state, entries, local_settings)
-        result = {**local_settings, **app_settings}
-        result["subscription_whitelist"] = plugin_whitelist_from_subscriptions(entries)
+        await asyncio.to_thread(write_phase1_state, state)
+        result = {**state["settings"], **app_settings}
         public_result = {key: value for key, value in result.items() if key not in SENSITIVE_KEYS}
         public_result["ai_api_key"] = ""
         public_result["ai_api_key_configured"] = bool(str((state.get("settings") or {}).get("ai_api_key") or "").strip())
@@ -3217,55 +3124,28 @@ def canonical_subscription_entries(state: dict[str, Any]) -> list[dict[str, Any]
         key = (normalized, tmdb_id)
         if not normalized or key in seen:
             continue
-        entries.append({"title": title, "tmdb_id": tmdb_id or None, "media_type": raw.get("media_type") if raw.get("media_type") in {"movie", "tv"} else None})
+        entry: dict[str, Any] = {"title": title, "tmdb_id": tmdb_id or None, "media_type": raw.get("media_type") if raw.get("media_type") in {"movie", "tv"} else None}
+        if str(raw.get("poster_url") or "").strip():
+            entry["poster_url"] = str(raw["poster_url"]).strip()
+        if str(raw.get("year") or "").strip():
+            entry["year"] = str(raw["year"]).strip()[:4]
+        if raw.get("rating") is not None:
+            try:
+                entry["rating"] = float(raw["rating"])
+            except (TypeError, ValueError):
+                pass
+        entries.append(entry)
         seen.add(key)
     return entries
 
 
-def plugin_whitelist_from_subscriptions(entries: list[dict[str, Any]]) -> str:
-    titles: list[str] = []
-    seen: set[str] = set()
-    for entry in entries:
-        title = str(entry.get("title") or "").strip()
-        normalized = normalize_subscription_title(title)
-        if title and normalized and normalized not in seen:
-            titles.append(title)
-            seen.add(normalized)
-    return "\n".join(titles)
-
-
 async def load_canonical_subscriptions(current: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Read Horizon's subscription registry, importing the plugin whitelist once for migration."""
+    """订阅只按 TMDB ID 存取，不再有黑白名单关键字。"""
     state = await asyncio.to_thread(read_phase1_state)
-    if current is None:
-        current = await get_settings_data()
     entries = canonical_subscription_entries(state)
-    if not state.get("subscriptions_migrated_v2"):
-        known_titles = {normalize_subscription_title(entry["title"]) for entry in entries}
-        for title in subscription_lines(current.get("subscription_whitelist", "")):
-            key = normalize_subscription_title(title)
-            if key in known_titles:
-                continue
-            match = await asyncio.to_thread(CHANNEL_DB.find_tmdb_by_title, title)
-            entries.append({
-                "title": title,
-                "tmdb_id": int(match["tmdb_id"]) if match else None,
-                "media_type": match.get("media_type") if match else None,
-            })
-            known_titles.add(key)
-        # Migrate ID-specific entries written by the pre-v2 application if present.
-        prior = state.get("subscriptions_by_tmdb_id", [])
-        if isinstance(prior, list):
-            entries.extend(prior)
-        state["subscriptions"] = canonical_subscription_entries({"subscriptions": entries})
-        state["subscriptions_migrated_v2"] = True
-        await asyncio.to_thread(write_phase1_state, state)
-    entries = canonical_subscription_entries(state)
-    if state.get("subscriptions") != entries:
-        state["subscriptions"] = entries
-    state.setdefault("settings", {**DEFAULT_SETTINGS, **(current or {})})
+    state["subscriptions"] = entries
     if isinstance(state.get("settings"), dict):
-        state["settings"]["subscription_whitelist"] = plugin_whitelist_from_subscriptions(entries)
+        state["settings"] = {key: value for key, value in state["settings"].items() if key not in LEGACY_SETTING_KEYS}
     await asyncio.to_thread(write_phase1_state, state)
     return state, entries
 
@@ -3275,9 +3155,8 @@ async def save_canonical_subscriptions(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     normalized = canonical_subscription_entries({"subscriptions": entries})
     state["subscriptions"] = normalized
-    state.setdefault("settings", {**DEFAULT_SETTINGS, **(current or {})})
     if isinstance(state.get("settings"), dict):
-        state["settings"]["subscription_whitelist"] = plugin_whitelist_from_subscriptions(normalized)
+        state["settings"] = {key: value for key, value in state["settings"].items() if key not in LEGACY_SETTING_KEYS}
     await asyncio.to_thread(write_phase1_state, state)
     return {**DEFAULT_SETTINGS, **(state.get("settings") or {})}, normalized
 
@@ -3288,7 +3167,18 @@ async def get_subscriptions(request: Request):
     async with _SETTINGS_LOCK:
         current = await get_settings_data()
         _, entries = await load_canonical_subscriptions(current)
-        return {"subscription_whitelist": plugin_whitelist_from_subscriptions(entries), "items": entries}
+        ids = [int(entry["tmdb_id"]) for entry in entries if int(entry.get("tmdb_id") or 0) > 0]
+        info = await asyncio.to_thread(CHANNEL_DB.media_info_by_tmdb_ids, ids) if ids else {}
+        items = []
+        for entry in entries:
+            item = dict(entry)
+            found = info.get(int(entry.get("tmdb_id") or 0)) or {}
+            for field in ("poster_url", "year", "rating"):
+                if not item.get(field) and found.get(field):
+                    item[field] = found[field]
+            item["media_label"] = "剧集" if entry.get("media_type") == "tv" else "电影" if entry.get("media_type") == "movie" else ""
+            items.append(item)
+        return {"items": items}
 
 
 @app.post("/api/subscriptions")
@@ -3314,9 +3204,17 @@ async def add_subscription(request: Request):
             for entry in entries
         )
         if not exists:
-            entries.append({"title": title, "tmdb_id": tmdb_id or None, "media_type": media_type or None})
+            entry: dict[str, Any] = {"title": title, "tmdb_id": tmdb_id or None, "media_type": media_type or None}
+            if isinstance(body, dict):
+                if str(body.get("poster_url") or "").strip():
+                    entry["poster_url"] = str(body["poster_url"]).strip()
+                if str(body.get("year") or "").strip():
+                    entry["year"] = str(body["year"]).strip()[:4]
+                if body.get("rating") is not None:
+                    entry["rating"] = body["rating"]
+            entries.append(entry)
         _, entries = await save_canonical_subscriptions(state, entries, current)
-        return {"subscription_whitelist": plugin_whitelist_from_subscriptions(entries), "added": not exists, "tmdb_id": tmdb_id or None}
+        return {"added": not exists, "tmdb_id": tmdb_id or None, "items": entries}
 
 
 @app.delete("/api/subscriptions")
@@ -3339,7 +3237,7 @@ async def remove_subscription(request: Request):
             normalized = normalize_subscription_title(title)
             updated = [entry for entry in entries if normalize_subscription_title(entry["title"]) != normalized]
         _, updated = await save_canonical_subscriptions(state, updated, current)
-        return {"subscription_whitelist": plugin_whitelist_from_subscriptions(updated), "removed": len(entries) != len(updated), "removed_tmdb_id": tmdb_id or None}
+        return {"removed": len(entries) != len(updated), "removed_tmdb_id": tmdb_id or None, "items": updated}
 
 
 async def read_ttd_user_env() -> dict[str, str]:
@@ -3736,6 +3634,11 @@ def subscribed_entries_for_title(title: str) -> list[dict[str, Any]]:
 
 def subscribed_tmdb_ids_for_title(title: str) -> set[int]:
     return {int(entry["tmdb_id"]) for entry in subscribed_entries_for_title(title)}
+
+
+def subscribed_tmdb_ids() -> set[int]:
+    state = read_phase1_state()
+    return {int(entry["tmdb_id"]) for entry in canonical_subscription_entries(state) if int(entry.get("tmdb_id") or 0) > 0}
 
 
 async def candidate_from_tmdb_id(tmdb_id: int, media_type: str, image_base: str) -> dict[str, Any] | None:
