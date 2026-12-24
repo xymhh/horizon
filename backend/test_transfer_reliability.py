@@ -369,6 +369,19 @@ class EmbyAbsentSeriesTest(unittest.TestCase):
             finally:
                 main.CHANNEL_DB = old_db
 
+    def test_unaired_on_tmdb_but_in_share_still_transfers(self):
+        # TMDB last aired S02E02, share already has E03: display missing
+        # excludes E03, transfer filtering must include it.
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        payload = {"configured": True, "matched": True,
+                   "missing": [{"season": 2, "episode": 1}, {"season": 2, "episode": 2}],
+                   "transferable_missing": [{"season": 2, "episode": 1}, {"season": 2, "episode": 2},
+                                            {"season": 2, "episode": 3}]}
+        with patch.object(main, "get_emby_missing_data", AsyncMock(return_value=payload)):
+            allowed = asyncio.run(main.require_emby_missing(230246))
+        self.assertIn((2, 3), allowed)
+
     def test_emby_connection_error_still_blocks(self):
         import asyncio
         from unittest.mock import AsyncMock, patch

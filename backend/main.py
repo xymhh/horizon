@@ -1029,9 +1029,13 @@ async def require_emby_missing(tmdb_id: int) -> set[tuple[int, int]] | None:
         raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载")
     if not emby.get("matched"):
         return None
+    # Transfer filtering uses transferable_missing (library-absent, regardless
+    # of TMDB air date): a share may already carry an episode TMDB still
+    # lists as unaired, and it must not be skipped.
+    items = emby.get("transferable_missing") or emby.get("missing", [])
     return {
         (int(item.get("season") or 0), int(item.get("episode") or 0))
-        for item in emby.get("missing", []) if isinstance(item, dict)
+        for item in items if isinstance(item, dict)
     }
 
 
@@ -3546,17 +3550,21 @@ async def get_emby_missing_data(media_type: str, media_id: int) -> dict[str, Any
         aired_season = int(last_aired.get("season_number") or 0)
         aired_episode = int(last_aired.get("episode_number") or 0)
         missing = []
+        transferable_missing = []
         for season in tmdb.get("seasons", []):
             season_number = int(season.get("season_number") or 0)
             episode_count = int(season.get("episode_count") or 0)
             if season_number <= 0:
                 continue
             for episode_number in range(1, episode_count + 1):
+                if (season_number, episode_number) in existing:
+                    continue
+                transferable_missing.append({"season": season_number, "episode": episode_number})
                 if aired_season and (season_number, episode_number) > (aired_season, aired_episode):
                     continue
-                if (season_number, episode_number) not in existing:
-                    missing.append({"season": season_number, "episode": episode_number})
-        return {"configured": True, "matched": bool(series), "missing": missing, "count": len(missing)}
+                missing.append({"season": season_number, "episode": episode_number})
+        return {"configured": True, "matched": bool(series), "missing": missing, "count": len(missing),
+                "transferable_missing": transferable_missing}
     except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
         logging.warning("Emby missing-episode lookup failed (%s)", type(exc).__name__)
         return {"configured": True, "missing": [], "count": 0, "error": "Emby 暂时不可用"}
