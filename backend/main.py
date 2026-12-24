@@ -362,6 +362,20 @@ def flatten_gopeed_tasks(payload: Any) -> list[dict[str, Any]]:
     return []
 
 
+def gopeed_reconciliation_name(task_id: str, planned_name: str) -> str:
+    stem = Path(str(planned_name or "download")).stem
+    marker = re.sub(r"[^A-Za-z0-9_-]", "", str(task_id))
+    return f"{stem} [horizon-{marker}]"
+
+
+def gopeed_reconciliation_matches(task: dict[str, Any], task_id: str) -> bool:
+    meta = task.get("meta") if isinstance(task.get("meta"), dict) else {}
+    opts = meta.get("opts") if isinstance(meta.get("opts"), dict) else {}
+    expected = f"[horizon-{re.sub(r'[^A-Za-z0-9_-]', '', str(task_id))}]"
+    name = str(opts.get("name") or task.get("name") or "")
+    return expected in name
+
+
 def gopeed_progress(task: dict[str, Any]) -> tuple[int | None, float | None]:
     progress = task.get("progress") if isinstance(task.get("progress"), dict) else {}
     downloaded = progress.get("downloaded", progress.get("downloadedSize", task.get("downloaded", task.get("downloadedSize"))))
@@ -858,13 +872,17 @@ async def _start_pending_episode_downloads_locked() -> int:
         if free - required < reserve:
             logging.info("磁盘预留不足，暂停新下载 free=%s required=%s reserve=%s", free, required, reserve)
             break
+        task_id = str(row.get("task_id") or "")
         try:
             req = json.loads(str(row.get("gopeed_req") or ""))
-            gopeed_id = await submit_gopeed_resolved_file(req, str(row.get("planned_name") or ""))
-        except (json.JSONDecodeError, HTTPException, TypeError) as exc:
-            logging.warning("无法启动逐集 Gopeed 下载 task=%s error=%s", row.get("task_id"), type(exc).__name__)
+            # Persist the submission boundary before Gopeed can create a task.
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_reconciliation", stage="submit", error="Gopeed 提交中")
+            gopeed_name = gopeed_reconciliation_name(task_id, str(row.get("planned_name") or ""))
+            gopeed_id = await submit_gopeed_resolved_file(req, gopeed_name)
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, gopeed_task_id=gopeed_id, status="downloading", stage="download", error="")
+        except (json.JSONDecodeError, HTTPException, TypeError, OSError, sqlite3.Error) as exc:
+            logging.warning("逐集 Gopeed 提交待对账 task=%s error=%s", task_id, type(exc).__name__)
             continue
-        await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), gopeed_task_id=gopeed_id, status="downloading", error="")
         started += 1
     return started
 
@@ -1030,18 +1048,26 @@ async def create_media_transfer_task(
         task_id = secrets.token_urlsafe(18)
         planned_name = format_media_filename(title, year, tmdb_id, season, episode, "mkv")
         task_name = planned_name.rsplit(".", 1)[0]
-        gopeed_id = await submit_gopeed_task(source_url, task_name)
         row = {
             "task_id": task_id, "dedupe_key": key, "source": source, "source_url": source_url,
             "channel_id": channel_id, "message_id": message_id, "tmdb_id": tmdb_id or None,
             "media_type": media_type, "title": title, "year": year, "season": season, "episode": episode,
-            "gopeed_task_id": gopeed_id, "download_path": "", "planned_name": planned_name,
-            "size": 0, "downloaded": 0, "speed": 0, "status": "downloading", "stage": "download", "error": "",
+            "gopeed_task_id": "", "download_path": "", "planned_name": planned_name,
+            "size": 0, "downloaded": 0, "speed": 0, "status": "pending_reconciliation", "stage": "submit", "error": "",
         }
+        # A stable local task id is committed before Gopeed can create a remote task.
+        # Gopeed has no request_key facility here, so uncertain results remain parked.
         inserted = await asyncio.to_thread(CHANNEL_DB.create_media_task, row)
         if not inserted:
-            raise HTTPException(status_code=409, detail="已有同一 TMDB/剧集任务")
-        return {**row, "duplicate": False}
+            existing = await asyncio.to_thread(CHANNEL_DB.active_media_task, key)
+            return {**(existing or {}), "duplicate": True}
+        try:
+            gopeed_id = await submit_gopeed_task(source_url, gopeed_reconciliation_name(task_id, planned_name))
+        except Exception as exc:
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_reconciliation", stage="submit", error=f"Gopeed 提交结果待对账（{type(exc).__name__}）")
+            raise HTTPException(status_code=503, detail="Gopeed 提交结果待对账，避免重复创建任务") from exc
+        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, gopeed_task_id=gopeed_id, status="downloading", stage="download", error="")
+        return {**row, "gopeed_task_id": gopeed_id, "status": "downloading", "stage": "download", "duplicate": False}
 
 
 def locate_gopeed_download(task: dict[str, Any], local_task: dict[str, Any]) -> Path | None:
@@ -1276,6 +1302,7 @@ async def _owned_upload_step(
 async def sync_media_transfer_tasks() -> None:
     if MOCK_DATA:
         return
+    await reconcile_pending_submissions()
     local_tasks = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 500)
     active = [task for task in local_tasks if task.get("status") not in {"done", "failed"}]
     if not active:
@@ -2422,22 +2449,143 @@ async def persist_plugin_settings(
     return {key: value for key, value in merged.items() if key not in SENSITIVE_KEYS}
 
 
-async def trigger_ttd_plugin_cycle() -> dict[str, Any]:
-    """Run one quark-to-115 cycle through the verified TTD toolbox API."""
+TTD_REQUEST_KEY_PATTERN = re.compile(r"^[a-f0-9]{32}$")
+
+
+def valid_ttd_request_key(value: Any) -> bool:
+    return bool(TTD_REQUEST_KEY_PATTERN.fullmatch(str(value or "")))
+
+
+def ttd_plugin_job_id(value: Any) -> str:
+    if not isinstance(value, dict):
+        return ""
+    for key in ("job_id", "jobId", "id"):
+        found = value.get(key)
+        if found is not None and str(found).strip():
+            return str(found).strip()
+    for key in ("job", "data", "result"):
+        found = ttd_plugin_job_id(value.get(key))
+        if found:
+            return found
+    return ""
+
+
+def matching_ttd_plugin_jobs(payload: Any, request_key: str) -> list[dict[str, Any]]:
+    candidates = payload if isinstance(payload, list) else []
+    if isinstance(payload, dict):
+        for key in ("jobs", "items", "data", "results"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                candidates = value
+                break
+            if isinstance(value, dict):
+                return matching_ttd_plugin_jobs(value, request_key)
+        else:
+            candidates = [payload]
+    return [item for item in candidates if isinstance(item, dict) and str(item.get("request_key") or item.get("requestKey") or "") == str(request_key)]
+
+
+async def reconcile_ttd_plugin_runs() -> int:
+    pending = await asyncio.to_thread(CHANNEL_DB.list_pending_ttd_plugin_runs, 100)
+    reconciled = 0
+    for run in pending:
+        plugin_id = str(run.get("plugin_id") or "")
+        request_key = str(run.get("request_key") or "")
+        if not plugin_id or not valid_ttd_request_key(request_key):
+            logging.warning("跳过格式无效的旧 TTD request_key，禁止查询或重放: %s", request_key)
+            continue
+        path = f"/api/toolbox/plugins/{urllib.parse.quote(plugin_id, safe='')}/jobs?{urllib.parse.urlencode({'request_key': request_key})}"
+        jobs: list[dict[str, Any]] = []
+        try:
+            jobs = matching_ttd_plugin_jobs(await ttd_request("GET", path), request_key)
+        except (HTTPException, ValueError, TypeError) as exc:
+            logging.info("TTD job 查询不可用，将尝试幂等重放 request_key=%s error=%s", request_key, type(exc).__name__)
+        if len(jobs) > 1:
+            continue
+        if len(jobs) == 1:
+            job = jobs[0]
+            result = job
+        else:
+            # TTD's request_key makes replay of this same logical run idempotent.
+            # It is the recovery path for accepted runs whose response was lost.
+            try:
+                settings = unwrap_params(await ttd_request("GET", f"/api/toolbox/plugins/{urllib.parse.quote(plugin_id, safe='')}/settings"))
+                if not settings:
+                    continue
+                result = await ttd_request("POST", f"/api/toolbox/plugins/{urllib.parse.quote(plugin_id, safe='')}/run", {"params": settings, "save_settings": False, "request_key": request_key})
+            except (HTTPException, ValueError, TypeError) as exc:
+                logging.info("TTD 幂等重放待处理 request_key=%s error=%s", request_key, type(exc).__name__)
+                continue
+        await asyncio.to_thread(CHANNEL_DB.mark_ttd_plugin_run_accepted, request_key, ttd_plugin_job_id(result), json.dumps(result, ensure_ascii=False))
+        reconciled += 1
+    return reconciled
+
+
+async def reconcile_gopeed_submissions() -> int:
+    rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
+    pending = [row for row in rows if row.get("stage") == "submit" and row.get("status") == "pending_reconciliation" and not row.get("gopeed_task_id")]
+    if not pending:
+        return 0
     try:
-        raw = await ttd_request("GET", "/api/toolbox/plugins/quark-to-115/settings")
+        tasks = flatten_gopeed_tasks(await gopeed_request("GET", "/api/v1/tasks", timeout=10))
+    except (HTTPException, ValueError, TypeError) as exc:
+        logging.info("Gopeed task list unavailable, retaining pending submissions (%s)", type(exc).__name__)
+        return 0
+    reconciled = 0
+    for row in pending:
+        matches = [task for task in tasks if gopeed_reconciliation_matches(task, str(row.get("task_id") or ""))]
+        if len(matches) != 1:
+            continue
+        gopeed_id = str(matches[0].get("id") or matches[0].get("taskId") or "")
+        if not gopeed_id:
+            continue
+        try:
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), gopeed_task_id=gopeed_id, status="downloading", stage="download", error="")
+        except (OSError, sqlite3.Error) as exc:
+            logging.warning("Gopeed 对账关联写入失败 task=%s error=%s", row.get("task_id"), type(exc).__name__)
+            continue
+        reconciled += 1
+    return reconciled
+
+
+async def reconcile_pending_submissions() -> None:
+    try:
+        await reconcile_ttd_plugin_runs()
+    except (OSError, sqlite3.Error) as exc:
+        logging.warning("TTD pending run scan failed (%s)", type(exc).__name__)
+    try:
+        await reconcile_gopeed_submissions()
+    except (OSError, sqlite3.Error) as exc:
+        logging.warning("Gopeed pending submission scan failed (%s)", type(exc).__name__)
+
+
+async def trigger_ttd_plugin_cycle() -> dict[str, Any]:
+    """Run one quark-to-115 cycle with a durable TTD idempotency key."""
+    plugin_id = "quark-to-115"
+    try:
+        raw = await ttd_request("GET", f"/api/toolbox/plugins/{plugin_id}/settings")
         params = unwrap_params(raw)
         if not params:
             raise HTTPException(status_code=502, detail="TTD 插件设置未返回 params")
-        await ttd_request(
-            "POST",
-            "/api/toolbox/plugins/quark-to-115/run",
-            {"params": params, "save_settings": False},
+        request_key = secrets.token_hex(16)
+        # Persist the intent before the network call. Uncertain outcomes reuse this key.
+        run = await asyncio.to_thread(CHANNEL_DB.reserve_ttd_plugin_run, plugin_id, request_key)
+        request_key = str(run["request_key"])
+        result = await ttd_request(
+            "POST", f"/api/toolbox/plugins/{plugin_id}/run",
+            {"params": params, "save_settings": False, "request_key": request_key},
         )
-        return {"triggered": True, "reason": "已加入转存队列，正在处理"}
-    except HTTPException as exc:
-        logging.warning("TTD 插件立即运行失败: %s", exc.detail)
-        return {"triggered": False, "reason": f"已加入转存队列，TTD 立即运行失败（{exc.detail}）"}
+        job_id = ttd_plugin_job_id(result)
+        await asyncio.to_thread(CHANNEL_DB.mark_ttd_plugin_run_accepted, request_key, job_id, json.dumps(result, ensure_ascii=False))
+        return {"triggered": True, "request_key": request_key, "plugin_id": plugin_id, "reason": "已加入转存队列，正在处理"}
+    except (HTTPException, OSError, sqlite3.Error) as exc:
+        logging.warning("TTD 插件立即运行待对账: %s", type(exc).__name__)
+        try:
+            pending = await asyncio.to_thread(CHANNEL_DB.latest_ttd_plugin_run, plugin_id)
+        except (OSError, sqlite3.Error):
+            pending = None
+        return {"triggered": False, "request_key": (pending or {}).get("request_key"), "plugin_id": plugin_id,
+                "reason": "TTD 插件运行结果待对账，后续重试将复用同一 request_key"}
 
 
 def enqueue_manual_inbox(data_dir: Path, url: str, text: str) -> bool:

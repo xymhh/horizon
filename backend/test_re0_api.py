@@ -36,6 +36,167 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["connected"])
 
+    def test_ttd_plugin_run_reuses_request_key_after_ambiguous_timeout(self):
+        from backend.channel_db import ChannelDatabase
+        from fastapi import HTTPException
+        old_db = main.CHANNEL_DB
+        main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "plugin-runs.sqlite")
+        calls = []
+        failed = False
+
+        async def fake_ttd(method, path, payload=None):
+            nonlocal failed
+            if method == "GET":
+                return {"params": {"folder": "x"}}
+            calls.append(payload)
+            if not failed:
+                failed = True
+                raise HTTPException(status_code=502, detail="timeout")
+            return {"ok": True}
+
+        try:
+            with patch.object(main, "ttd_request", fake_ttd):
+                first = asyncio.run(main.trigger_ttd_plugin_cycle())
+                second = asyncio.run(main.trigger_ttd_plugin_cycle())
+            self.assertFalse(first["triggered"])
+            self.assertRegex(first["request_key"], r"^[a-f0-9]{32}$")
+            self.assertEqual(first["request_key"], second["request_key"])
+            self.assertEqual(calls[0]["request_key"], calls[1]["request_key"])
+            self.assertEqual(calls[0]["params"], {"folder": "x"})
+            self.assertEqual(main.CHANNEL_DB.get_ttd_plugin_run(second["request_key"])["status"], "accepted")
+        finally:
+            main.CHANNEL_DB = old_db
+
+    def test_ttd_pending_run_recovers_after_restart_from_job_lookup(self):
+        from backend.channel_db import ChannelDatabase
+        path = Path(self.temp.name) / "ttd-restart.sqlite"
+        db = ChannelDatabase(path)
+        db.reserve_ttd_plugin_run("quark-to-115", "0123456789abcdef0123456789abcdef")
+        old_db = main.CHANNEL_DB
+        main.CHANNEL_DB = ChannelDatabase(path)
+        calls = []
+
+        async def fake_ttd(method, endpoint, payload=None):
+            calls.append((method, endpoint, payload))
+            return {"jobs": [{"id": "job-42", "request_key": "0123456789abcdef0123456789abcdef", "status": "running"}]}
+
+        try:
+            with patch.object(main, "ttd_request", fake_ttd):
+                self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 1)
+            saved = main.CHANNEL_DB.get_ttd_plugin_run("0123456789abcdef0123456789abcdef")
+            self.assertEqual((saved["status"], saved["job_id"]), ("accepted", "job-42"))
+            self.assertIn("request_key=0123456789abcdef0123456789abcdef", calls[0][1])
+        finally:
+            main.CHANNEL_DB = old_db
+
+    def test_ttd_accepted_response_lost_replays_same_key_idempotently(self):
+        from backend.channel_db import ChannelDatabase
+        path = Path(self.temp.name) / "ttd-lost-response.sqlite"
+        old_db = main.CHANNEL_DB
+        main.CHANNEL_DB = ChannelDatabase(path)
+        main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "0123456789abcdef0123456789abcdef")
+        calls = []
+        async def fake_ttd(method, endpoint, payload=None):
+            calls.append((method, endpoint, payload))
+            if method == "GET" and endpoint.endswith("/jobs?request_key=0123456789abcdef0123456789abcdef"):
+                return {"jobs": []}
+            if method == "GET":
+                return {"params": {"folder": "x"}}
+            return {"job_id": "job-replayed"}
+        try:
+            with patch.object(main, "ttd_request", fake_ttd):
+                self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 1)
+            self.assertEqual(calls[-1][2]["request_key"], "0123456789abcdef0123456789abcdef")
+            self.assertEqual(main.CHANNEL_DB.get_ttd_plugin_run("0123456789abcdef0123456789abcdef")["job_id"], "job-replayed")
+        finally:
+            main.CHANNEL_DB = old_db
+
+    def test_gopeed_marker_is_submission_only_and_final_name_stays_clean(self):
+        marker_name = main.gopeed_reconciliation_name("abc-123", "Film.mkv")
+        self.assertIn("[horizon-abc-123]", marker_name)
+        self.assertTrue(marker_name.startswith("Film "))
+        self.assertEqual(main.format_media_filename("Film", "2024", 1, 0, 0, ".mkv"), "Film (2024) {tmdb-1}.mkv")
+
+    def test_gopeed_reconciliation_requires_one_exact_local_marker(self):
+        from backend.channel_db import ChannelDatabase
+        old_db = main.CHANNEL_DB
+        main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "gopeed-reconcile.sqlite")
+        task_id = "local-one"
+        main.CHANNEL_DB.create_media_task({"task_id": task_id, "dedupe_key": "d1", "source_url": "https://source", "title": "Film", "planned_name": "Film.mkv", "status": "pending_reconciliation", "stage": "submit"})
+        remote_name = main.gopeed_reconciliation_name(task_id, "Film.mkv")
+        calls = []
+        async def run_with(tasks):
+            async def fake(method, path, payload=None, timeout=120):
+                calls.append(path)
+                return {"tasks": tasks}
+            with patch.object(main, "gopeed_request", fake):
+                return await main.reconcile_gopeed_submissions()
+        try:
+            self.assertEqual(asyncio.run(run_with([])), 0)
+            self.assertEqual(main.CHANNEL_DB.get_media_task(task_id)["status"], "pending_reconciliation")
+            unique = {"id": "remote-one", "name": remote_name, "meta": {"opts": {"name": remote_name}}}
+            with patch.object(main.CHANNEL_DB, "update_media_task", side_effect=OSError("db unavailable")):
+                self.assertEqual(asyncio.run(run_with([unique])), 0)
+            self.assertEqual(main.CHANNEL_DB.get_media_task(task_id)["status"], "pending_reconciliation")
+            self.assertEqual(asyncio.run(run_with([unique])), 1)
+            self.assertEqual(main.CHANNEL_DB.get_media_task(task_id)["gopeed_task_id"], "remote-one")
+            main.CHANNEL_DB.update_media_task(task_id, gopeed_task_id="", status="pending_reconciliation", stage="submit")
+            duplicates = [dict(unique, id="remote-two"), dict(unique, id="remote-three")]
+            self.assertEqual(asyncio.run(run_with(duplicates)), 0)
+            self.assertEqual(main.CHANNEL_DB.get_media_task(task_id)["status"], "pending_reconciliation")
+        finally:
+            main.CHANNEL_DB = old_db
+
+    def test_invalid_legacy_ttd_request_key_is_left_pending_without_query_or_replay(self):
+        from backend.channel_db import ChannelDatabase
+        path = Path(self.temp.name) / "ttd-invalid-key.sqlite"
+        old_db = main.CHANNEL_DB
+        main.CHANNEL_DB = ChannelDatabase(path)
+        main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "legacy-key-with-invalid-format")
+        calls = []
+        async def fake_ttd(method, endpoint, payload=None):
+            calls.append((method, endpoint, payload))
+            return {"jobs": []}
+        try:
+            with patch.object(main, "ttd_request", fake_ttd):
+                self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 0)
+            self.assertEqual(calls, [])
+            self.assertEqual(main.CHANNEL_DB.get_ttd_plugin_run("legacy-key-with-invalid-format")["status"], "pending_reconciliation")
+        finally:
+            main.CHANNEL_DB = old_db
+
+    def test_new_ttd_run_does_not_reuse_invalid_legacy_pending_key(self):
+        from backend.channel_db import ChannelDatabase
+        path = Path(self.temp.name) / "ttd-legacy-pending.sqlite"
+        old_db = main.CHANNEL_DB
+        main.CHANNEL_DB = ChannelDatabase(path)
+        main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "legacy-key-with-invalid-format")
+        calls = []
+        async def fake_ttd(method, endpoint, payload=None):
+            calls.append((method, endpoint, payload))
+            return {"params": {"folder": "x"}} if method == "GET" else {"job_id": "new-job"}
+        try:
+            with patch.object(main, "ttd_request", fake_ttd):
+                result = asyncio.run(main.trigger_ttd_plugin_cycle())
+            self.assertRegex(result["request_key"], r"^[a-f0-9]{32}$")
+            self.assertEqual(calls[-1][2]["request_key"], result["request_key"])
+        finally:
+            main.CHANNEL_DB = old_db
+
+    def test_ttd_plugin_run_does_not_submit_when_local_intent_write_fails(self):
+        from backend.channel_db import ChannelDatabase
+        old_db = main.CHANNEL_DB
+        main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "plugin-write-fail.sqlite")
+        async def fake_ttd(method, path, payload=None):
+            return {"params": {"folder": "x"}} if method == "GET" else self.fail("must not submit")
+        try:
+            with patch.object(main.CHANNEL_DB, "reserve_ttd_plugin_run", side_effect=OSError("disk full")), patch.object(main, "ttd_request", fake_ttd):
+                result = asyncio.run(main.trigger_ttd_plugin_cycle())
+            self.assertFalse(result["triggered"])
+            self.assertIsNone(result["request_key"])
+        finally:
+            main.CHANNEL_DB = old_db
+
     def test_search_uses_tmdb_and_hdhive_source_without_mutation(self):
         calls = []
 
@@ -162,6 +323,47 @@ class Re0ApiTests(unittest.TestCase):
         state=json.loads(main.PHASE1_STATE_FILE.read_text(encoding="utf-8"))
         self.assertEqual(state["subscriptions"],[])
 
+    def test_gopeed_ambiguous_submit_stays_local_and_is_not_recreated(self):
+        from backend.channel_db import ChannelDatabase
+        from fastapi import HTTPException
+        from unittest.mock import AsyncMock
+        old_db = main.CHANNEL_DB
+        main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "gopeed-uncertain.sqlite")
+        submit = AsyncMock(side_effect=HTTPException(status_code=502, detail="timeout"))
+        try:
+            with patch.object(main, "transfer_policy_gate", AsyncMock(return_value=(True, ""))), \
+                 patch.object(main, "task_embl_missing_gate", AsyncMock(return_value=(True, ""))), \
+                 patch.object(main, "get_queues_data", AsyncMock(return_value={"download": [], "upload": []})), \
+                 patch.object(main, "submit_gopeed_task", submit):
+                with self.assertRaises(HTTPException) as error:
+                    asyncio.run(main.create_media_transfer_task(source_url="https://pan.quark.cn/s/share", title="电影", source="manual"))
+                duplicate = asyncio.run(main.create_media_transfer_task(source_url="https://pan.quark.cn/s/share", title="电影", source="manual"))
+            self.assertEqual(error.exception.status_code, 503)
+            self.assertEqual(duplicate["status"], "pending_reconciliation")
+            self.assertTrue(duplicate["duplicate"])
+            self.assertEqual(len(main.CHANNEL_DB.list_media_tasks()), 1)
+            submit.assert_awaited_once()
+        finally:
+            main.CHANNEL_DB = old_db
+
+    def test_gopeed_does_not_submit_when_local_task_write_fails(self):
+        from backend.channel_db import ChannelDatabase
+        from unittest.mock import AsyncMock
+        old_db = main.CHANNEL_DB
+        main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "gopeed-write-fail.sqlite")
+        submit = AsyncMock(return_value="remote-id")
+        try:
+            with patch.object(main, "transfer_policy_gate", AsyncMock(return_value=(True, ""))), \
+                 patch.object(main, "task_embl_missing_gate", AsyncMock(return_value=(True, ""))), \
+                 patch.object(main, "get_queues_data", AsyncMock(return_value={"download": [], "upload": []})), \
+                 patch.object(main.CHANNEL_DB, "create_media_task", side_effect=OSError("disk full")), \
+                 patch.object(main, "submit_gopeed_task", submit):
+                with self.assertRaises(OSError):
+                    asyncio.run(main.create_media_transfer_task(source_url="https://pan.quark.cn/s/share", title="电影", source="manual"))
+            submit.assert_not_awaited()
+        finally:
+            main.CHANNEL_DB = old_db
+
     def test_owned_media_task_deduplicates_by_tmdb_episode_and_uses_gopeed_opts(self):
         import backend.main as main
         from backend.channel_db import ChannelDatabase
@@ -186,7 +388,9 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual(second.status_code, 200, second.text)
         self.assertEqual(second.json()["task"]["created_count"], 0)
         self.assertEqual(second.json()["task"]["skipped_count"], 1)
-        submit.assert_awaited_once_with({"url": "https://file/8"}, "信号 (2024) {tmdb-64840} S01E08.mkv")
+        submit.assert_awaited_once()
+        self.assertEqual(submit.await_args.args[0], {"url": "https://file/8"})
+        self.assertTrue(submit.await_args.args[1].startswith("信号 (2024) {tmdb-64840} S01E08 [horizon-"))
 
     def test_manual_version_confirmation_persists_mapping_and_updates_pending_row(self):
         import backend.main as main
@@ -378,7 +582,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
                 self.assertEqual(sum(row["status"] == "downloading" for row in rows), 5)
                 self.assertEqual(sum(row["status"] == "pending_download" for row in rows), 100)
                 self.assertEqual(submitted[0][0], {"url": "https://file/101"})
-                self.assertEqual(submitted[0][1], "凡人修仙传 (2020) {tmdb-1234} S01E101.mkv")
+                self.assertTrue(submitted[0][1].startswith("凡人修仙传 (2020) {tmdb-1234} S01E101 [horizon-"))
                 self.assertEqual(rows[0]["planned_name"], "凡人修仙传 (2020) {tmdb-1234} S01E205.mkv")
             finally:
                 main.CHANNEL_DB = old_db
@@ -617,6 +821,18 @@ class Cd2UploadPipelineTests(unittest.TestCase):
         import backend.main as main
         self.assertEqual(main.normalize_115_upload_state({"n": "episode.mkv**..uploading", "ico": "uploading"}), ("episode.mkv", "uploading"))
         self.assertEqual(main.normalize_115_upload_state({"n": "episode.mkv", "ico": "mkv"}), ("episode.mkv", "done"))
+
+    def test_cd2_finish_error_and_fatal_error_status_mapping(self):
+        from backend import cd2_client
+        from backend.cd2_proto import clouddrive_pb2
+        cases = {
+            "Finish": "done",
+            "Error": "failed",
+            "FatalError": "failed",
+        }
+        for enum_name, expected in cases.items():
+            task = clouddrive_pb2.UploadFileInfo(statusEnum=clouddrive_pb2.UploadFileInfo.Status.Value(enum_name), key=f"/{enum_name}.mkv")
+            self.assertEqual(cd2_client._task_status(task), expected)
 
     def test_cd2_stage_is_done_only_after_115_file_stops_uploading(self):
         import asyncio
