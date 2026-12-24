@@ -590,11 +590,105 @@ class Cd2UploadPipelineTests(unittest.TestCase):
                      patch.object(main.cd2_client, "copy_local_file", side_effect=AssertionError("CopyFile must not run")):
                     asyncio.run(main.copy_media_task_to_cd2("upload-1", source))
                 row = main.CHANNEL_DB.get_media_task("upload-1")
-                self.assertEqual(row["status"], "done")
-                self.assertFalse(source.exists())
+                self.assertEqual(row["status"], "uploading")
+                self.assertEqual(row["stage"], "cd2_copy")
+                self.assertTrue(source.exists(), "local source is kept until remote upload completion is confirmed")
                 self.assertEqual((cloud / source.name).read_bytes(), b"episode")
             finally:
                 main.CHANNEL_DB, main.DOWNLOADS_DIR, main.CD2_TOKEN_FILE = old
+
+    def test_remote_115_upload_status_strips_temporary_marker(self):
+        import backend.main as main
+        self.assertEqual(main.normalize_115_upload_state({"n": "episode.mkv**..uploading", "ico": "uploading"}), ("episode.mkv", "uploading"))
+        self.assertEqual(main.normalize_115_upload_state({"n": "episode.mkv", "ico": "mkv"}), ("episode.mkv", "done"))
+
+    def test_cd2_stage_is_done_only_after_115_file_stops_uploading(self):
+        import asyncio
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old_db = main.CHANNEL_DB
+            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "tasks.sqlite")
+            source = Path(folder) / "episode.mkv"
+            source.write_bytes(b"ready")
+            main.CHANNEL_DB.create_media_task({
+                "task_id": "upload-2", "dedupe_key": "upload-2", "source_url": "https://pan.quark.cn/s/x",
+                "tmdb_id": 310818, "media_type": "tv", "title": "云初令", "season": 1, "episode": 1,
+                "planned_name": "episode.mkv", "download_path": str(source), "size": source.stat().st_size,
+                "status": "uploading", "stage": "cd2_copy",
+            })
+            try:
+                async def progress(states):
+                    with patch.object(main, "get_115_upload_states", AsyncMock(return_value=states)):
+                        await main._owned_upload_step(main.CHANNEL_DB.get_media_task("upload-2"), asyncio.Semaphore(1), {}, states)
+                    return main.CHANNEL_DB.get_media_task("upload-2")
+                waiting = asyncio.run(progress({"episode.mkv": "uploading"}))
+                self.assertEqual(waiting["status"], "uploading")
+                self.assertTrue(source.exists())
+                completed = asyncio.run(progress({"episode.mkv": "done"}))
+                self.assertEqual(completed["status"], "done")
+                self.assertFalse(source.exists())
+            finally:
+                main.CHANNEL_DB = old_db
+
+    def test_reset_upload_for_redownload_clears_old_gopeed_state(self):
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        with tempfile.TemporaryDirectory() as folder:
+            old_db = main.CHANNEL_DB
+            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "tasks.sqlite")
+            main.CHANNEL_DB.create_media_task({
+                "task_id": "redo-1", "dedupe_key": "redo-1", "source_url": "https://pan.quark.cn/s/x",
+                "tmdb_id": 310818, "media_type": "tv", "title": "云初令", "year": "2026", "season": 1, "episode": 1,
+                "gopeed_req": '{"url":"https://source"}', "planned_name": "云初令 (2026) [tmdbid-310818] S01E01.mkv",
+                "download_path": "/app/Downloads/old.mkv", "gopeed_task_id": "old-gopeed", "size": 100,
+                "downloaded": 100, "speed": 0, "status": "done", "stage": "done",
+            })
+            try:
+                main.reset_media_task_for_redownload("redo-1")
+                row = main.CHANNEL_DB.get_media_task("redo-1")
+                self.assertEqual((row["status"], row["stage"], row["gopeed_task_id"], row["download_path"]), ("pending_download", "download", "", ""))
+                self.assertEqual(row["gopeed_req"], '{"url":"https://source"}')
+                self.assertEqual(row["downloaded"], 0)
+            finally:
+                main.CHANNEL_DB = old_db
+
+    def test_pending_download_does_not_start_below_20gb_reserve(self):
+        import asyncio
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old_db = main.CHANNEL_DB
+            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "tasks.sqlite")
+            main.CHANNEL_DB.create_media_task({
+                "task_id": "pending-1", "dedupe_key": "pending-1", "source_url": "https://pan.quark.cn/s/x",
+                "tmdb_id": 8, "media_type": "tv", "title": "剧集", "season": 1, "episode": 1,
+                "planned_name": "剧集.mkv", "gopeed_req": '{"url":"https://file"}', "size": 1024,
+                "status": "pending_download", "stage": "download",
+            })
+            try:
+                with patch.object(main, "get_settings_data", AsyncMock(return_value={"max_downloads": 5})), \
+                     patch.object(main, "submit_gopeed_resolved_file", AsyncMock()) as submit, \
+                     patch.object(main.shutil, "disk_usage", return_value=type("Usage", (), {"free": 19 * 1024**3})()):
+                    started = asyncio.run(main.start_pending_episode_downloads())
+                self.assertEqual(started, 0)
+                submit.assert_not_awaited()
+                self.assertEqual(main.CHANNEL_DB.get_media_task("pending-1")["status"], "pending_download")
+            finally:
+                main.CHANNEL_DB = old_db
+
+    def test_upload_enqueue_respects_existing_remote_uploads(self):
+        import backend.main as main
+        rows = [
+            {"task_id": "remote-a", "stage": "cd2_copy", "planned_name": "a.mkv"},
+            {"task_id": "remote-b", "stage": "cd2_copy", "planned_name": "b.mkv"},
+            {"task_id": "new-a", "stage": "upload", "planned_name": "c.mkv"},
+            {"task_id": "new-b", "stage": "upload", "planned_name": "d.mkv"},
+        ]
+        self.assertEqual(main.pending_uploads_to_start(rows, 2, {"a.mkv": "uploading", "b.mkv": "uploading"}), [])
+        self.assertEqual([row["task_id"] for row in main.pending_uploads_to_start(rows, 3, {"a.mkv": "uploading", "b.mkv": "done"})], ["new-a", "new-b"])
 
     def test_shared_cloud_copy_handles_cloudfs_rename_error(self):
         import asyncio
@@ -609,5 +703,9 @@ class Cd2UploadPipelineTests(unittest.TestCase):
             with patch.object(main, "DOWNLOADS_DIR", downloads), \
                  patch.object(main.os, "replace", side_effect=OSError(131, "State not recoverable")):
                 asyncio.run(main._copy_file_to_shared_cloud(source, str(cloud)))
-            self.assertFalse(source.exists())
+            self.assertTrue(source.exists())
             self.assertEqual((cloud / source.name).read_bytes(), b"cloudfs")
+
+    def test_episode_parser_does_not_treat_calendar_year_as_episode_number(self):
+        import backend.main as main
+        self.assertEqual(main.parse_media_episode("现在就出发 (2023) S04E2026.mkv"), (0, 0))

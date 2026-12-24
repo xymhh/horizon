@@ -580,7 +580,7 @@ def parse_media_episode(title: str) -> tuple[int, int]:
                 episode = int(match.groupdict().get("episode") or 0)
             except (TypeError, ValueError):
                 continue
-            if episode > 0:
+            if 0 < episode <= 999:
                 return season, episode
     return 0, 0
 
@@ -1019,6 +1019,13 @@ async def ffprobe_metadata(path: Path) -> dict[str, Any]:
         raise RuntimeError("ffprobe 返回格式无效") from exc
 
 
+def reset_media_task_for_redownload(task_id: str) -> None:
+    CHANNEL_DB.update_media_task(
+        task_id, status="pending_download", stage="download", gopeed_task_id="",
+        download_path="", downloaded=0, speed=0, error="",
+    )
+
+
 async def _copy_file_to_shared_cloud(local_path: Path, destination: str) -> Path:
     try:
         relative = local_path.resolve().relative_to(DOWNLOADS_DIR.resolve())
@@ -1041,7 +1048,6 @@ async def _copy_file_to_shared_cloud(local_path: Path, destination: str) -> Path
             await asyncio.to_thread(temporary.unlink)
         except FileNotFoundError:
             pass
-    await asyncio.to_thread(local_path.unlink)
     return target
 
 
@@ -1055,6 +1061,65 @@ async def _finish_owned_upload(task_id: str, local_path: Path, size: int) -> Non
     await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="done", stage="done", download_path="", downloaded=size, speed=0, error="")
 
 
+def pending_uploads_to_start(
+    rows: list[dict[str, Any]], upload_limit: int, n115_states: dict[str, str],
+) -> list[dict[str, Any]]:
+    """Limit new CloudFS mount copies by outstanding remote 115 uploads."""
+    remote_active = sum(
+        1 for row in rows
+        if str(row.get("stage") or "") == "cd2_copy"
+        and n115_states.get(str(row.get("planned_name") or "")) not in {"done", "failed"}
+    )
+    available = max(0, max(1, int(upload_limit)) - remote_active)
+    pending = [row for row in rows if str(row.get("stage") or "") == "upload"]
+    return pending[:available]
+
+
+def normalize_115_upload_state(item: dict[str, Any]) -> tuple[str, str]:
+    raw_name = str(item.get("n") or item.get("name") or item.get("file_name") or "").strip()
+    uploading_marker = "**..uploading"
+    name = raw_name[:-len(uploading_marker)] if raw_name.casefold().endswith(uploading_marker) else raw_name
+    icon = str(item.get("ico") or item.get("status") or "").casefold()
+    if raw_name.casefold().endswith(uploading_marker) or icon == "uploading" or "uploading" in icon:
+        return name, "uploading"
+    if icon in {"error", "failed", "fail"}:
+        return name, "failed"
+    return name, "done"
+
+
+async def get_115_upload_states() -> dict[str, str]:
+    """Read the configured 115 upload folder and confirm async CloudFS uploads."""
+    env = await read_ttd_user_env()
+    cookie = str(env.get("ENV_115_COOKIES") or "").strip()
+    folder_id = str(env.get("ENV_115_UPLOAD_PID") or "").strip()
+    if not cookie or not folder_id:
+        raise HTTPException(status_code=503, detail="TTD 未配置 115 上传目录或 Cookie，无法确认云端上传完成")
+    states: dict[str, str] = {}
+    offset = 0
+    page_size = 100
+    headers = {"Cookie": cookie, "User-Agent": "Mozilla/5.0", "Referer": "https://115.com/"}
+    async with httpx.AsyncClient(timeout=20, headers=headers) as client:
+        while True:
+            response = await client.get(
+                "https://webapi.115.com/files",
+                params={"aid": 1, "cid": folder_id, "limit": page_size, "offset": offset, "count_folders": 1, "show_dir": 1},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or not payload.get("state"):
+                raise HTTPException(status_code=502, detail="115 文件列表未确认上传状态")
+            rows = payload.get("data") if isinstance(payload.get("data"), list) else []
+            for item in rows:
+                if isinstance(item, dict):
+                    name, status = normalize_115_upload_state(item)
+                    if name:
+                        states[name] = status
+            if len(rows) < page_size:
+                break
+            offset += len(rows)
+    return states
+
+
 async def copy_media_task_to_cd2(task_id: str, local_path: Path) -> None:
     destination = str((await get_settings_data()).get("cd2_upload_dir") or DEFAULT_SETTINGS["cd2_upload_dir"])
     await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="upload", error="", download_path=str(local_path))
@@ -1064,7 +1129,7 @@ async def copy_media_task_to_cd2(task_id: str, local_path: Path) -> None:
     except OSError as exc:
         await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=f"复制到 CD2 共享目录失败: {exc}")
         return
-    await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="done", stage="done", download_path="", downloaded=size, speed=0, error="")
+    await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error="等待 115 云端上传完成", download_path=str(local_path), size=size, downloaded=size, speed=0)
 
 
 async def _owned_download_step(row: dict[str, Any], task: dict[str, Any] | None, semaphore: asyncio.Semaphore) -> dict[str, Any] | None:
@@ -1103,20 +1168,28 @@ async def _owned_download_step(row: dict[str, Any], task: dict[str, Any] | None,
             return None
 
 
-async def _owned_upload_step(row: dict[str, Any], semaphore: asyncio.Semaphore, cd2_by_name: dict[str, dict[str, Any]]) -> None:
+async def _owned_upload_step(
+    row: dict[str, Any], semaphore: asyncio.Semaphore,
+    cd2_by_name: dict[str, dict[str, Any]], n115_by_name: dict[str, str] | None = None,
+) -> None:
     async with semaphore:
         task_id = str(row["task_id"])
         stage = str(row.get("stage") or "")
+        path = Path(row.get("download_path") or "")
         if stage == "upload":
-            path = Path(row.get("download_path") or "")
             if path.is_file():
                 await copy_media_task_to_cd2(task_id, path)
             return
-        cd2_row = cd2_by_name.get(str(row.get("planned_name") or ""))
-        if cd2_row and cd2_row.get("status") == "done":
+        name = str(row.get("planned_name") or "")
+        cd2_row = cd2_by_name.get(name)
+        n115_status = (n115_by_name or {}).get(name)
+        if n115_status == "done":
             await _finish_owned_upload(task_id, path, int(row.get("size") or 0))
-        elif cd2_row and cd2_row.get("status") == "failed":
-            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="failed", stage="cd2_copy", error=str(cd2_row.get("error") or "CD2 上传失败")[:500])
+        elif n115_status == "failed":
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="cd2_copy", error="115 上传失败")
+        elif n115_status == "uploading":
+            if row.get("status") != "uploading" or row.get("error") != "等待 115 云端上传完成":
+                await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error="等待 115 云端上传完成")
 
 
 async def sync_media_transfer_tasks() -> None:
@@ -1171,8 +1244,16 @@ async def sync_media_transfer_tasks() -> None:
             cd2_by_name = {str(row.get("name") or ""): row for row in cd2_rows}
         except (grpc.RpcError, OSError, ValueError) as exc:
             logging.warning("owned CD2 queue poll failed (%s)", type(exc).__name__)
+    n115_by_name: dict[str, str] = {}
+    if any(str(row.get("stage") or "") == "cd2_copy" for row in upload_rows):
+        try:
+            n115_by_name = await get_115_upload_states()
+        except (HTTPException, httpx.HTTPError, ValueError) as exc:
+            logging.warning("115 upload completion check unavailable (%s)", type(exc).__name__)
+    rows_to_process = [row for row in upload_rows if str(row.get("stage") or "") == "cd2_copy"]
+    rows_to_process.extend(pending_uploads_to_start(upload_rows, upload_limit, n115_by_name))
     upload_semaphore = asyncio.Semaphore(upload_limit)
-    results = await asyncio.gather(*(_owned_upload_step(row, upload_semaphore, cd2_by_name) for row in upload_rows), return_exceptions=True)
+    results = await asyncio.gather(*(_owned_upload_step(row, upload_semaphore, cd2_by_name, n115_by_name) for row in rows_to_process), return_exceptions=True)
     for result in results:
         if isinstance(result, Exception):
             logging.warning("owned upload pipeline step failed (%s)", type(result).__name__)
