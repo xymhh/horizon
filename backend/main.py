@@ -563,6 +563,7 @@ async def get_queues_data() -> dict[str, list[dict[str, Any]]]:
 _TASK_CREATE_LOCK = asyncio.Lock()
 _EPISODE_START_LOCK = asyncio.Lock()
 _TASK_WORKER: asyncio.Task | None = None
+EPISODE_COMPARE_WINDOW_SECONDS = 300
 _EPISODE_PATTERNS = (
     re.compile(r"(?i)s(?P<season>\d{1,2})\s*e(?:p)?(?P<episode>\d{1,4})"),
     re.compile(r"(?i)(?:第\s*(?P<season>\d{1,2})\s*季\s*)?第\s*(?P<episode>\d{1,4})\s*集"),
@@ -821,6 +822,19 @@ async def _start_pending_episode_downloads_locked() -> int:
     except Exception:
         limit = int(DEFAULT_SETTINGS["max_downloads"])
     rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
+    now = time.time()
+    for row in rows:
+        if row.get("stage") != "compare" or row.get("status") != "pending_download":
+            continue
+        created = parse_task_time(row.get("created_at"))
+        if created:
+            try:
+                age = now - datetime.fromisoformat(created).timestamp()
+            except (TypeError, ValueError, OverflowError):
+                age = EPISODE_COMPARE_WINDOW_SECONDS
+            if age >= EPISODE_COMPARE_WINDOW_SECONDS:
+                await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), stage="download")
+                row["stage"] = "download"
     active_count = sum(1 for row in rows if row.get("stage") == "download" and row.get("status") == "downloading" and row.get("gopeed_task_id"))
     remaining = max(0, limit - active_count)
     if not remaining:
@@ -859,71 +873,94 @@ async def start_pending_episode_downloads() -> int:
 async def enqueue_episode_share(
     *, source_url: str, title: str, tmdb_id: int, year: str, channel_id: str,
     message_id: int | None, source: str, resolved_files: list[dict[str, Any]],
+    emby_missing: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
-    emby_missing: set[tuple[int, int]] | None = None
-    try:
-        emby = await get_emby_missing_data("tv", tmdb_id)
-        if emby.get("configured") and emby.get("matched") and not emby.get("error"):
-            emby_missing = {(int(item.get("season") or 0), int(item.get("episode") or 0)) for item in emby.get("missing", []) if isinstance(item, dict)}
-    except Exception as exc:
-        logging.info("Emby missing lookup unavailable for share (%s)", type(exc).__name__)
-    plugin_rows: list[dict[str, Any]] = []
     if emby_missing is None:
         try:
-            queues = await get_queues_data()
-            plugin_rows = [*queues.get("download", []), *queues.get("upload", [])]
+            emby = await get_emby_missing_data("tv", tmdb_id)
         except Exception as exc:
-            logging.info("Plugin queue fallback unavailable for share (%s)", type(exc).__name__)
-    done_episodes = {
-        (int(item.get("season") or 1), int(item.get("episode") or 0))
-        for item in plugin_rows
-        if int(item.get("tmdb_id") or 0) == tmdb_id and str(item.get("status") or "").casefold() == "done"
+            raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载") from exc
+        if not emby.get("configured") or not emby.get("matched") or emby.get("error"):
+            raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载")
+        emby_missing = {
+            (int(item.get("season") or 0), int(item.get("episode") or 0))
+            for item in emby.get("missing", []) if isinstance(item, dict)
+        }
+    rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
+    active_by_episode = {
+        (int(item.get("season") or 1), int(item.get("episode") or 0)): item
+        for item in rows
+        if int(item.get("tmdb_id") or 0) == tmdb_id and item.get("status") not in {"done", "failed"}
     }
-    queued_episodes = {
-        (int(item.get("season") or 1), int(item.get("episode") or 0))
-        for item in plugin_rows if int(item.get("tmdb_id") or 0) == tmdb_id
-    }
-    existing_rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
-    existing_episodes = {
-        (int(item.get("season") or 1), int(item.get("episode") or 0))
-        for item in existing_rows if int(item.get("tmdb_id") or 0) == tmdb_id
-    }
-    created: list[dict[str, int]] = []
-    skipped: list[dict[str, int]] = []
-    seen: set[tuple[int, int]] = set()
+    # Resolve duplicates inside this share first, then merge against candidates already
+    # waiting in the five-minute comparison window for the same tmdb/season/episode.
+    largest: dict[tuple[int, int], dict[str, Any]] = {}
     for file in resolved_files:
         season, episode = parse_resolved_episode_file(file)
-        episode_key = (season, episode)
-        if not episode or episode_key in seen:
+        if episode <= 0:
             continue
-        seen.add(episode_key)
-        if emby_missing is not None and episode_key not in emby_missing:
+        key = (season, episode)
+        if key not in largest or int(file.get("size") or 0) > int(largest[key].get("size") or 0):
+            largest[key] = file
+    created: list[dict[str, int]] = []
+    skipped: list[dict[str, int]] = []
+    for (season, episode), file in sorted(largest.items()):
+        if (season, episode) not in emby_missing:
             skipped.append({"season": season, "episode": episode})
             continue
-        if emby_missing is None and episode_key in done_episodes:
-            skipped.append({"season": season, "episode": episode})
-            continue
-        if episode_key in existing_episodes or episode_key in queued_episodes:
-            skipped.append({"season": season, "episode": episode})
-            continue
+        existing = active_by_episode.get((season, episode))
         planned_name = format_media_filename(title, year, tmdb_id, season, episode, "mkv")
-        key = task_dedupe_key(tmdb_id, "tv", season, episode, source_url)
+        if existing:
+            if existing.get("stage") == "compare" and int(file.get("size") or 0) > int(existing.get("size") or 0):
+                await asyncio.to_thread(
+                    CHANNEL_DB.update_media_task, str(existing["task_id"]),
+                    gopeed_req=json.dumps(file.get("req"), ensure_ascii=False), size=int(file.get("size") or 0),
+                    planned_name=planned_name, error="",
+                )
+                created.append({"season": season, "episode": episode})
+            else:
+                skipped.append({"season": season, "episode": episode})
+            continue
         row = {
-            "task_id": secrets.token_urlsafe(18), "dedupe_key": key, "source": source, "source_url": source_url,
-            "channel_id": channel_id, "message_id": message_id, "tmdb_id": tmdb_id, "media_type": "tv",
-            "title": title, "year": year, "season": season, "episode": episode, "gopeed_task_id": "",
-            "gopeed_req": json.dumps(file.get("req"), ensure_ascii=False), "download_path": "", "planned_name": planned_name,
-            "size": int(file.get("size") or 0), "downloaded": 0, "speed": 0, "status": "pending_download",
-            "stage": "download", "error": "",
+            "task_id": secrets.token_urlsafe(18),
+            "dedupe_key": task_dedupe_key(tmdb_id, "tv", season, episode, source_url),
+            "source": source, "source_url": source_url, "channel_id": channel_id, "message_id": message_id,
+            "tmdb_id": tmdb_id, "media_type": "tv", "title": title, "year": year,
+            "season": season, "episode": episode, "gopeed_task_id": "",
+            "gopeed_req": json.dumps(file.get("req"), ensure_ascii=False), "download_path": "",
+            "planned_name": planned_name, "size": int(file.get("size") or 0),
+            "downloaded": 0, "speed": 0, "status": "pending_download", "stage": "compare", "error": "",
         }
-        inserted = await asyncio.to_thread(CHANNEL_DB.create_media_task, row)
-        if inserted:
-            existing_episodes.add(episode_key)
+        if await asyncio.to_thread(CHANNEL_DB.create_media_task, row):
+            active_by_episode[(season, episode)] = row
             created.append({"season": season, "episode": episode})
         else:
             skipped.append({"season": season, "episode": episode})
     await start_pending_episode_downloads()
     return {"created_count": len(created), "skipped_count": len(skipped), "created_episodes": created, "skipped_episodes": skipped}
+
+
+async def transfer_policy_gate(*, source: str, title: str, tmdb_id: int, media_type: str) -> tuple[bool, str]:
+    """Apply subscription, blacklist and short-drama guards before share resolution."""
+    settings = await get_settings_data()
+    blacklisted = subscription_lines(settings.get("subscription_blacklist"))
+    if any(subscription_matches(title, blocked) for blocked in blacklisted):
+        return False, "该作品命中黑名单，已阻止转存"
+    normalized_title = unicodedata.normalize("NFKC", str(title or ""))
+    if re.search(r"[（(]\s*\d{1,4}\s*集\s*[）)]", normalized_title):
+        return False, "识别为短剧资源，已阻止自动转存"
+    # A user-triggered manual transfer is itself explicit subscription intent.
+    if source in {"manual", "telegram"}:
+        return True, ""
+    whitelist = subscription_lines(settings.get("subscription_whitelist"))
+    if not whitelist:
+        return False, "订阅白名单为空，默认不自动转存"
+    subscribed_ids = subscribed_tmdb_ids_for_title(title)
+    if tmdb_id <= 0 or tmdb_id not in subscribed_ids:
+        return False, "该 TMDB 版本不在订阅白名单中"
+    if not any(subscription_matches(title, value) for value in whitelist):
+        return False, "该作品不在订阅白名单中"
+    return True, ""
 
 
 async def create_media_transfer_task(
@@ -937,6 +974,9 @@ async def create_media_transfer_task(
         raise HTTPException(status_code=400, detail="转存缺少分享链接或 TMDB 标题")
     if not is_quark_share_url(source_url):
         raise HTTPException(status_code=400, detail="当前视界下载链路仅接入 Gopeed 夸克扩展")
+    allowed_by_policy, policy_reason = await transfer_policy_gate(source=source, title=title, tmdb_id=int(tmdb_id or 0), media_type=media_type)
+    if not allowed_by_policy:
+        raise HTTPException(status_code=409, detail=policy_reason)
     if source == "auto" and tmdb_id > 0 and tmdb_id not in subscribed_tmdb_ids_for_title(title):
         raise HTTPException(status_code=409, detail="自动转存 TMDB ID 与视界订阅版本不一致")
     if share_pw and not urllib.parse.parse_qs(urllib.parse.urlparse(source_url).query).get("pwd"):
@@ -953,11 +993,18 @@ async def create_media_transfer_task(
         if existing and not (media_type == "tv" and tmdb_id > 0):
             return {**existing, "duplicate": True}
         if media_type == "tv" and tmdb_id > 0:
+            emby = await get_emby_missing_data("tv", tmdb_id)
+            if not emby.get("configured") or not emby.get("matched") or emby.get("error"):
+                raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载")
+            emby_missing = {
+                (int(item.get("season") or 0), int(item.get("episode") or 0))
+                for item in emby.get("missing", []) if isinstance(item, dict)
+            }
             resolved_id, files = await resolve_gopeed_quark_share(source_url)
             try:
                 result = await enqueue_episode_share(
                     source_url=source_url, title=title, tmdb_id=tmdb_id, year=year, channel_id=channel_id,
-                    message_id=message_id, source=source, resolved_files=files,
+                    message_id=message_id, source=source, resolved_files=files, emby_missing=emby_missing,
                 )
                 return {"task_id": "", "source_url": source_url, "title": title, "tmdb_id": tmdb_id,
                         "media_type": "tv", "status": "queued", "duplicate": False, **result}
@@ -1067,11 +1114,26 @@ async def _copy_file_to_shared_cloud(local_path: Path, destination: str) -> Path
 
 
 async def _finish_owned_upload(task_id: str, local_path: Path, size: int) -> None:
+    row = await asyncio.to_thread(CHANNEL_DB.get_media_task, task_id)
+    gopeed_id = str((row or {}).get("gopeed_task_id") or "")
+    if gopeed_id:
+        try:
+            tasks = flatten_gopeed_tasks(await gopeed_request("GET", "/api/v1/tasks", timeout=10))
+            present = any(str(item.get("id") or item.get("taskId") or "") == gopeed_id for item in tasks)
+            if present:
+                await gopeed_request("DELETE", f"/api/v1/tasks/{urllib.parse.quote(gopeed_id, safe='')}?force=false", timeout=15)
+                tasks = flatten_gopeed_tasks(await gopeed_request("GET", "/api/v1/tasks", timeout=10))
+                if any(str(item.get("id") or item.get("taskId") or "") == gopeed_id for item in tasks):
+                    await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error="远端上传已完成，等待清理 Gopeed 任务")
+                    return
+        except HTTPException as exc:
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error=f"远端上传已完成，清理 Gopeed 任务失败: {exc.detail}")
+            return
     try:
         if local_path.is_file():
             await asyncio.to_thread(local_path.unlink)
     except OSError as exc:
-        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=f"CD2 已完成但本地文件删除失败: {exc}")
+        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error=f"115 已完成但本地文件删除失败: {exc}")
         return
     await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="done", stage="done", download_path="", downloaded=size, speed=0, error="")
 
@@ -1278,7 +1340,7 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
     """Submit newly matched subscribed messages to the owned task chain."""
     if not rows:
         return []
-    current = await get_plugin_settings_params(live=not MOCK_DATA)
+    current = await get_settings_data()
     _, subscriptions = await load_canonical_subscriptions(current)
     subscribed_ids = {int(entry.get("tmdb_id") or 0) for entry in subscriptions if int(entry.get("tmdb_id") or 0) > 0}
     submitted: list[dict[str, Any]] = []
@@ -1844,13 +1906,30 @@ async def get_tg_channel_info(channel_ids: list[str]) -> dict[str, dict[str, Any
 
 
 async def get_settings_data() -> dict[str, Any]:
-    if MOCK_DATA:
-        return dict(MOCK_SETTINGS)
-    raw = unwrap_params(await ttd_request("GET", "/api/toolbox/plugins/quark-to-115/settings"))
-    result = {**DEFAULT_SETTINGS, **raw}
-    if "use_ttd_subscriptions" in result:
-        result["use_ttd_whitelist"] = result.pop("use_ttd_subscriptions")
-    return {k: v for k, v in result.items() if k not in SENSITIVE_KEYS}
+    state = await asyncio.to_thread(read_phase1_state)
+    stored = state.get("settings") if isinstance(state.get("settings"), dict) else None
+    if stored is None and not state.get("settings_migrated_from_ttd"):
+        # One-time compatibility import. Runtime settings become Horizon-owned after this write.
+        if MOCK_DATA:
+            legacy: dict[str, Any] = dict(MOCK_SETTINGS)
+        else:
+            legacy = {}
+            try:
+                legacy = await get_plugin_settings_params(live=True)
+            except HTTPException as exc:
+                logging.warning("legacy TTD settings import unavailable (%s)", type(exc).__name__)
+        stored = {key: value for key, value in legacy.items() if key in DEFAULT_SETTINGS and key not in SENSITIVE_KEYS}
+        state["settings"] = {**DEFAULT_SETTINGS, **stored}
+        state["settings_migrated_from_ttd"] = True
+        await asyncio.to_thread(write_phase1_state, state)
+    result = {**DEFAULT_SETTINGS, **(stored or {})}
+    entries = canonical_subscription_entries(state)
+    if entries:
+        result["subscription_whitelist"] = plugin_whitelist_from_subscriptions(entries)
+    phase = state.get("preferences") if isinstance(state.get("preferences"), dict) else {}
+    result["auto_transfer_enabled"] = bool(phase.get("auto_transfer_enabled", True))
+    result["unlock_budget"] = int(phase.get("unlock_budget", 0) or 0)
+    return {key: value for key, value in result.items() if key not in SENSITIVE_KEYS}
 
 
 async def get_channels_data() -> dict[str, dict[str, Any]]:
@@ -1891,8 +1970,8 @@ async def get_channels_data() -> dict[str, dict[str, Any]]:
 
 
 TASK_CENTER_STATUS_LABELS = {
-    "downloading": "下载中", "pending_download": "排队中",
-    "uploading": "上传中", "pending_upload": "排队中", "failed": "失败",
+    "downloading": "下载中", "pending_download": "排队中", "ready": "排队下载", "wait": "排队下载", "pause": "已暂停",
+    "uploading": "上传中", "pending_upload": "排队上传", "failed": "失败", "error": "失败",
 }
 
 
@@ -1902,7 +1981,7 @@ def task_center_group(item: dict[str, Any]) -> str:
         return "failed"
     if status in {"uploading", "pending_upload"} or item.get("_kind") == "upload":
         return "upload"
-    if status in {"downloading", "pending_download"}:
+    if status in {"downloading", "pending_download", "ready", "wait", "pause", "paused", "running"}:
         return "download"
     return ""
 
@@ -1927,9 +2006,11 @@ def task_center_identity(item: dict[str, Any]) -> str:
 
 
 def task_center_priority(item: dict[str, Any]) -> int:
+    if queue_status(item) == "failed":
+        return 4
     if item.get("_source") == "CD2":
         return 3
-    if item.get("_source") == "视界":
+    if item.get("_source") in {"Gopeed", "视界"}:
         return 2
     return 1
 
@@ -1989,9 +2070,73 @@ async def get_task_center_media_metadata(item: dict[str, Any], image_base: str =
     return matched or {}
 
 
+def normalize_gopeed_task(item: dict[str, Any], known: dict[str, Any] | None = None) -> dict[str, Any]:
+    raw_status = str(item.get("status") or "").casefold()
+    status = {"running": "downloading", "ready": "pending_download", "wait": "pending_download", "pause": "pause", "error": "failed", "done": "done"}.get(raw_status, raw_status or "pending_download")
+    meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+    opts = meta.get("opts") if isinstance(meta.get("opts"), dict) else {}
+    res = meta.get("res") if isinstance(meta.get("res"), dict) else {}
+    progress, speed = gopeed_progress(item)
+    name = str(opts.get("name") or item.get("name") or "")
+    result = {
+        **dict(known or {}), **item,
+        "id": str(item.get("id") or item.get("taskId") or ""),
+        "gopeed_task_id": str(item.get("id") or item.get("taskId") or ""),
+        "name": name or (known or {}).get("name") or "未命名下载",
+        "planned_name": name or (known or {}).get("planned_name") or "",
+        "size": int(res.get("size") or item.get("size") or (known or {}).get("size") or 0),
+        "total_size": int(res.get("size") or item.get("size") or (known or {}).get("size") or 0),
+        "downloaded": progress if progress is not None else int((known or {}).get("downloaded") or 0),
+        "speed": speed if speed is not None else 0,
+        "status": status,
+        "error": item.get("errorMessage") or item.get("error") or (known or {}).get("error") or "",
+        "_kind": "download", "_source": (known or {}).get("_source") or "Gopeed",
+    }
+    return result
+
+
+async def get_owned_task_center_items() -> list[dict[str, Any]]:
+    rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        item = {key: value for key, value in row.items() if key != "gopeed_req"}
+        item.update({
+            "id": row.get("task_id"), "task_id": row.get("task_id"),
+            "name": row.get("planned_name") or row.get("title"),
+            "_kind": "upload" if row.get("stage") in {"upload", "cd2_copy"} or row.get("status") in {"pending_upload", "uploading"} else "download",
+            "_source": "视界",
+        })
+        items.append(item)
+    for confirmation in await asyncio.to_thread(CHANNEL_DB.list_match_confirmations, 500):
+        items.append({
+            **confirmation,
+            "id": f"match:{confirmation.get('channel_id')}:{confirmation.get('message_id')}",
+            "task_id": f"match:{confirmation.get('channel_id')}:{confirmation.get('message_id')}",
+            "title": str(confirmation.get("title") or "待确认匹配"),
+            "name": str(confirmation.get("title") or "待确认匹配"),
+            "planned_name": str(confirmation.get("title") or "待确认匹配"),
+            "status": "waiting", "_kind": "download", "_source": "频道匹配",
+            "_task_type": "match_confirmation", "candidate_items": confirmation.get("match_candidates") or [],
+        })
+    return items
+
+
 async def get_task_center_items() -> list[dict[str, Any]]:
-    queues = await get_queues_data()
-    combined = [item for item in queues.get("download", []) if isinstance(item, dict)]
+    combined = await get_owned_task_center_items()
+    if GOPEED_TOKEN:
+        try:
+            gopeed_tasks = flatten_gopeed_tasks(await gopeed_request("GET", "/api/v1/tasks", timeout=10))
+            by_id = {str(item.get("gopeed_task_id") or ""): item for item in combined if item.get("gopeed_task_id")}
+            by_name = {normalize_subscription_title(str(item.get("planned_name") or item.get("name") or "")): item for item in combined if item.get("planned_name") or item.get("name")}
+            for task in gopeed_tasks:
+                task_id = str(task.get("id") or task.get("taskId") or "")
+                meta = task.get("meta") if isinstance(task.get("meta"), dict) else {}
+                opts = meta.get("opts") if isinstance(meta.get("opts"), dict) else {}
+                name = str(opts.get("name") or task.get("name") or "")
+                known = by_id.get(task_id) or by_name.get(normalize_subscription_title(name))
+                combined.append(normalize_gopeed_task(task, known))
+        except HTTPException as exc:
+            logging.warning("task center Gopeed query failed (%s)", type(exc).__name__)
     combined.extend(await get_cd2_task_center_items())
     by_key: dict[str, dict[str, Any]] = {}
     for raw in combined:
@@ -2057,6 +2202,143 @@ async def task_center(request: Request, group: str = "download", page: int = 1, 
         item.pop("_task_group", None)
         result.append(item)
     return {"group": group, "page": page, "page_size": page_size, "total": total, "pages": pages, "counts": counts, "items": result}
+
+
+def safe_gopeed_local_file(task: dict[str, Any], local_row: dict[str, Any] | None = None) -> Path | None:
+    local = dict(local_row or {})
+    planned = str(local.get("planned_name") or task.get("name") or "").strip()
+    local.setdefault("planned_name", planned)
+    local.setdefault("title", planned)
+    located = locate_gopeed_download(task, local)
+    if located:
+        try:
+            located.resolve(strict=True).relative_to(DOWNLOADS_DIR.resolve())
+            return located
+        except (OSError, ValueError):
+            return None
+    raw = str(local.get("download_path") or "")
+    if raw:
+        try:
+            path = Path(raw).resolve(strict=True)
+            path.relative_to(DOWNLOADS_DIR.resolve())
+            if path.is_file():
+                return path
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+async def _current_gopeed_tasks() -> dict[str, dict[str, Any]]:
+    tasks = flatten_gopeed_tasks(await gopeed_request("GET", "/api/v1/tasks", timeout=10))
+    return {str(item.get("id") or item.get("taskId") or ""): item for item in tasks if item.get("id") or item.get("taskId")}
+
+
+async def _delete_gopeed_task(task_id: str, task: dict[str, Any] | None, local_row: dict[str, Any] | None) -> None:
+    if task is not None:
+        await gopeed_request("DELETE", f"/api/v1/tasks/{urllib.parse.quote(task_id, safe='')}?force=false", timeout=15)
+    local_file = safe_gopeed_local_file(task or {}, local_row)
+    if local_file:
+        await asyncio.to_thread(local_file.unlink)
+    if local_row and local_row.get("task_id"):
+        await asyncio.to_thread(CHANNEL_DB.delete_media_task, str(local_row["task_id"]))
+
+
+async def _task_action_gopeed_map() -> dict[str, dict[str, Any]]:
+    return await _current_gopeed_tasks()
+
+
+@app.post("/api/task-actions")
+async def task_actions(request: Request):
+    require_auth(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="任务操作格式不正确")
+    action = str(body.get("action") or "")
+    ids = list(dict.fromkeys(str(value).strip() for value in body.get("ids", []) if str(value).strip())) if isinstance(body.get("ids"), list) else []
+    if action in {"delete", "clear_failed"} and body.get("confirmed") is not True:
+        raise HTTPException(status_code=400, detail="删除操作需要确认")
+    tasks = await _task_action_gopeed_map()
+    local_rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
+    local_by_id = {str(row.get("task_id")): row for row in local_rows}
+    local_by_gopeed = {str(row.get("gopeed_task_id")): row for row in local_rows if row.get("gopeed_task_id")}
+    if action in {"pause_all", "continue_all"}:
+        verb = "pause" if action == "pause_all" else "continue"
+        statuses = {"running", "ready", "wait"} if action == "pause_all" else {"pause"}
+        selected = [task_id for task_id, task in tasks.items() if str(task.get("status") or "").casefold() in statuses]
+        failures = []
+        for task_id in selected:
+            try:
+                await gopeed_request("PUT", f"/api/v1/tasks/{urllib.parse.quote(task_id, safe='')}/{verb}", timeout=15)
+            except HTTPException as exc:
+                failures.append({"id": task_id, "error": exc.detail})
+        return {"ok": not failures, "action": action, "affected": len(selected) - len(failures), "failures": failures}
+    if action == "clear_failed":
+        failed_ids = [task_id for task_id, task in tasks.items() if str(task.get("status") or "").casefold() == "error"]
+        failures = []
+        affected = 0
+        for task_id in failed_ids:
+            try:
+                await _delete_gopeed_task(task_id, tasks[task_id], local_by_gopeed.get(task_id))
+                affected += 1
+            except (HTTPException, OSError) as exc:
+                failures.append({"id": task_id, "error": getattr(exc, "detail", str(exc))})
+        rows_with_gopeed = {str(row.get("task_id")) for row in local_by_gopeed.values()}
+        for row in local_rows:
+            local_id = str(row.get("task_id") or "")
+            if row.get("status") != "failed" or local_id in rows_with_gopeed:
+                continue
+            try:
+                await _delete_gopeed_task(str(row.get("gopeed_task_id") or ""), None, row)
+                affected += 1
+            except (HTTPException, OSError) as exc:
+                failures.append({"id": local_id, "error": getattr(exc, "detail", str(exc))})
+        return {"ok": not failures, "action": action, "affected": affected, "failures": failures}
+    if action not in {"pause", "continue", "delete", "retry"}:
+        raise HTTPException(status_code=400, detail="不支持的任务操作")
+    if not ids or len(ids) > 500:
+        raise HTTPException(status_code=400, detail="任务 ID 列表为空或超过 500 条")
+    completed: list[str] = []
+    failures: list[dict[str, str]] = []
+    for requested_id in ids:
+        row = local_by_id.get(requested_id) or local_by_gopeed.get(requested_id)
+        gopeed_id = str((row or {}).get("gopeed_task_id") or requested_id)
+        task = tasks.get(gopeed_id)
+        try:
+            if action in {"pause", "continue"}:
+                if task is None:
+                    raise HTTPException(status_code=404, detail="找不到 Gopeed 任务")
+                verb = "pause" if action == "pause" else "continue"
+                await gopeed_request("PUT", f"/api/v1/tasks/{urllib.parse.quote(gopeed_id, safe='')}/{verb}", timeout=15)
+                if row:
+                    await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), status="downloading" if action == "continue" else "paused", error="")
+            elif action == "delete":
+                if row and str(row.get("stage") or "") == "cd2_copy":
+                    states = await get_115_upload_states()
+                    if states.get(str(row.get("planned_name") or "")) == "uploading":
+                        raise HTTPException(status_code=409, detail="115 仍在上传该文件，暂不能删除")
+                await _delete_gopeed_task(gopeed_id, task, row)
+            elif row and str(row.get("stage") or "") in {"upload", "cd2_copy"}:
+                path = safe_gopeed_local_file({}, row)
+                if not path:
+                    raise HTTPException(status_code=409, detail="找不到可重试的本地上传文件")
+                states = await get_115_upload_states()
+                if states.get(str(row.get("planned_name") or "")) == "uploading":
+                    raise HTTPException(status_code=409, detail="115 仍在上传该文件，请等待云端状态结束后再重试")
+                await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), status="pending_upload", stage="upload", error="")
+                await copy_media_task_to_cd2(str(row["task_id"]), path)
+            elif task is not None:
+                await gopeed_request("PUT", f"/api/v1/tasks/{urllib.parse.quote(gopeed_id, safe='')}/continue", timeout=15)
+                if row:
+                    await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), status="downloading", stage="download", error="")
+            elif row and str(row.get("gopeed_req") or ""):
+                await asyncio.to_thread(reset_media_task_for_redownload, str(row["task_id"]))
+                await start_pending_episode_downloads()
+            else:
+                raise HTTPException(status_code=404, detail="找不到可重试的任务或源文件")
+            completed.append(requested_id)
+        except (HTTPException, OSError) as exc:
+            failures.append({"id": requested_id, "error": getattr(exc, "detail", str(exc))})
+    return {"ok": not failures, "action": action, "affected": len(completed), "failures": failures}
 
 
 @app.get("/api/queues")
@@ -2205,7 +2487,7 @@ def auto_transfer_enabled(state: dict[str, Any] | None = None) -> bool:
 @app.get("/api/settings")
 async def settings(request: Request):
     require_auth(request)
-    current = await get_plugin_settings_params()
+    current = await get_settings_data()
     _, subscription_entries = await load_canonical_subscriptions(current)
     current["subscription_whitelist"] = plugin_whitelist_from_subscriptions(subscription_entries)
     if "use_ttd_subscriptions" in current:
@@ -2224,15 +2506,12 @@ async def update_settings(request: Request):
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="设置内容格式不正确")
     async with _SETTINGS_LOCK:
-        current = await get_plugin_settings_params()
-        app_settings = {
-            "unlock_budget": max(0, int(payload.pop("unlock_budget", 0) or 0)),
-            "auto_transfer_enabled": bool(payload.pop("auto_transfer_enabled", True)),
-        }
-        phase_state = await asyncio.to_thread(read_phase1_state)
-        phase_state.setdefault("preferences", {}).update(app_settings)
-        await asyncio.to_thread(write_phase1_state, phase_state)
+        current = await get_settings_data()
         state, entries = await load_canonical_subscriptions(current)
+        app_settings = {
+            "unlock_budget": max(0, int(payload.pop("unlock_budget", current.get("unlock_budget", 0)) or 0)),
+            "auto_transfer_enabled": bool(payload.pop("auto_transfer_enabled", current.get("auto_transfer_enabled", True))),
+        }
         if "subscription_whitelist" in payload:
             requested_titles = subscription_lines(payload.pop("subscription_whitelist"))
             existing_by_title: dict[str, list[dict[str, Any]]] = {}
@@ -2247,12 +2526,17 @@ async def update_settings(request: Request):
                 else:
                     match = await asyncio.to_thread(CHANNEL_DB.find_tmdb_by_title, title)
                     updated_entries.append({"title": title, "tmdb_id": int(match["tmdb_id"]) if match else None, "media_type": match.get("media_type") if match else None})
-            entries = updated_entries
+            entries = canonical_subscription_entries({"subscriptions": updated_entries})
             state["subscriptions"] = entries
-        result = await persist_plugin_settings(current, payload)
-        result, entries = await save_canonical_subscriptions(state, entries, result)
+        local_payload = {key: value for key, value in payload.items() if key in DEFAULT_SETTINGS and key not in SENSITIVE_KEYS}
+        state["settings"] = {**current, **local_payload}
+        state["settings_migrated_from_ttd"] = True
+        state.setdefault("preferences", {}).update(app_settings)
+        local_settings = dict(state["settings"])
+        _, entries = await save_canonical_subscriptions(state, entries, local_settings)
+        result = {**local_settings, **app_settings}
         result["subscription_whitelist"] = plugin_whitelist_from_subscriptions(entries)
-        return {**result, **app_settings}
+        return {key: value for key, value in result.items() if key not in SENSITIVE_KEYS}
 
 
 def re0_authorized(payload: Any) -> bool:
@@ -2508,7 +2792,7 @@ async def load_canonical_subscriptions(current: dict[str, Any] | None = None) ->
     """Read Horizon's subscription registry, importing the plugin whitelist once for migration."""
     state = await asyncio.to_thread(read_phase1_state)
     if current is None:
-        current = await get_plugin_settings_params(live=not MOCK_DATA)
+        current = await get_settings_data()
     entries = canonical_subscription_entries(state)
     if not state.get("subscriptions_migrated_v2"):
         known_titles = {normalize_subscription_title(entry["title"]) for entry in entries}
@@ -2531,13 +2815,12 @@ async def load_canonical_subscriptions(current: dict[str, Any] | None = None) ->
         state["subscriptions_migrated_v2"] = True
         await asyncio.to_thread(write_phase1_state, state)
     entries = canonical_subscription_entries(state)
-    expected = plugin_whitelist_from_subscriptions(entries)
-    current = current or await get_plugin_settings_params(live=not MOCK_DATA)
-    if str(current.get("subscription_whitelist") or "") != expected:
-        await persist_plugin_settings(current, {"subscription_whitelist": expected}, live=not MOCK_DATA)
     if state.get("subscriptions") != entries:
         state["subscriptions"] = entries
-        await asyncio.to_thread(write_phase1_state, state)
+    state.setdefault("settings", {**DEFAULT_SETTINGS, **(current or {})})
+    if isinstance(state.get("settings"), dict):
+        state["settings"]["subscription_whitelist"] = plugin_whitelist_from_subscriptions(entries)
+    await asyncio.to_thread(write_phase1_state, state)
     return state, entries
 
 
@@ -2546,19 +2829,18 @@ async def save_canonical_subscriptions(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     normalized = canonical_subscription_entries({"subscriptions": entries})
     state["subscriptions"] = normalized
+    state.setdefault("settings", {**DEFAULT_SETTINGS, **(current or {})})
+    if isinstance(state.get("settings"), dict):
+        state["settings"]["subscription_whitelist"] = plugin_whitelist_from_subscriptions(normalized)
     await asyncio.to_thread(write_phase1_state, state)
-    current = current or await get_plugin_settings_params(live=not MOCK_DATA)
-    expected = plugin_whitelist_from_subscriptions(normalized)
-    if str(current.get("subscription_whitelist") or "") != expected:
-        current = await persist_plugin_settings(current, {"subscription_whitelist": expected}, live=not MOCK_DATA)
-    return current, normalized
+    return {**DEFAULT_SETTINGS, **(state.get("settings") or {})}, normalized
 
 
 @app.get("/api/subscriptions")
 async def get_subscriptions(request: Request):
     require_auth(request)
     async with _SETTINGS_LOCK:
-        current = await get_plugin_settings_params(live=not MOCK_DATA)
+        current = await get_settings_data()
         _, entries = await load_canonical_subscriptions(current)
         return {"subscription_whitelist": plugin_whitelist_from_subscriptions(entries), "items": entries}
 
@@ -2578,7 +2860,7 @@ async def add_subscription(request: Request):
     if media_type not in {"movie", "tv"}:
         media_type = ""
     async with _SETTINGS_LOCK:
-        current = await get_plugin_settings_params(live=not MOCK_DATA)
+        current = await get_settings_data()
         state, entries = await load_canonical_subscriptions(current)
         exists = any(
             (tmdb_id > 0 and int(entry.get("tmdb_id") or 0) == tmdb_id)
@@ -2603,7 +2885,7 @@ async def remove_subscription(request: Request):
     if not title and not tmdb_id:
         raise HTTPException(status_code=400, detail="请提供要移除的订阅剧名或 TMDB ID")
     async with _SETTINGS_LOCK:
-        current = await get_plugin_settings_params(live=not MOCK_DATA)
+        current = await get_settings_data()
         state, entries = await load_canonical_subscriptions(current)
         if tmdb_id > 0:
             updated = [entry for entry in entries if int(entry.get("tmdb_id") or 0) != tmdb_id]
@@ -3329,7 +3611,7 @@ async def channel_actions(request: Request):
         elif subscribed_versions and not matching_subscriptions:
             raise HTTPException(status_code=409, detail="该剧名的订阅 TMDB 版本与频道匹配结果不同，请先确认版本")
         async with _SETTINGS_LOCK:
-            current = await get_plugin_settings_params(live=not MOCK_DATA)
+            current = await get_settings_data()
             subscription_state, entries = await load_canonical_subscriptions(current)
             tmdb_id = message_tmdb_id
             if tmdb_id > 0:

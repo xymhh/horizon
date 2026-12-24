@@ -319,6 +319,11 @@ class ChannelDatabase:
             )
             return True
 
+    def delete_media_task(self, task_id: str) -> bool:
+        with self._lock, self.connect() as db:
+            cursor = db.execute("DELETE FROM media_transfer_tasks WHERE task_id=?", (str(task_id),))
+        return cursor.rowcount > 0
+
     def get_media_task(self, task_id: str) -> dict[str, Any] | None:
         with self._lock, self.connect() as db:
             row = db.execute("SELECT * FROM media_transfer_tasks WHERE task_id=?", (str(task_id),)).fetchone()

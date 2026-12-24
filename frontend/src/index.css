@@ -144,3 +144,10 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .task-center-meta { display:flex;gap:10px;margin-top:5px;color:var(--muted);font-size:10px;font-variant-numeric:tabular-nums; }.task-center-progress { display:flex;align-items:center;gap:10px;margin-top:8px; }.task-center-progress [data-slot=progress] { height:5px;flex:1; }.task-center-progress>span { min-width:126px;color:var(--muted);font-size:10px;text-align:right;font-variant-numeric:tabular-nums; }.task-center-note { display:block;margin-top:7px;color:var(--muted);font-size:10px; }.task-center-row .task-error { margin:7px 0 0;font-size:11px; }
 .task-pagination { display:flex;align-items:center;justify-content:center;gap:12px;margin:14px 0 4px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums; }.task-pagination button { min-height:36px;gap:4px; }.task-pagination svg { width:14px;height:14px; }
 @media(max-width:520px) { .task-center-header { align-items:flex-start; }.task-live { padding:6px; }.task-live { font-size:0; }.task-live i { margin:0 2px; }.task-center-row { padding:11px 10px;gap:9px; }.task-center-poster { width:36px;height:50px; }.task-center-head { flex-direction:column;gap:5px; }.task-center-status { align-self:flex-start; }.task-center-progress { align-items:flex-start;flex-direction:column;gap:5px; }.task-center-progress [data-slot=progress] { width:100%; }.task-center-progress>span { min-width:0;text-align:left; }.task-center-meta { flex-wrap:wrap;gap:4px 9px; } }
+.task-bulk-actions { display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;margin:0 0 10px; }
+.task-bulk-actions button,.task-center-controls button { min-height:36px; }
+.task-center-controls { display:flex;flex-wrap:wrap;gap:6px;margin-top:8px; }
+.task-center-tabs button[aria-selected="true"] { color:var(--text); }
+.task-center-tabs button { touch-action:manipulation; }
+@media(max-width:520px) { .task-bulk-actions { justify-content:flex-start; }.task-center-controls button { min-height:38px; } }
+.task-live-row { width:max-content;margin:0 0 10px auto; }

@@ -125,51 +125,40 @@ class Re0ApiTests(unittest.TestCase):
         self.assertNotIn("do-not-log", diagnostic)
         self.assertNotIn("secret-value", diagnostic)
 
-    def test_settings_whitelist_is_horizon_source_and_syncs_to_plugin(self):
+    def test_settings_whitelist_is_horizon_owned_without_plugin_mirroring(self):
         import json
         from backend.channel_db import ChannelDatabase
         old_db = main.CHANNEL_DB
         main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "channels.sqlite")
         main.CHANNEL_DB.upsert_message("channel", {"id": 1, "title": "雪中悍刀行 (2021)", "matched_title": "雪中悍刀行", "tmdb_id": 2021, "media_type": "tv", "link": "https://example.test/1"})
-        plugin = {"subscription_whitelist": "雪中悍刀行", "max_downloads": 5}
-        persisted = []
-        async def get_plugin(**kwargs): return dict(plugin)
-        async def persist(current, payload, **kwargs):
-            plugin.update(payload)
-            persisted.append(dict(payload))
-            return dict(plugin)
+        main.write_phase1_state({"settings_migrated_from_ttd": True, "settings": {**main.DEFAULT_SETTINGS}, "subscriptions_migrated_v2": True, "subscriptions": [{"title":"雪中悍刀行","tmdb_id":2021,"media_type":"tv"}]})
         try:
-            with patch.object(main, "get_plugin_settings_params", get_plugin), patch.object(main, "persist_plugin_settings", persist):
+            with patch.object(main, "get_plugin_settings_params", side_effect=AssertionError("runtime must not query plugin settings")), patch.object(main, "persist_plugin_settings", side_effect=AssertionError("runtime must not write plugin settings")):
                 settings = self.client.get("/api/settings")
                 self.assertEqual(settings.status_code, 200, settings.text)
                 self.assertEqual(settings.json()["subscription_whitelist"], "雪中悍刀行")
-                items = self.client.get("/api/subscriptions").json()["items"]
-                self.assertEqual(items, [{"title": "雪中悍刀行", "tmdb_id": 2021, "media_type": "tv"}])
-                saved = self.client.put("/api/settings", json={"subscription_whitelist": "遮天"})
+                saved = self.client.put("/api/settings", json={"subscription_whitelist":"遮天", "monitor_channels":"c1\nc2"})
                 self.assertEqual(saved.status_code, 200, saved.text)
-                self.assertEqual(plugin["subscription_whitelist"], "遮天")
-                self.assertEqual(self.client.get("/api/subscriptions").json()["items"], [{"title": "遮天", "tmdb_id": None, "media_type": None}])
-                state = json.loads(main.PHASE1_STATE_FILE.read_text(encoding="utf-8"))
-                self.assertEqual(state["subscriptions"], [{"title": "遮天", "tmdb_id": None, "media_type": None}])
-                self.assertEqual(persisted[-1]["subscription_whitelist"], "遮天")
+                self.assertEqual(saved.json()["subscription_whitelist"], "遮天")
+                self.assertEqual(saved.json()["monitor_channels"], "c1\nc2")
+            state = json.loads(main.PHASE1_STATE_FILE.read_text(encoding="utf-8"))
+            self.assertEqual(state["subscriptions"], [{"title":"遮天","tmdb_id":None,"media_type":None}])
+            self.assertEqual(state["settings"]["monitor_channels"], "c1\nc2")
         finally:
             main.CHANNEL_DB = old_db
 
-    def test_subscription_add_and_remove_syncs_plugin_projection_by_tmdb_id(self):
-        from unittest.mock import patch
-        plugin = {"subscription_whitelist": "", "max_downloads": 5}
-        async def get_plugin(**kwargs): return dict(plugin)
-        async def persist(current, payload, **kwargs):
-            plugin.update(payload)
-            return dict(plugin)
-        with patch.object(main, "get_plugin_settings_params", get_plugin), patch.object(main, "persist_plugin_settings", persist):
-            added = self.client.post("/api/subscriptions", json={"title": "雪中悍刀行", "tmdb_id": 2021, "media_type": "tv"})
-            self.assertEqual(added.status_code, 200, added.text)
-            self.assertEqual(plugin["subscription_whitelist"], "雪中悍刀行")
-            removed = self.client.request("DELETE", "/api/subscriptions", json={"title": "雪中悍刀行", "tmdb_id": 2021})
-            self.assertEqual(removed.status_code, 200, removed.text)
-            self.assertEqual(plugin["subscription_whitelist"], "")
-            self.assertEqual(self.client.get("/api/subscriptions").json()["items"], [])
+    def test_subscription_add_and_remove_is_horizon_owned_by_tmdb_id(self):
+        import json
+        main.write_phase1_state({"settings_migrated_from_ttd": True, "settings": {**main.DEFAULT_SETTINGS}, "subscriptions_migrated_v2": True, "subscriptions": []})
+        with patch.object(main, "get_plugin_settings_params", side_effect=AssertionError("plugin setting is not the subscription source")), patch.object(main, "persist_plugin_settings", side_effect=AssertionError("do not mirror back to discarded plugin")):
+            added = self.client.post("/api/subscriptions", json={"title":"雪中悍刀行","tmdb_id":2021,"media_type":"tv"})
+            self.assertEqual(added.status_code,200,added.text)
+            self.assertEqual(self.client.get("/api/subscriptions").json()["items"],[{"title":"雪中悍刀行","tmdb_id":2021,"media_type":"tv"}])
+            removed = self.client.request("DELETE","/api/subscriptions",json={"title":"雪中悍刀行","tmdb_id":2021})
+            self.assertEqual(removed.status_code,200,removed.text)
+            self.assertEqual(self.client.get("/api/subscriptions").json()["items"],[])
+        state=json.loads(main.PHASE1_STATE_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(state["subscriptions"],[])
 
     def test_owned_media_task_deduplicates_by_tmdb_episode_and_uses_gopeed_opts(self):
         import backend.main as main
@@ -182,6 +171,7 @@ class Re0ApiTests(unittest.TestCase):
             with patch.object(main, "resolve_gopeed_quark_share", AsyncMock(return_value=("", files))), \
                  patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": True, "matched": True, "missing": [{"season": 1, "episode": 8}]})), \
                  patch.object(main, "get_settings_data", AsyncMock(return_value={"max_downloads": 5})), \
+                 patch.object(main, "EPISODE_COMPARE_WINDOW_SECONDS", 0), \
                  patch.object(main, "submit_gopeed_resolved_file", AsyncMock(return_value="owned-gopeed-1")) as submit, \
                  patch.object(main.shutil, "disk_usage", return_value=type("Usage", (), {"free": 100 * 1024**3})()):
                 first = self.client.post("/api/media-tasks", json={"url": "https://pan.quark.cn/s/abc", "title": "信号", "tmdb_id": 64840, "media_type": "tv", "year": "2024", "episode": 8})
@@ -263,7 +253,7 @@ class Re0ApiTests(unittest.TestCase):
         async def subscriptions(current=None): return {}, [{"title": "信号", "tmdb_id": 64840, "media_type": "tv"}]
         missing = AsyncMock(return_value=(True, ""))
         async def create(**kwargs): return {"task_id": "owned-1", "tmdb_id": kwargs["tmdb_id"]}
-        with patch.object(main, "get_plugin_settings_params", AsyncMock(return_value={})), patch.object(main, "load_canonical_subscriptions", subscriptions), patch.object(main, "task_embl_missing_gate", missing), patch.object(main, "create_media_transfer_task", create):
+        with patch.object(main, "get_settings_data", AsyncMock(return_value={"subscription_whitelist":"信号"})), patch.object(main, "load_canonical_subscriptions", subscriptions), patch.object(main, "task_embl_missing_gate", missing), patch.object(main, "create_media_transfer_task", create):
             import asyncio
             submitted = asyncio.run(main.auto_transfer_channel_rows(rows))
         self.assertEqual(len(submitted), 1)
@@ -274,12 +264,9 @@ class Re0ApiTests(unittest.TestCase):
         import json
         import backend.main as main
         from unittest.mock import patch
-        async def get_plugin(**kwargs): return {"max_downloads": 5, "subscription_whitelist": ""}
-        async def persist(current, payload, **kwargs): return {**current, **payload}
-        with patch.object(main, "get_plugin_settings_params", get_plugin), patch.object(main, "persist_plugin_settings", persist):
-            saved = self.client.put("/api/settings", json={"auto_transfer_enabled": False})
-            self.assertEqual(saved.status_code, 200, saved.text)
-            read = self.client.get("/api/settings")
+        saved = self.client.put("/api/settings", json={"auto_transfer_enabled": False})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        read = self.client.get("/api/settings")
         self.assertFalse(read.json()["auto_transfer_enabled"])
         state = json.loads(main.PHASE1_STATE_FILE.read_text(encoding="utf-8"))
         self.assertFalse(state["preferences"]["auto_transfer_enabled"])
@@ -377,6 +364,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
                 with patch.object(main, "resolve_gopeed_quark_share", AsyncMock(return_value=("rid", files))), \
                      patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": True, "matched": True, "missing": missing})), \
                      patch.object(main, "get_settings_data", AsyncMock(return_value={"max_downloads": 5})), \
+                     patch.object(main, "EPISODE_COMPARE_WINDOW_SECONDS", 0), \
                      patch.object(main, "submit_gopeed_resolved_file", fake_submit), \
                      patch.object(main.shutil, "disk_usage", return_value=type("Usage", (), {"free": 100 * 1024**3})()):
                     result = asyncio.run(main.create_media_transfer_task(source_url="https://pan.quark.cn/s/share", title="凡人修仙传", tmdb_id=1234, media_type="tv", year="2020"))
@@ -407,25 +395,25 @@ class EpisodeFileTransferTests(unittest.TestCase):
         self.assertEqual(result, "file-task")
         self.assertEqual(calls, [("POST", "/api/v1/tasks", {"req": req, "opts": {"name": "剧名 (2024) {tmdb-9} S01E01.mkv", "path": "/app/Downloads"}})])
 
-    def test_unavailable_emby_uses_done_plugin_episode_fallback(self):
+    def test_unavailable_emby_blocks_share_even_when_plugin_queue_has_done(self):
         import asyncio
         import backend.main as main
         from backend.channel_db import ChannelDatabase
+        from fastapi import HTTPException
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db = main.CHANNEL_DB
             main.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.sqlite")
-            files = [{"name": "001.mkv", "size": 1, "req": {"id": 1}}, {"name": "002.mkv", "size": 1, "req": {"id": 2}}]
+            files = [{"name": "001.mkv", "size": 1, "req": {"id": 1}}]
             try:
                 with patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": False, "missing": []})), \
                      patch.object(main, "get_queues_data", AsyncMock(return_value={"download": [{"tmdb_id": 1234, "season": 1, "episode": 1, "status": "done"}], "upload": []})), \
-                     patch.object(main, "get_settings_data", AsyncMock(return_value={"max_downloads": 1})), \
-                     patch.object(main, "submit_gopeed_resolved_file", AsyncMock(return_value="gopeed-2")), \
-                     patch.object(main.shutil, "disk_usage", return_value=type("Usage", (), {"free": 100 * 1024**3})()):
-                    result = asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share", title="剧名", tmdb_id=1234, year="2024", channel_id="", message_id=None, source="telegram", resolved_files=files))
-                self.assertEqual(result["created_count"], 1)
-                self.assertEqual(result["skipped_count"], 1)
-                self.assertEqual(main.CHANNEL_DB.list_media_tasks()[0]["episode"], 2)
+                     patch.object(main, "start_pending_episode_downloads", AsyncMock()) as start:
+                    with self.assertRaises(HTTPException) as error:
+                        asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share", title="剧名", tmdb_id=1234, year="2024", channel_id="", message_id=None, source="telegram", resolved_files=files))
+                self.assertEqual(error.exception.status_code, 503)
+                start.assert_not_awaited()
+                self.assertEqual(main.CHANNEL_DB.list_media_tasks(), [])
             finally:
                 main.CHANNEL_DB = old_db
 
@@ -503,17 +491,17 @@ class TaskCenterApiTests(unittest.TestCase):
     def test_task_center_groups_active_tasks_and_hides_done(self):
         from unittest.mock import AsyncMock, patch
         rows = [
-            {"id": "d1", "tmdb_id": 11, "media_type": "tv", "title": "旧标题", "status": "downloading", "_kind": "download", "season": 1, "episode": 2, "planned_name": "old.mkv"},
-            {"id": "d2", "tmdb_id": 12, "media_type": "tv", "status": "pending_download", "_kind": "download", "planned_name": "wait.mkv"},
-            {"id": "u1", "tmdb_id": 13, "media_type": "movie", "status": "uploading", "_kind": "upload", "planned_name": "upload.mkv"},
-            {"id": "f1", "tmdb_id": 14, "media_type": "movie", "status": "failed", "_kind": "download", "error": "network"},
-            {"id": "done", "tmdb_id": 15, "media_type": "movie", "status": "done", "_kind": "download"},
+            {"id": "d1", "tmdb_id": 11, "media_type": "tv", "title": "旧标题", "status": "downloading", "_kind": "download", "_source":"视界", "season": 1, "episode": 2, "planned_name": "old.mkv"},
+            {"id": "d2", "tmdb_id": 12, "media_type": "tv", "status": "pending_download", "_kind": "download", "_source":"视界", "planned_name": "wait.mkv"},
+            {"id": "u1", "tmdb_id": 13, "media_type": "movie", "status": "uploading", "_kind": "upload", "_source":"视界", "planned_name": "upload.mkv"},
+            {"id": "f1", "tmdb_id": 14, "media_type": "movie", "status": "failed", "_kind": "download", "_source":"视界", "error": "network"},
+            {"id": "done", "tmdb_id": 15, "media_type": "movie", "status": "done", "_kind": "download", "_source":"视界"},
         ]
         async def metadata(item, image_base="https://image.tmdb.org/t/p"):
             return {"tmdb_id": item["tmdb_id"], "media_type": item["media_type"], "title": f"规范-{item['tmdb_id']}", "year": "2024", "poster_url": f"poster-{item['tmdb_id']}"}
         async def missing(media_type, media_id):
             return {"configured": True, "matched": True, "missing": [{"season": 1, "episode": 99}], "count": 1}
-        with patch.object(main, "get_queues_data", AsyncMock(return_value={"download": rows, "upload": rows})), \
+        with patch.object(main, "get_owned_task_center_items", AsyncMock(return_value=rows)), \
              patch.object(main, "get_task_center_media_metadata", metadata), \
              patch.object(main, "get_emby_missing_data", missing), \
              patch.object(main, "get_cd2_task_center_items", AsyncMock(return_value=[])):
@@ -531,13 +519,13 @@ class TaskCenterApiTests(unittest.TestCase):
     def test_task_center_caps_page_size_and_deduplicates_same_episode(self):
         from unittest.mock import AsyncMock, patch
         rows = [
-            {"id": "plugin", "tmdb_id": 20, "media_type": "tv", "season": 1, "episode": 3, "status": "downloading", "_kind": "download", "planned_name": "show.mkv"},
-            {"id": "owned", "task_id": "owned", "tmdb_id": 20, "media_type": "tv", "season": 1, "episode": 3, "status": "downloading", "_kind": "download", "planned_name": "show.mkv", "gopeed_task_id": "gopeed"},
+            {"id": "plugin", "tmdb_id": 20, "media_type": "tv", "season": 1, "episode": 3, "status": "downloading", "_kind": "download", "_source":"视界", "planned_name": "show.mkv"},
+            {"id": "owned", "task_id": "owned", "tmdb_id": 20, "media_type": "tv", "season": 1, "episode": 3, "status": "downloading", "_kind": "download", "_source":"视界", "planned_name": "show.mkv", "gopeed_task_id": "gopeed"},
         ] + [
-            {"id": f"x{i}", "tmdb_id": 30 + i, "media_type": "movie", "status": "failed", "_kind": "download", "planned_name": f"x{i}.mkv"}
+            {"id": f"x{i}", "tmdb_id": 30 + i, "media_type": "movie", "status": "failed", "_kind": "download", "_source":"视界", "planned_name": f"x{i}.mkv"}
             for i in range(12)
         ]
-        with patch.object(main, "get_queues_data", AsyncMock(return_value={"download": rows, "upload": rows})), \
+        with patch.object(main, "get_owned_task_center_items", AsyncMock(return_value=rows)), \
              patch.object(main, "get_task_center_media_metadata", AsyncMock(return_value={})), \
              patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": False, "missing": []})), \
              patch.object(main, "get_cd2_task_center_items", AsyncMock(return_value=[])):
@@ -711,3 +699,232 @@ class Cd2UploadPipelineTests(unittest.TestCase):
         self.assertEqual(main.parse_media_episode("现在就出发 (2026) S04E2026.mkv"), (4, 20))
         self.assertEqual(main.parse_media_episode("节目 S04E2026.mkv"), (0, 0))
         self.assertEqual(main.parse_resolved_episode_file({"name": "S04E2026.mkv", "path": "现在就出发 (2026)"}), (4, 20))
+
+class TransferPolicyTests(unittest.TestCase):
+    def test_empty_whitelist_blacklist_and_short_drama_are_enforced(self):
+        import asyncio
+        import backend.main as main
+        from unittest.mock import AsyncMock, patch
+        async def check(settings, source, title="云初令", tmdb_id=310818):
+            with patch.object(main, "get_settings_data", AsyncMock(return_value=settings)), \
+                 patch.object(main, "subscribed_tmdb_ids_for_title", return_value={tmdb_id}):
+                return await main.transfer_policy_gate(source=source, title=title, tmdb_id=tmdb_id, media_type="tv")
+        empty = asyncio.run(check({"subscription_whitelist":"", "subscription_blacklist":""}, "auto"))
+        blacklisted = asyncio.run(check({"subscription_whitelist":"云初令", "subscription_blacklist":"云初令"}, "manual"))
+        short_drama = asyncio.run(check({"subscription_whitelist":"云初令"}, "manual", "某剧（24集）"))
+        self.assertFalse(empty[0])
+        self.assertFalse(blacklisted[0])
+        self.assertFalse(short_drama[0])
+
+    def test_manual_transfer_is_not_blocked_by_whitelist_name_mismatch(self):
+        import asyncio
+        import backend.main as main
+        from unittest.mock import AsyncMock, patch
+        with patch.object(main, "get_settings_data", AsyncMock(return_value={"subscription_whitelist":"另一个剧", "subscription_blacklist":""})), \
+             patch.object(main, "subscribed_tmdb_ids_for_title", return_value={310818}):
+            manual = asyncio.run(main.transfer_policy_gate(source="manual", title="云初令", tmdb_id=310818, media_type="tv"))
+            automatic = asyncio.run(main.transfer_policy_gate(source="auto", title="云初令", tmdb_id=310818, media_type="tv"))
+        self.assertTrue(manual[0])
+        self.assertFalse(automatic[0])
+
+    def test_episode_number_parser_uses_single_episode_after_sxxe_and_ignores_year(self):
+        import backend.main as main
+        self.assertEqual(main.parse_media_episode("现在就出发 (2026) S04E2026"), (4, 20))
+        self.assertEqual(main.parse_media_episode("现在就出发 (2023) 2026-12-20 更新"), (0, 0))
+        self.assertEqual(main.parse_resolved_episode_file({"name":"017.mkv"}), (1, 17))
+        self.assertEqual(main.parse_resolved_episode_file({"name":"第18集.mkv"}), (1, 18))
+
+    def test_emby_unavailable_does_not_fallback_to_plugin_done(self):
+        import asyncio
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        from fastapi import HTTPException
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old = main.CHANNEL_DB
+            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "tasks.sqlite")
+            try:
+                files = [{"name":"001.mkv","size":10,"req":{"url":"https://file/1"}}]
+                with patch.object(main, "resolve_gopeed_quark_share", AsyncMock(return_value=("rid",files))) as resolve, \
+                     patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured":False,"missing":[]})), \
+                     patch.object(main, "get_queues_data", AsyncMock(return_value={"download":[{"tmdb_id":77,"season":1,"episode":1,"status":"done"}],"upload":[]})):
+                    with self.assertRaises(HTTPException) as error:
+                        asyncio.run(main.create_media_transfer_task(source_url="https://pan.quark.cn/s/share",title="剧集",tmdb_id=77,media_type="tv",year="2024",source="telegram"))
+                self.assertEqual(error.exception.status_code, 503)
+                resolve.assert_not_awaited()
+                self.assertEqual(main.CHANNEL_DB.list_media_tasks(), [])
+            finally:
+                main.CHANNEL_DB = old
+
+    def test_emby_missing_allows_redownload_even_when_owned_task_was_done(self):
+        import asyncio
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old_db = main.CHANNEL_DB
+            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "tasks.sqlite")
+            main.CHANNEL_DB.create_media_task({"task_id":"old","dedupe_key":"tmdb:77:s1:e1","source_url":"https://old","tmdb_id":77,"media_type":"tv","title":"剧集","season":1,"episode":1,"status":"done","stage":"done","planned_name":"old.mkv"})
+            files=[{"name":"S01E01.mkv","size":10,"req":{"url":"https://file/new"}}]
+            try:
+                with patch.object(main,"resolve_gopeed_quark_share",AsyncMock(return_value=("rid",files))), \
+                     patch.object(main,"get_emby_missing_data",AsyncMock(return_value={"configured":True,"matched":True,"missing":[{"season":1,"episode":1}]})), \
+                     patch.object(main,"get_settings_data",AsyncMock(return_value={"max_downloads":1})), \
+                     patch.object(main,"EPISODE_COMPARE_WINDOW_SECONDS",0), \
+                     patch.object(main,"submit_gopeed_resolved_file",AsyncMock(return_value="fresh")) as submit, \
+                     patch.object(main.shutil,"disk_usage",return_value=type("Usage",(),{"free":100*1024**3})()):
+                    result=asyncio.run(main.create_media_transfer_task(source_url="https://pan.quark.cn/s/new",title="剧集",tmdb_id=77,media_type="tv",year="2024",source="telegram"))
+                self.assertEqual(result["created_count"],1)
+                submit.assert_awaited_once()
+            finally:
+                main.CHANNEL_DB=old_db
+
+    def test_episode_candidate_compare_waits_five_minutes_and_keeps_largest(self):
+        import asyncio
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old_db=main.CHANNEL_DB
+            main.CHANNEL_DB=ChannelDatabase(Path(folder)/"tasks.sqlite")
+            files=[{"name":"S01E02-small.mkv","size":100,"req":{"url":"https://file/small"}}, {"name":"S01E02-large.mkv","size":200,"req":{"url":"https://file/large"}}]
+            submitted=[]
+            async def submit(req,name): submitted.append((req,name)); return "large-task"
+            try:
+                with patch.object(main,"get_emby_missing_data",AsyncMock(return_value={"configured":True,"matched":True,"missing":[{"season":1,"episode":2}]})), \
+                     patch.object(main,"get_settings_data",AsyncMock(return_value={"max_downloads":1})), \
+                     patch.object(main,"submit_gopeed_resolved_file",submit), \
+                     patch.object(main.shutil,"disk_usage",return_value=type("Usage",(),{"free":100*1024**3})()):
+                    result=asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share",title="剧集",tmdb_id=77,year="2024",channel_id="",message_id=None,source="telegram",resolved_files=files))
+                    before=main.CHANNEL_DB.list_media_tasks()[0]
+                    self.assertEqual(before["stage"],"compare")
+                    self.assertEqual(before["size"],200)
+                    self.assertEqual(submitted,[])
+                    main.CHANNEL_DB.update_media_task(before["task_id"],created_at="2020-01-01T00:00:00+00:00") if False else None
+                    # Advancing the queue helper clock makes the same persisted candidate eligible.
+                    with patch.object(main,"time") as clock:
+                        clock.time.return_value=9999999999
+                        asyncio.run(main.start_pending_episode_downloads())
+                self.assertEqual(result["created_count"],1)
+                self.assertEqual(len(submitted),1)
+                self.assertEqual(submitted[0][0],{"url":"https://file/large"})
+            finally:
+                main.CHANNEL_DB=old_db
+
+
+
+class TaskActionApiTests(unittest.TestCase):
+    def setUp(self):
+        self.old = (main.ADMIN_PASSWORD, main.MOCK_DATA)
+        main.ADMIN_PASSWORD = "task-action-test"
+        main.MOCK_DATA = False
+        self.client = TestClient(main.app)
+        self.assertEqual(self.client.post("/api/login", json={"credential":"task-action-test"}).status_code, 200)
+
+    def tearDown(self):
+        main.ADMIN_PASSWORD, main.MOCK_DATA = self.old
+
+    def test_failed_status_wins_over_upload_kind_during_task_grouping(self):
+        import backend.main as main
+        failed = {"id": "task-1", "tmdb_id": 10, "season": 1, "episode": 2, "status": "failed", "_kind": "upload"}
+        self.assertEqual(main.task_center_group(failed), "failed")
+
+    def test_task_actions_map_to_gopeed_control_routes(self):
+        import backend.main as main
+        from unittest.mock import AsyncMock, patch
+        calls=[]
+        async def fake(method,path,payload=None,timeout=120):
+            calls.append((method,path,payload))
+            if method == "GET": return [{"id":"one","status":"running","name":"one.mkv"}]
+            return {"ok":True}
+        with patch.object(main,"gopeed_request",fake):
+            pause=self.client.post("/api/task-actions",json={"action":"pause","ids":["one"]})
+            resume=self.client.post("/api/task-actions",json={"action":"continue","ids":["one"]})
+            delete=self.client.post("/api/task-actions",json={"action":"delete","ids":["one"],"confirmed":True})
+        self.assertEqual([pause.status_code,resume.status_code,delete.status_code],[200,200,200])
+        self.assertEqual([item for item in calls if item[0] != "GET"],[
+            ("PUT","/api/v1/tasks/one/pause",None),
+            ("PUT","/api/v1/tasks/one/continue",None),
+            ("DELETE","/api/v1/tasks/one?force=false",None),
+        ])
+
+    def test_task_delete_requires_confirmation(self):
+        import backend.main as main
+        from unittest.mock import AsyncMock, patch
+        with patch.object(main,"gopeed_request",AsyncMock()) as request:
+            response=self.client.post("/api/task-actions",json={"action":"delete","ids":["one"],"confirmed":False})
+        self.assertEqual(response.status_code,400)
+        request.assert_not_awaited()
+
+    def test_gopeed_failed_status_wins_over_queued_queue_copy(self):
+        import asyncio
+        import backend.main as main
+        from unittest.mock import AsyncMock, patch
+        queued = {"id":"owned","task_id":"owned","gopeed_task_id":"g1","tmdb_id":0,"name":"episode.mkv","planned_name":"episode.mkv","status":"pending_download","_kind":"download","_source":"视界"}
+        gopeed = {"id":"g1","name":"episode.mkv","status":"error","errorMessage":"source expired"}
+        with patch.object(main,"GOPEED_TOKEN","token"), \
+             patch.object(main,"get_owned_task_center_items",AsyncMock(return_value=[queued])), \
+             patch.object(main,"gopeed_request",AsyncMock(return_value=[gopeed])), \
+             patch.object(main,"get_cd2_task_center_items",AsyncMock(return_value=[])):
+            rows=asyncio.run(main.get_task_center_items())
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["status"],"failed")
+        self.assertEqual(rows[0]["error"],"source expired")
+
+class HorizonSettingsOwnershipTests(unittest.TestCase):
+    def setUp(self):
+        self.old=(main.ADMIN_PASSWORD,main.MOCK_DATA,main.PHASE1_STATE_FILE,main.CHANNEL_DB)
+        main.ADMIN_PASSWORD="local-settings-test"
+        main.MOCK_DATA=False
+        self.temp=tempfile.TemporaryDirectory()
+        main.PHASE1_STATE_FILE=Path(self.temp.name)/"state.json"
+        from backend.channel_db import ChannelDatabase
+        main.CHANNEL_DB=ChannelDatabase(Path(self.temp.name)/"tasks.sqlite")
+        main.write_phase1_state({"settings_migrated_from_ttd":True,"settings":{"monitor_channels":"c1","max_downloads":3,"subscription_whitelist":"云初令"},"subscriptions":[{"title":"云初令","tmdb_id":310818,"media_type":"tv"}],"subscriptions_migrated_v2":True})
+        self.client=TestClient(main.app)
+        self.assertEqual(self.client.post("/api/login",json={"credential":"local-settings-test"}).status_code,200)
+
+    def tearDown(self):
+        main.ADMIN_PASSWORD,main.MOCK_DATA,main.PHASE1_STATE_FILE,main.CHANNEL_DB=self.old
+        self.temp.cleanup()
+
+    def test_settings_and_subscriptions_do_not_depend_on_ttd_plugin(self):
+        from unittest.mock import patch
+        with patch.object(main,"get_plugin_settings_params",side_effect=AssertionError("plugin must not be queried after migration")), \
+             patch.object(main,"persist_plugin_settings",side_effect=AssertionError("plugin must not be written")):
+            settings=self.client.get("/api/settings")
+            saved=self.client.put("/api/settings",json={"max_downloads":4,"monitor_channels":"c1\nc2","subscription_whitelist":"云初令"})
+            subscriptions=self.client.get("/api/subscriptions")
+        self.assertEqual(settings.status_code,200,settings.text)
+        self.assertEqual(settings.json()["max_downloads"],3)
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(saved.json()["max_downloads"],4)
+        self.assertEqual(self.client.get("/api/settings").json()["monitor_channels"],"c1\nc2")
+        self.assertEqual(subscriptions.json()["items"][0]["tmdb_id"],310818)
+
+    def test_remote_upload_completion_cleans_gopeed_task_before_local_file(self):
+        import asyncio
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old=(main.CHANNEL_DB,main.DOWNLOADS_DIR)
+            downloads=Path(folder)/"downloads"; downloads.mkdir()
+            source=downloads/"episode.mkv"; source.write_bytes(b"uploaded")
+            main.DOWNLOADS_DIR=downloads
+            main.CHANNEL_DB=ChannelDatabase(Path(folder)/"tasks.sqlite")
+            main.CHANNEL_DB.create_media_task({"task_id":"done-1","dedupe_key":"done-1","source_url":"https://share","tmdb_id":1,"media_type":"tv","title":"剧","season":1,"episode":1,"planned_name":source.name,"download_path":str(source),"gopeed_task_id":"gopeed-1","size":8,"status":"uploading","stage":"cd2_copy"})
+            calls=[]
+            async def gopeed(method,path,payload=None,timeout=120):
+                calls.append((method,path))
+                if method=="GET": return []
+                return {}
+            try:
+                with patch.object(main,"gopeed_request",gopeed):
+                    asyncio.run(main._finish_owned_upload("done-1",source,8))
+                row=main.CHANNEL_DB.get_media_task("done-1")
+                self.assertEqual(row["status"],"done")
+                self.assertFalse(source.exists())
+                self.assertEqual(calls,[ ("GET","/api/v1/tasks") ])
+            finally:
+                main.CHANNEL_DB,main.DOWNLOADS_DIR=old

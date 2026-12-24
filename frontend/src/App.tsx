@@ -1,9 +1,9 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, useRef } from "react";
 import {
   Activity, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
   CircleAlert, CloudDownload, CloudUpload, Film, Heart, LoaderCircle, LockKeyhole,
-  LogOut, MoreHorizontal, Play, Plus, Radio, RefreshCw, Search, Settings2,
-  SlidersHorizontal, Star, Tv, X,
+  LogOut, MoreHorizontal, Pause, Play, Plus, Radio, RefreshCw, RotateCcw, Search, Settings2,
+  SlidersHorizontal, Star, Trash2, Tv, X,
 } from "lucide-react";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
@@ -123,6 +123,8 @@ function App() {
   const [taskGroup, setTaskGroup] = useState<TaskGroup>("download");
   const [taskPage, setTaskPage] = useState(1);
   const [taskData, setTaskData] = useState<Row>({ items: [], total: 0, pages: 0, counts: {} });
+  const [taskActionBusy, setTaskActionBusy] = useState(false);
+  const taskRequestSequence = useRef(0);
   const [settings, setSettings] = useState<Row>(EMPTY_SETTINGS);
   const [tokenSet, setTokenSet] = useState(false);
   const [tokenDraft, setTokenDraft] = useState("");
@@ -143,13 +145,15 @@ function App() {
   const [taskError, setTaskError] = useState("");
   const [transferStates, setTransferStates] = useState<Record<string, string>>({});
 
-  const notify = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(""), 3200); };
+  const notify = useCallback((text: string) => { setNotice(text); window.setTimeout(() => setNotice(""), 3200); }, []);
   const loadSubscriptions = useCallback(async () => {
     try { const data = await api("/subscriptions"); setSubscribed(Array.isArray(data.items) ? data.items : String(data.subscription_whitelist || "").split(/\r?\n/).filter(Boolean).map((title: string) => ({ title }))); } catch { setSubscribed([]); }
   }, []);
   const loadQueues = useCallback(async (group: TaskGroup = taskGroup, page: number = taskPage) => {
+    const requestSequence = ++taskRequestSequence.current;
     try {
       const result = await api(`/tasks?group=${group}&page=${page}&page_size=10`);
+      if (requestSequence !== taskRequestSequence.current) return;
       const next = result || { items: [], total: 0, pages: 0, counts: {} };
       setTaskData(previous => {
         const oldItems = new Map<string, Row>((previous.items || []).map((item: Row) => [String(item.id || item.task_id || item.gopeed_task_id || item.planned_name), item] as [string, Row]));
@@ -162,7 +166,7 @@ function App() {
         return { ...next, items };
       });
       setTaskError("");
-    } catch (e) { setTaskError((e as Error).message); }
+    } catch (e) { if (requestSequence === taskRequestSequence.current) setTaskError((e as Error).message); }
   }, [taskGroup, taskPage]);
   const loadSettings = useCallback(async () => {
     try {
@@ -384,6 +388,17 @@ function App() {
     catch (e) { notify((e as Error).message); }
     finally { setRematching(false); }
   }
+  const runTaskAction = useCallback(async (action: string, ids: string[] = [], confirmed = false) => {
+    if (taskActionBusy) return;
+    setTaskActionBusy(true);
+    try {
+      const result = await api("/task-actions", { method: "POST", body: JSON.stringify({ action, ids, confirmed }) });
+      if (result.failures?.length) notify(`${result.affected || 0} 项已处理，${result.failures.length} 项失败：${result.failures[0].error}`);
+      else notify(action === "pause_all" ? "下载任务已暂停" : action === "continue_all" ? "下载任务已启动" : action === "clear_failed" ? `已清理 ${result.affected || 0} 项失败任务` : "任务状态已更新");
+      await loadQueues();
+    } catch (e) { notify((e as Error).message); }
+    finally { setTaskActionBusy(false); }
+  }, [taskActionBusy, loadQueues, notify]);
   async function addSubscription(title: string) {
     try { await api("/subscriptions", { method: "POST", body: JSON.stringify({ title }) }); await loadSubscriptions(); notify("已加入订阅"); }
     catch (e) { notify((e as Error).message); }
@@ -437,18 +452,23 @@ function App() {
       </section>}
       {screen === "tasks" && <section className="tasks-screen">
         {taskError && <InlineMessage text={taskError} retry={()=>void loadQueues()} />}
-        <div className="task-center-header"><div><p className="eyebrow">实时任务</p><h1>任务中心</h1><span>只显示正在下载、上传和失败的任务</span></div><div className="task-live"><i />每 2 秒更新</div></div>
-        <div className="task-center-tabs" role="tablist" aria-label="任务分组">{taskGroups.map(group=>{const Icon=group.icon;return <button type="button" role="tab" aria-selected={taskGroup===group.id} className={taskGroup===group.id?"active":""} key={group.id} onClick={()=>{setTaskGroup(group.id);setTaskPage(1);}}><Icon aria-hidden="true"/><span>{group.label}</span><b>{Number(taskData.counts?.[group.id] || 0)}</b></button>;})}</div>
-        {taskRows.length ? <div className="task-center-list">{taskRows.map(item=><TaskCenterRow key={item.id || item.task_id || item.gopeed_task_id || item.planned_name} item={item} />)}</div> : <EmptyState title={`暂无${taskGroups.find(x=>x.id===taskGroup)?.label || ""}任务`} detail="任务状态变化后会自动出现在这里。" />}
+        <div className="task-live task-live-row"><i />每 2 秒更新</div>
+        <div className="task-bulk-actions">
+          <Button variant="outline" size="sm" disabled={taskActionBusy} onClick={()=>void runTaskAction("pause_all")}><Pause data-icon="inline-start"/>全暂停</Button>
+          <Button variant="outline" size="sm" disabled={taskActionBusy} onClick={()=>void runTaskAction("continue_all")}><Play data-icon="inline-start"/>全启动</Button>
+          {Number(taskData.counts?.failed || 0) > 0 && <Button variant="outline" size="sm" disabled={taskActionBusy} onClick={()=>{if(window.confirm("清除所有失败任务及其下载文件？")) void runTaskAction("clear_failed",[],true);}}><Trash2 data-icon="inline-start"/>清失败</Button>}
+        </div>
+        <div className="task-center-tabs" role="tablist" aria-label="任务分组">{taskGroups.map(group=>{const Icon=group.icon;return <button type="button" role="tab" aria-selected={taskGroup===group.id} aria-controls="task-center-panel" className={taskGroup===group.id?"active":""} key={group.id} onClick={()=>{setTaskGroup(group.id);setTaskPage(1);}}><Icon aria-hidden="true"/><span>{group.label}</span><b>{Number(taskData.counts?.[group.id] || 0)}</b></button>;})}</div>
+        {taskRows.length ? <div className="task-center-list" id="task-center-panel" role="tabpanel" aria-label={taskGroups.find(x=>x.id===taskGroup)?.label}>{taskRows.map(item=><TaskCenterRow key={item.id || item.task_id || item.gopeed_task_id || item.planned_name} item={item} busy={taskActionBusy} onAction={runTaskAction} />)}</div> : <div id="task-center-panel" role="tabpanel"><EmptyState title={`暂无${taskGroups.find(x=>x.id===taskGroup)?.label || ""}任务`} detail="任务状态变化后会自动出现在这里。" /></div>}
         {Number(taskData.pages || 0) > 1 && <div className="task-pagination"><Button variant="outline" size="sm" disabled={Number(taskData.page || taskPage) <= 1} onClick={()=>setTaskPage(x=>Math.max(1,x-1))}><ChevronLeft />上一页</Button><span>第 {Number(taskData.page || taskPage)} / {Number(taskData.pages)} 页</span><Button variant="outline" size="sm" disabled={Number(taskData.page || taskPage) >= Number(taskData.pages)} onClick={()=>setTaskPage(x=>x+1)}>下一页<ChevronRight /></Button></div>}
       </section>}
       {screen === "settings" && <form className="settings-screen" onSubmit={saveSettings}>
         {settingsError && <InlineMessage text={settingsError} retry={()=>void loadSettings()} />}
         <SettingsSection n="01" title="TTD 连接" note="TMDB 与频道配置沿用 TTD 中的现有凭据。"><StatusLine label="连接状态" value={settingsError ? "未连接" : "已读取设置"} /><StatusLine label="TMDB 密钥" value={integrations.tmdb_configured ? "已配置" : "未配置"} /><p className="settings-help">API 凭据继续由服务端从 TTD 配置读取，浏览器不会接触密钥。</p></SettingsSection>
         <SettingsSection n="02" title="渠道登录与积分解锁" note="Re0 沿用 TTD 已授权账号，默认只转免费或已解锁资源。"><div className="provider-grid">{["Re0", "dian115", "hdhaven"].map(x=><StatusLine key={x} label={x} value={integrations.cloud_logins?.[x] ? (x === "Re0" ? "已连接" : "已登录") : "未接入"} />)}</div><label className="setting-label">每日积分预算<Input type="number" min="0" value={settings.unlock_budget ?? 0} onChange={e=>setSettings({...settings,unlock_budget:Math.max(0,Number(e.target.value))})} /><small>默认 0，不自动执行付费解锁。</small></label></SettingsSection>
-        <SettingsSection n="03" title="频道设置"><div className="setting-line"><div><b>启用频道监控</b><small>按 TTD 插件当前配置同步</small></div><Switch checked={!!settings.enable_channel_monitor} onCheckedChange={v=>setSettings({...settings,enable_channel_monitor:v})} /></div><div className="setting-line"><div><b>视界自动转存</b><small>命中订阅且 Emby 缺集时进入视界下载队列，插件定时任务仍保留</small></div><Switch checked={settings.auto_transfer_enabled !== false} onCheckedChange={v=>setSettings({...settings,auto_transfer_enabled:v})} /></div><label className="setting-label">监控频道（每行一个）<Textarea rows={4} value={settings.monitor_channels || ""} onChange={e=>setSettings({...settings,monitor_channels:e.target.value})} /></label><label className="setting-label">视界订阅白名单（每行一条）<Textarea rows={5} value={settings.subscription_whitelist || ""} onChange={e=>setSettings({...settings,subscription_whitelist:e.target.value})} /><small>视界保存订阅唯一数据，并在保存设置时同步到 TTD 插件白名单。</small></label></SettingsSection>
+        <SettingsSection n="03" title="频道设置"><div className="setting-line"><div><b>启用频道监控</b><small>按 TTD 插件当前配置同步</small></div><Switch checked={!!settings.enable_channel_monitor} onCheckedChange={v=>setSettings({...settings,enable_channel_monitor:v})} /></div><div className="setting-line"><div><b>视界自动转存</b><small>命中订阅且 Emby 标记缺集后进入 Horizon 转存队列</small></div><Switch checked={settings.auto_transfer_enabled !== false} onCheckedChange={v=>setSettings({...settings,auto_transfer_enabled:v})} /></div><label className="setting-label">监控频道（每行一个）<Textarea rows={4} value={settings.monitor_channels || ""} onChange={e=>setSettings({...settings,monitor_channels:e.target.value})} /></label><label className="setting-label">视界订阅白名单（每行一条）<Textarea rows={5} value={settings.subscription_whitelist || ""} onChange={e=>setSettings({...settings,subscription_whitelist:e.target.value})} /><small>视界保存订阅唯一数据，并在保存设置时同步到 TTD 插件白名单。</small></label></SettingsSection>
         <SettingsSection n="04" title="Emby 连接"><StatusLine label="缺集检测" value={integrations.emby_configured ? "已配置" : "未接入或未配置"} /><p className="settings-help">未获得可验证的 Emby 库与季集基准时，海报和详情不显示缺集数量。</p></SettingsSection>
-        <SettingsSection n="05" title="CD2 令牌和设置"><label className="setting-label">CD2 API 令牌<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={tokenDraft} onChange={e=>setTokenDraft(e.target.value)} placeholder={tokenSet?"已设置 · 输入新令牌可替换":"尚未设置"} /><small>{tokenSet?"已设置，明文不会回显。":"令牌只保存在服务器文件中。"}</small></label><div className="inline-actions"><Button type="button" onClick={()=>void saveToken()} disabled={!tokenDraft.trim()}>保存令牌</Button>{tokenSet&&<Button type="button" variant="outline" onClick={()=>void clearToken()}>清除令牌</Button>}</div><label className="setting-label">上传目录<Input value={settings.cd2_upload_dir || ""} onChange={e=>setSettings({...settings,cd2_upload_dir:e.target.value})} placeholder="输入 CD2 目标目录" /><small>当前版本保留目录路径输入；目录浏览依赖 CD2 文件浏览能力。</small></label></SettingsSection>
+        <SettingsSection n="05" title="CD2 令牌和设置"><label className="setting-label">CD2 API 令牌<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={tokenDraft} onChange={e=>setTokenDraft(e.target.value)} placeholder={tokenSet?"已设置 · 输入新令牌可替换":"尚未设置"} /><small>{tokenSet?"已设置，明文不会回显。":"令牌只用于读取 CD2 上传进度，保存在服务器文件中。"}</small></label><div className="inline-actions"><Button type="button" onClick={()=>void saveToken()} disabled={!tokenDraft.trim()}>保存令牌</Button>{tokenSet&&<Button type="button" variant="outline" onClick={()=>void clearToken()}>清除令牌</Button>}</div><label className="setting-label">上传目录<Input value={settings.cd2_upload_dir || ""} onChange={e=>setSettings({...settings,cd2_upload_dir:e.target.value})} placeholder="输入 CD2 目标目录" /><small>当前版本保留目录路径输入；目录浏览依赖 CD2 文件浏览能力。</small></label></SettingsSection>
         <SettingsSection n="06" title="Gopeed 连接和设置"><StatusLine label="连接状态" value={integrations.gopeed_configured ? "已配置" : "未配置"} /><div className="setting-grid"><NumberSetting label="最大下载数" value={settings.max_downloads} set={v=>setSettings({...settings,max_downloads:v})} /><NumberSetting label="最大上传数" value={settings.max_uploads} set={v=>setSettings({...settings,max_uploads:v})} /></div></SettingsSection>
         <SettingsSection n="07" title="通用"><NumberSetting label="磁盘预留空间（GB）" value={settings.disk_reserve_gb} set={v=>setSettings({...settings,disk_reserve_gb:v})} /><div className="setting-line"><div><b>试运行模式</b><small>仅检查与命名，不实际传输</small></div><Switch checked={!!settings.dry_run} onCheckedChange={v=>setSettings({...settings,dry_run:v})} /></div></SettingsSection>
         <div className="settings-save"><Button disabled={busy}>{busy&&<LoaderCircle className="animate-spin" />}保存设置</Button></div>
@@ -491,47 +511,9 @@ function EmptyState({title,detail}:{title:string;detail:string}) { return <div c
 function SettingsSection({n,title,note,children}:{n:string;title:string;note?:string;children:React.ReactNode}) { return <section className="settings-section"><header><span>{n}</span><div><h2>{title}</h2>{note&&<p>{note}</p>}</div></header><div className="settings-body">{children}</div></section>; }
 function StatusLine({label,value}:{label:string;value:string}) { return <div className="status-line"><span>{label}</span><b>{value}</b></div>; }
 function NumberSetting({label,value,set}:{label:string;value:unknown;set:(x:number)=>void}) { return <label className="setting-label">{label}<Input type="number" min="0" value={Number(value ?? 0)} onChange={e=>set(Math.max(0,Number(e.target.value)))} /></label>; }
-function taskIdentity(item: Row) {
-  const gopeedId = String(item.gopeed_task_id || item.task_id || "").trim();
-  if (gopeedId) return `gopeed:${gopeedId}`;
-  const filename = String(item.planned_name || item.upload_name || item.name || "")
-    .replace(/\\/g, "/").split("/").pop()!.trim();
-  if (filename) return `file:${normalize(filename)}`;
-  const title = normalize(item.title || item.series_name || "");
-  const season = String(item.season || item.season_number || "");
-  const episode = String(item.episode || item.episode_number || "");
-  if (title && (season || episode)) return `episode:${title}:s${season}:e${episode}`;
-  const id = String(item.id || "").trim();
-  return id ? `id:${id}` : `fallback:${title}:${String(item.size || "")}`;
-}
-function taskPriority(item: Row) {
-  if (item._source === "CD2") return 3;
-  if (item._kind === "download") return 2;
-  return 1;
-}
-function dedupeTasks(items: Row[]) {
-  const byKey = new Map<string, Row>();
-  for (const item of items) {
-    const key = taskIdentity(item);
-    const previous = byKey.get(key);
-    if (!previous || taskPriority(item) > taskPriority(previous)) byKey.set(key, item);
-  }
-  return [...byKey.values()];
-}
-function groupTasks(items:Row[]) {
-  const map=new Map<string,{key:string;title:string;items:Row[];latestTime:number}>();
-  for(const item of items){
-    const title=String(item.title||item.series_name||item.planned_name||item.name||"未命名任务");
-    const key=String(item.tmdb_id||normalize(item.series_name||title));
-    const time=Date.parse(String(item.task_time||""))||0;
-    const group=map.get(key)||{key,title,items:[],latestTime:0};
-    group.items.push(item);group.latestTime=Math.max(group.latestTime,time);map.set(key,group);
-  }
-  return [...map.values()].map(group=>({...group,items:group.items.sort((a,b)=>Number(a.season||0)-Number(b.season||0)||Number(a.episode||0)-Number(b.episode||0)||(Date.parse(String(a.task_time||""))||0)-(Date.parse(String(b.task_time||""))||0))})).sort((a,b)=>b.latestTime-a.latestTime||a.title.localeCompare(b.title,"zh-CN"));
-}
-const TaskCenterRow = memo(function TaskCenterRow({item}:{item:Row}) {
+const TaskCenterRow = memo(function TaskCenterRow({item,busy,onAction}:{item:Row;busy:boolean;onAction:(action:string,ids?:string[],confirmed?:boolean)=>Promise<void>}) {
   const status = String(item.status || "pending_download");
-  const active = status === "downloading" || status === "uploading";
+  const active = status === "downloading" || status === "uploading" || status === "pause" || status === "paused";
   const failed = status === "failed";
   const progress = percent(item);
   const episode = Number(item.season || 0) > 0 && Number(item.episode || 0) > 0 ? `S${String(item.season).padStart(2, "0")}E${String(item.episode).padStart(2, "0")}` : "电影";
@@ -545,12 +527,16 @@ const TaskCenterRow = memo(function TaskCenterRow({item}:{item:Row}) {
       {status === "pending_download" && <small className="task-center-note">等待下载槽位</small>}
       {status === "pending_upload" && <small className="task-center-note">等待上传槽位</small>}
       {failed && <p className="task-error">{item.error || "任务失败"}</p>}
+      <div className="task-center-controls">
+        {item.gopeed_task_id && status === "downloading" && <Button type="button" variant="outline" size="sm" disabled={busy} aria-label={`暂停${item.title || "下载"}`} onClick={()=>void onAction("pause",[String(item.gopeed_task_id)])}><Pause data-icon="inline-start"/>暂停</Button>}
+        {item.gopeed_task_id && ["pause","paused","pending_download"].includes(status) && <Button type="button" variant="outline" size="sm" disabled={busy} aria-label={`启动${item.title || "下载"}`} onClick={()=>void onAction("continue",[String(item.gopeed_task_id)])}><Play data-icon="inline-start"/>启动</Button>}
+        {failed && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>void onAction("retry",[String(item.task_id || item.gopeed_task_id || item.id)])}><RotateCcw data-icon="inline-start"/>重试</Button>}
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>{if(window.confirm(`删除「${item.title || item.name || "所选任务"}」及关联的本地下载文件？`)) void onAction("delete",[String(item.task_id || item.gopeed_task_id || item.id)],true);}}><Trash2 data-icon="inline-start"/>删除</Button>
+      </div>
     </div>
   </article>;
 });
-function TaskCard({item,onConfirmMatch}:{item:Row;onConfirmMatch:(item:Row,candidate:Row)=>void}) { const status=item.status||"pending_download"; const failed=status==="failed"; const progress=percent(item); return <article className={`task-card ${failed?"failed":""}`}><div className="task-symbol">{item._kind==="upload"?<CloudUpload />:<CloudDownload />}</div><div className="task-main"><div className="task-head"><b>{item.planned_name||item.name||item.title||"未命名任务"}</b><span>{item._source || item.upload_channel || "TTD"}</span></div><div className="task-meta"><span>{size(item.size)}</span><span>{statusText(status)}</span>{item.speed>0&&<span>{size(item.speed)}/s</span>}</div>{(status==="downloading"||status==="uploading")&&<div className="task-progress"><Progress value={progress}/><small>{progress}% · {size(item.downloaded||item.transferred)} / {size(item.total_size||item.size)}</small></div>}{item._task_type === "match_confirmation" && <div className="task-match-candidates"><b>选择影视版本后才会下载</b>{(item.candidate_items || []).map((candidate:Row)=><button type="button" key={candidate.tmdb_id} onClick={()=>onConfirmMatch(item,candidate)}><span>{candidate.poster_url ? <img src={candidate.poster_url} alt=""/> : <Film/>}</span><strong>{candidate.title}</strong><small>{candidate.year || "年份未知"} · {candidate.media_label || "类型未知"}{candidate.episode_count ? ` · ${candidate.episode_count} 集` : ""}</small></button>)}</div>}{failed&&<p className="task-error">{item.error||"任务失败"}</p>}</div>{failed&&<button className="retry-button" onClick={()=>window.dispatchEvent(new CustomEvent("horizon-toast",{detail:"重试由任务执行端处理，当前没有可用重试接口"}))}>重试</button>}</article>; }
 function statusText(value:string){return ({downloading:"下载中",uploading:"上传中",pending_download:"排队下载",pending_upload:"排队上传",waiting:"待确认",done:"已完成",failed:"失败"} as Record<string,string>)[value]||value;}
-function CompletedGroup({group,expanded,toggle,onConfirmMatch}:{group:{key:string;title:string;items:Row[];latestTime:number};expanded:boolean;toggle:()=>void;onConfirmMatch:(item:Row,candidate:Row)=>void}) { const recent=group.latestTime?formatMessageTime(new Date(group.latestTime).toISOString()):""; return <article className="completed-group"><button type="button" className="completed-header" aria-expanded={expanded} onClick={toggle}><div className="completed-poster">{group.items[0]?.poster_url?<img src={group.items[0].poster_url} alt=""/>:<Film/>}</div><div><b>{group.title}</b><small>{group.items.length} 项{recent?` · 最近任务 ${recent}`:""}</small></div><ChevronDown className={expanded?"rotated":""}/></button>{expanded&&<div className="completed-items">{group.items.map((item,i)=><TaskCard key={item.id||item.gopeed_task_id||i} item={item} onConfirmMatch={onConfirmMatch}/>)}</div>}</article>; }
 function CalendarView({items,start,error,open}:{items:Row[];start:string;error:string;open:(x:Row)=>void}) { const [selected,setSelected]=useState(start); useEffect(()=>setSelected(start),[start]); const days=Array.from({length:30},(_,i)=>{const date=new Date(`${start||new Date().toISOString().slice(0,10)}T12:00:00`);date.setDate(date.getDate()+i);return date.toISOString().slice(0,10);}); const grouped=items.filter(x=>!selected||x.air_date===selected); return <div className="calendar-view">{error&&<InlineMessage text={error} retry={()=>window.dispatchEvent(new CustomEvent("horizon-calendar-retry"))}/>}<div className="date-strip">{days.map((date,i)=><button key={date} aria-pressed={selected===date} className={selected===date?"selected":""} onClick={()=>setSelected(date)}><span>{i===0?"今天":new Date(`${date}T12:00:00`).toLocaleDateString("zh-CN",{weekday:"short"})}</span><b>{Number(date.slice(-2))}</b></button>)}</div>{grouped.length?<div className="airing-list">{grouped.map((item,i)=><button className="airing-card" key={`${item.tmdb_id}-${i}`} onClick={()=>open(item)}><div className="airing-poster">{item.poster_url&&<img src={item.poster_url} alt=""/>}</div><div><b>{item.title}</b><span>{item.episode_name||`第 ${item.season_number||""} 季 第 ${item.episode_number||""} 集`}</span><small>{item.air_date}</small></div><ChevronRight/></button>)}</div>:<EmptyState title="当天暂无播出" detail="仅显示 TMDB 提供的未来播出日期。"/>}</div>; }
 
 export default App;

@@ -94,7 +94,7 @@ class ChannelDatabaseTests(unittest.TestCase):
             try:
                 client = TestClient(main.app)
                 self.assertEqual(client.post("/api/login", json={"credential": "unit-test-password"}).status_code, 200)
-                with patch.object(main, "get_plugin_settings_params", get_settings), patch.object(main, "persist_plugin_settings", persist):
+                with patch.object(main, "get_settings_data", get_settings):
                     # A legacy title is ambiguous across two channel-confirmed TMDB IDs.
                     legacy = client.get("/api/subscriptions").json()["items"]
                     self.assertEqual(legacy, [{"title": "雪中悍刀行", "tmdb_id": None, "media_type": None}])
