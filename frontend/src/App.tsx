@@ -126,6 +126,7 @@ function App() {
   const [taskPage, setTaskPage] = useState(1);
   const [taskData, setTaskData] = useState<Row>({ items: [], total: 0, pages: 0, counts: {} });
   const [taskActionBusy, setTaskActionBusy] = useState(false);
+  const [expandedTaskGroup, setExpandedTaskGroup] = useState("");
   const taskRequestSequence = useRef(0);
   const [settings, setSettings] = useState<Row>(EMPTY_SETTINGS);
   const [tokenSet, setTokenSet] = useState(false);
@@ -465,14 +466,14 @@ function App() {
       </section>}
       {screen === "tasks" && <section className="tasks-screen">
         {taskError && <InlineMessage text={taskError} retry={()=>void loadQueues()} />}
-        <div className="task-live task-live-row"><i />每 2 秒更新</div>
+        <div className="task-summary"><span><CloudDownload />{size(taskRows.filter(x=>x.status==="downloading").reduce((a,x)=>a+Number(x.speed||0),0))}/s</span><span><CloudUpload />{size(taskRows.filter(x=>x.status==="uploading").reduce((a,x)=>a+Number(x.speed||0),0))}/s</span><span className="task-live"><i />每 2 秒更新</span></div>
         <div className="task-bulk-actions">
           <Button variant="outline" size="sm" disabled={taskActionBusy} onClick={()=>void runTaskAction("pause_all")}><Pause data-icon="inline-start"/>全暂停</Button>
           <Button variant="outline" size="sm" disabled={taskActionBusy} onClick={()=>void runTaskAction("continue_all")}><Play data-icon="inline-start"/>全启动</Button>
           {Number(taskData.counts?.failed || 0) > 0 && <Button variant="outline" size="sm" disabled={taskActionBusy} onClick={()=>{if(window.confirm("清除所有失败任务及其下载文件？")) void runTaskAction("clear_failed",[],true);}}><Trash2 data-icon="inline-start"/>清失败</Button>}
         </div>
         <div className="task-center-tabs" role="tablist" aria-label="任务分组">{taskGroups.map(group=>{const Icon=group.icon;return <button type="button" role="tab" aria-selected={taskGroup===group.id} aria-controls="task-center-panel" className={taskGroup===group.id?"active":""} key={group.id} onClick={()=>{setTaskGroup(group.id);setTaskPage(1);}}><Icon aria-hidden="true"/><span>{group.label}</span><b>{Number(taskData.counts?.[group.id] || 0)}</b></button>;})}</div>
-        {taskRows.length ? <div className="task-center-list" id="task-center-panel" role="tabpanel" aria-label={taskGroups.find(x=>x.id===taskGroup)?.label}>{taskRows.map(item=><TaskCenterRow key={item.id || item.task_id || item.gopeed_task_id || item.planned_name} item={item} busy={taskActionBusy} onAction={runTaskAction} />)}</div> : <div id="task-center-panel" role="tabpanel"><EmptyState title={`暂无${taskGroups.find(x=>x.id===taskGroup)?.label || ""}任务`} detail="任务状态变化后会自动出现在这里。" /></div>}
+        {taskRows.length ? <div className="task-center-list" id="task-center-panel" role="tabpanel" aria-label={taskGroups.find(x=>x.id===taskGroup)?.label}>{renderTaskRows(taskRows, expandedTaskGroup, setExpandedTaskGroup, taskActionBusy, runTaskAction)}</div> : <div id="task-center-panel" role="tabpanel"><EmptyState title={`暂无${taskGroups.find(x=>x.id===taskGroup)?.label || ""}任务`} detail="任务状态变化后会自动出现在这里。" /></div>}
         {Number(taskData.pages || 0) > 1 && <div className="task-pagination"><Button variant="outline" size="sm" disabled={Number(taskData.page || taskPage) <= 1} onClick={()=>setTaskPage(x=>Math.max(1,x-1))}><ChevronLeft />上一页</Button><span>第 {Number(taskData.page || taskPage)} / {Number(taskData.pages)} 页</span><Button variant="outline" size="sm" disabled={Number(taskData.page || taskPage) >= Number(taskData.pages)} onClick={()=>setTaskPage(x=>x+1)}>下一页<ChevronRight /></Button></div>}
       </section>}
       {screen === "settings" && <form className="settings-screen" onSubmit={saveSettings}>
@@ -525,14 +526,38 @@ function EmptyState({title,detail}:{title:string;detail:string}) { return <div c
 function SettingsSection({n,title,note,children}:{n:string;title:string;note?:string;children:React.ReactNode}) { return <section className="settings-section"><header><span>{n}</span><div><h2>{title}</h2>{note&&<p>{note}</p>}</div></header><div className="settings-body">{children}</div></section>; }
 function StatusLine({label,value}:{label:string;value:string}) { return <div className="status-line"><span>{label}</span><b>{value}</b></div>; }
 function NumberSetting({label,value,set}:{label:string;value:unknown;set:(x:number)=>void}) { return <label className="setting-label">{label}<Input type="number" min="0" value={Number(value ?? 0)} onChange={e=>set(Math.max(0,Number(e.target.value)))} /></label>; }
-const TaskCenterRow = memo(function TaskCenterRow({item,busy,onAction}:{item:Row;busy:boolean;onAction:(action:string,ids?:string[],confirmed?:boolean)=>Promise<void>}) {
+
+function renderTaskRows(rows:Row[], expanded:string, setExpanded:(x:string)=>void, busy:boolean, onAction:(a:string,ids?:string[],c?:boolean)=>Promise<void>) {
+  const active = rows.filter(x=>["downloading","uploading","pause","paused","failed"].includes(String(x.status)));
+  const queued = rows.filter(x=>!active.includes(x));
+  const groups = new Map<string,Row[]>();
+  queued.forEach(x=>{const k=String(x.tmdb_id||x.title||""); groups.set(k,[...(groups.get(k)||[]),x]);});
+  return <>
+    {active.map(item=><TaskCenterRow key={item.id||item.task_id||item.gopeed_task_id} item={item} busy={busy} onAction={onAction} />)}
+    {[...groups.entries()].map(([key,items])=>{
+      if(items.length===1) return <TaskCenterRow key={key} item={items[0]} busy={busy} onAction={onAction} />;
+      const first=items[0]; const open=expanded===key;
+      const eps=items.map(x=>Number(x.episode||0)).filter(Boolean).sort((a,b)=>a-b);
+      return <div className="task-fold" key={key}>
+        <button type="button" className="task-fold-head" aria-expanded={open} onClick={()=>setExpanded(open?"":key)}>
+          <span className="task-center-poster">{first.poster_url?<img src={first.poster_url} alt="" loading="lazy"/>:<Film/>}</span>
+          <span className="task-fold-copy"><b>{first.title||"未命名任务"}</b><small>排队 {items.length} 集{eps.length?` · E${eps[0]}–E${eps[eps.length-1]}`:""} · {size(items.reduce((a,x)=>a+Number(x.total_size||x.size||0),0))}</small></span>
+          <span className="task-center-status queued">排队中</span><ChevronDown className={open?"rotated":""}/>
+        </button>
+        {open && <div className="task-fold-body">{items.map(item=><TaskCenterRow key={item.id||item.task_id||item.gopeed_task_id} item={item} busy={busy} onAction={onAction} compact />)}</div>}
+      </div>;
+    })}
+  </>;
+}
+function etaText(item:Row){const total=Number(item.total_size||item.size||0);const done=Number(item.transferred||item.downloaded||0);const speed=Number(item.speed||0);if(!speed||total<=done)return "";const sec=Math.round((total-done)/speed);return sec<60?`剩 ${sec} 秒`:sec<3600?`剩 ${Math.ceil(sec/60)} 分钟`:`剩 ${(sec/3600).toFixed(1)} 小时`;}
+const TaskCenterRow = memo(function TaskCenterRow({item,busy,onAction,compact}:{item:Row;busy:boolean;compact?:boolean;onAction:(action:string,ids?:string[],confirmed?:boolean)=>Promise<void>}) {
   const status = String(item.status || "pending_download");
   const active = status === "downloading" || status === "uploading" || status === "pause" || status === "paused";
   const failed = status === "failed";
   const progress = percent(item);
   const episode = Number(item.season || 0) > 0 && Number(item.episode || 0) > 0 ? `S${String(item.season).padStart(2, "0")}E${String(item.episode).padStart(2, "0")}` : "电影";
-  const meta = [item.year, episode, item.missing_count != null ? `缺 ${item.missing_count} 集` : ""].filter(Boolean).join(" · ");
-  return <article className={`task-center-row ${failed ? "failed" : ""}`}>
+  const meta = [item.year, episode, etaText(item)].filter(Boolean).join(" · ");
+  return <article className={`task-center-row ${failed ? "failed" : ""} ${compact?"compact":""}`}>
     <div className="task-center-poster">{item.poster_url ? <img src={item.poster_url} alt={`${item.title || "影视"}海报`} loading="lazy" /> : <Film aria-hidden="true" />}</div>
     <div className="task-center-main">
       <div className="task-center-head"><div><b title={item.title || "未命名任务"}>{item.title || "未命名任务"}</b><span>{meta || "媒体信息"}</span></div><span className={`task-center-status ${failed ? "danger" : status === "pending_download" || status === "pending_upload" ? "queued" : ""}`}>{item.status_label || statusText(status)}</span></div>
@@ -542,10 +567,10 @@ const TaskCenterRow = memo(function TaskCenterRow({item,busy,onAction}:{item:Row
       {status === "pending_upload" && <small className="task-center-note">等待上传槽位</small>}
       {failed && <p className="task-error">{item.error || "任务失败"}</p>}
       <div className="task-center-controls">
-        {item.gopeed_task_id && status === "downloading" && <Button type="button" variant="outline" size="sm" disabled={busy} aria-label={`暂停${item.title || "下载"}`} onClick={()=>void onAction("pause",[String(item.gopeed_task_id)])}><Pause data-icon="inline-start"/>暂停</Button>}
-        {item.gopeed_task_id && ["pause","paused","pending_download"].includes(status) && <Button type="button" variant="outline" size="sm" disabled={busy} aria-label={`启动${item.title || "下载"}`} onClick={()=>void onAction("continue",[String(item.gopeed_task_id)])}><Play data-icon="inline-start"/>启动</Button>}
+        {item.gopeed_task_id && status === "downloading" && <Button type="button" variant="outline" size="sm" disabled={busy} aria-label={`暂停${item.title || "下载"}`} onClick={()=>void onAction("pause",[String(item.gopeed_task_id)])}><Pause data-icon="inline-start"/></Button>}
+        {item.gopeed_task_id && ["pause","paused","pending_download"].includes(status) && <Button type="button" variant="outline" size="sm" disabled={busy} aria-label={`启动${item.title || "下载"}`} onClick={()=>void onAction("continue",[String(item.gopeed_task_id)])}><Play data-icon="inline-start"/></Button>}
         {failed && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>void onAction("retry",[String(item.task_id || item.gopeed_task_id || item.id)])}><RotateCcw data-icon="inline-start"/>重试</Button>}
-        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>{if(window.confirm(`删除「${item.title || item.name || "所选任务"}」及关联的本地下载文件？`)) void onAction("delete",[String(item.task_id || item.gopeed_task_id || item.id)],true);}}><Trash2 data-icon="inline-start"/>删除</Button>
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>{if(window.confirm(`删除「${item.title || item.name || "所选任务"}」及关联的本地下载文件？`)) void onAction("delete",[String(item.task_id || item.gopeed_task_id || item.id)],true);}}><Trash2 data-icon="inline-start"/></Button>
       </div>
     </div>
   </article>;
