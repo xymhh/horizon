@@ -63,6 +63,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "cd2_upload_dir": "/CloudNAS/TTD/频道",
     "proxy_url": "",
     "dry_run": False,
+    "ai_identification_enabled": False,
+    "ai_api_base_url": "",
+    "ai_api_key": "",
+    "ai_model": "",
 }
 
 MOCK_SETTINGS: dict[str, Any] = dict(DEFAULT_SETTINGS)
@@ -2360,7 +2364,7 @@ async def channels(request: Request):
     return await get_channels_data()
 
 
-SENSITIVE_KEYS = {"quark_bot_token", "gopeed_token", "cd2_api_token"}
+SENSITIVE_KEYS = {"quark_bot_token", "gopeed_token", "ai_api_key", "cd2_api_token"}
 _SETTINGS_LOCK = asyncio.Lock()
 _MANUAL_INBOX_LOCK = asyncio.Lock()
 
@@ -2496,6 +2500,8 @@ async def settings(request: Request):
     phase_state = await asyncio.to_thread(read_phase1_state)
     public["unlock_budget"] = int(phase_state.get("preferences", {}).get("unlock_budget", 0) or 0)
     public["auto_transfer_enabled"] = auto_transfer_enabled(phase_state)
+    public["ai_api_key_configured"] = bool(str((phase_state.get("settings") or {}).get("ai_api_key") or "").strip())
+    public["ai_api_key"] = ""
     return public
 
 
@@ -2529,6 +2535,9 @@ async def update_settings(request: Request):
             entries = canonical_subscription_entries({"subscriptions": updated_entries})
             state["subscriptions"] = entries
         local_payload = {key: value for key, value in payload.items() if key in DEFAULT_SETTINGS and key not in SENSITIVE_KEYS}
+        existing_ai_key = str((state.get("settings") or {}).get("ai_api_key") or "")
+        submitted_ai_key = str(payload.get("ai_api_key") or "").strip()
+        local_payload["ai_api_key"] = submitted_ai_key or existing_ai_key
         state["settings"] = {**current, **local_payload}
         state["settings_migrated_from_ttd"] = True
         state.setdefault("preferences", {}).update(app_settings)
@@ -2536,7 +2545,10 @@ async def update_settings(request: Request):
         _, entries = await save_canonical_subscriptions(state, entries, local_settings)
         result = {**local_settings, **app_settings}
         result["subscription_whitelist"] = plugin_whitelist_from_subscriptions(entries)
-        return {key: value for key, value in result.items() if key not in SENSITIVE_KEYS}
+        public_result = {key: value for key, value in result.items() if key not in SENSITIVE_KEYS}
+        public_result["ai_api_key"] = ""
+        public_result["ai_api_key_configured"] = bool(str((state.get("settings") or {}).get("ai_api_key") or "").strip())
+        return public_result
 
 
 def re0_authorized(payload: Any) -> bool:
@@ -2702,7 +2714,7 @@ async def integrations(request: Request):
     return {
         "tmdb_configured": bool(str(env.get("ENV_TMDB_API_KEY") or "").strip()),
         "telegram_configured": bool(str(env.get("ENV_TG_API_ID") or "").strip() and str(env.get("ENV_TG_API_HASH") or "").strip()),
-        "emby_configured": bool(str(env.get("ENV_EMBY_BASE_URL") or env.get("ENV_EMBY_URL") or "").strip() and str(env.get("ENV_EMBY_API_KEY") or env.get("ENV_EMBY_TOKEN") or "").strip()),
+        "emby_configured": all(emby_settings_from_env(env)[:2]),
         "gopeed_configured": bool(GOPEED_BASE_URL and GOPEED_TOKEN),
         "transfer_115_configured": False,
         "cloud_logins": {"Re0": re0_connected, "dian115": False, "hdhaven": False},
@@ -2740,7 +2752,7 @@ async def cd2_uploads(request: Request):
     require_auth(request)
     token = await asyncio.to_thread(cd2_client.read_token, CD2_TOKEN_FILE)
     if not token:
-        return {"configured": False, "tasks": []}
+        return {"configured": False, "tasks": [], "reason": "CD2 进度令牌未保存，请在设置中填写并保存"}
     try:
         tasks = await asyncio.to_thread(cd2_client.get_upload_tasks, token)
     except grpc.RpcError as exc:
@@ -2903,6 +2915,22 @@ async def read_ttd_user_env() -> dict[str, str]:
     except OSError as exc:
         raise HTTPException(status_code=503, detail="无法读取 ttd 的 TMDB 配置文件 user.env") from exc
     return parse_user_env(content)
+
+
+def emby_settings_from_env(env: dict[str, Any]) -> tuple[str, str, str]:
+    """Read current TTD names and legacy 115 organize STRM aliases."""
+    base = next((str(env.get(key) or "").strip() for key in (
+        "ENV_EMBY_BASE_URL", "ENV_EMBY_URL", "EMBY_HOST",
+        "ENV_115_ORGANIZE_STRM_EMBY_HOST", "ENV_115_ORGANIZE_STRM_EMBY_BASE_URL", "ENV_115_ORGANIZE_STRM_EMBY_URL",
+    ) if str(env.get(key) or "").strip()), "").rstrip("/")
+    api_key = next((str(env.get(key) or "").strip() for key in (
+        "ENV_EMBY_API_KEY", "ENV_EMBY_TOKEN", "EMBY_API_KEY",
+        "ENV_115_ORGANIZE_STRM_EMBY_API_KEY", "ENV_115_ORGANIZE_STRM_EMBY_TOKEN",
+    ) if str(env.get(key) or "").strip()), "")
+    user_id = next((str(env.get(key) or "").strip() for key in (
+        "ENV_EMBY_USER_ID", "EMBY_USER_ID", "ENV_115_ORGANIZE_STRM_EMBY_USER_ID",
+    ) if str(env.get(key) or "").strip()), "")
+    return base, api_key, user_id
 
 
 def tmdb_image_url(path: Any, image_base: str) -> str:
@@ -3115,8 +3143,7 @@ async def get_emby_missing_data(media_type: str, media_id: int) -> dict[str, Any
     if media_type != "tv":
         return {"configured": False, "missing": [], "count": 0}
     env = await read_ttd_user_env()
-    base = str(env.get("ENV_EMBY_BASE_URL") or env.get("ENV_EMBY_URL") or "").strip().rstrip("/")
-    api_key = str(env.get("ENV_EMBY_API_KEY") or env.get("ENV_EMBY_TOKEN") or "").strip()
+    base, api_key, user_id = emby_settings_from_env(env)
     if not base or not api_key:
         return {"configured": False, "missing": [], "count": 0}
     headers = {"X-Emby-Token": api_key}
@@ -3131,7 +3158,7 @@ async def get_emby_missing_data(media_type: str, media_id: int) -> dict[str, Any
             if not series:
                 return {"configured": True, "missing": [], "count": 0, "matched": False}
             episode_response = await client.get(
-                f"{base}/Shows/{series['Id']}/Episodes", params={"Fields": "ParentIndexNumber,IndexNumber", "UserId": env.get("ENV_EMBY_USER_ID", "")},
+                f"{base}/Shows/{series['Id']}/Episodes", params={"Fields": "ParentIndexNumber,IndexNumber", "UserId": user_id},
             )
             episode_response.raise_for_status()
             existing = {(int(x.get("ParentIndexNumber") or 0), int(x.get("IndexNumber") or 0)) for x in episode_response.json().get("Items", []) if x.get("IndexNumber") is not None}
@@ -3191,9 +3218,11 @@ def clean_channel_title(value: str) -> str:
     title = re.split(r"\s+(?:已?更至|更新至|更新到|更到|至)\s*", title, maxsplit=1, flags=re.IGNORECASE)[0]
     title = _EPISODE_TAIL_RE.sub("", title)
     title = _QUALITY_TAIL_RE.sub("", title)
-    # Variety episode labels and date suffixes are not part of the TMDB title.
+    # Variety episode labels, air dates, and segment subtitles are not part of the TMDB title.
     title = re.sub(r"\s*第\s*[0-9一二三四五六七八九十百]+\s*(?:季|期)(?:\s*第\s*[0-9一二三四五六七八九十百]+\s*期)?\s*.*$", "", title, flags=re.IGNORECASE)
     title = re.sub(r"\s+(?:20\d{2}[-年/.])\d{1,2}(?:[-月/.])\d{1,2}日?.*$", "", title)
+    title = re.sub(r"\s+20\d{6}(?:日|期)?(?:\s|$).*$", "", title)
+    title = re.sub(r"\s+(?:EP?\s*\d{1,4}|第\s*\d{1,4}\s*集|更新片段|未播片段|加更|纯享版|会员版|未删减版|完整版).*$", "", title, flags=re.IGNORECASE)
     # Tags such as [4K] and [志怪] can occur before or after the suffix.
     title = re.sub(r"\[[^\]]*\]", "", title)
     title = re.sub(r"\s+第\s*\d+\s*(?:季)?\s*集.*$", "", title, flags=re.IGNORECASE)
@@ -3371,6 +3400,107 @@ async def resolve_channel_candidates(raw_title: str, candidates: list[dict[str, 
     }
 
 
+_AI_IDENTIFICATION_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
+
+
+async def ai_identify_channel_title(title: str, image_base: str) -> dict[str, Any] | None:
+    state = await asyncio.to_thread(read_phase1_state)
+    config = state.get("settings") if isinstance(state.get("settings"), dict) else {}
+    if not bool(config.get("ai_identification_enabled")):
+        return None
+    base = str(config.get("ai_api_base_url") or "").strip().rstrip("/")
+    key = str(config.get("ai_api_key") or "").strip()
+    model = str(config.get("ai_model") or "").strip()
+    if not (base and key and model):
+        return None
+    cache_key = f"{base}|{model}|{hashlib.sha256(key.encode()).hexdigest()[:12]}|{normalize_media_name(title)}"
+    cached = _AI_IDENTIFICATION_CACHE.get(cache_key)
+    if cached and time.monotonic() - cached[0] < 86400:
+        return cached[1]
+    endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    prompt = (
+        "从这条影视频道标题中识别正片名称、年份、季数和集数。只返回 JSON，字段 title、year、season、episode。"
+        "不确定的数字用 null。不要把期数副标题或播出日期当作剧名。标题如下：\n" + str(title)[:1200]
+    )
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.post(endpoint, headers={"Authorization": f"Bearer {key}"}, json={
+                "model": model, "temperature": 0,
+                "messages": [{"role": "user", "content": prompt}],
+                "response_format": {"type": "json_object"},
+            })
+            response.raise_for_status()
+            content = response.json()["choices"][0]["message"]["content"]
+            if isinstance(content, list):
+                content = "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+            data = json.loads(str(content).strip().removeprefix("```json").removesuffix("```").strip())
+            name = str(data.get("title") or "").strip()
+            if not name:
+                return None
+            result = {"title": clean_channel_title(name), "year": str(data.get("year") or "")[:4]}
+            for field in ("season", "episode"):
+                try:
+                    result[field] = max(0, int(data[field])) if data.get(field) is not None else None
+                except (TypeError, ValueError):
+                    result[field] = None
+            if not result["title"]:
+                return None
+            _AI_IDENTIFICATION_CACHE[cache_key] = (time.monotonic(), result)
+            return result
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        logging.warning("AI channel title identification failed (%s)", type(exc).__name__)
+        return None
+
+
+async def match_ai_identified_title(identified: dict[str, Any], image_base: str) -> dict[str, Any] | None:
+    title = str(identified.get("title") or "").strip()
+    if not title:
+        return None
+    try:
+        payload, _ = await tmdb_request("search/multi", {"query": title, "language": "zh-CN", "include_adult": "false", "page": 1})
+    except HTTPException:
+        return None
+    candidates = normalize_tmdb_results(payload, image_base)
+    exact_key = normalize_media_name(title)
+    candidates = [item for item in candidates if normalize_media_name(item.get("title") or "") == exact_key]
+    year = str(identified.get("year") or "")
+    if year:
+        year_matches = [item for item in candidates if str(item.get("year") or "") == year]
+        if year_matches:
+            candidates = year_matches
+    if not candidates:
+        return None
+    resolved = await resolve_channel_candidates(title, candidates, image_base)
+    if not resolved or resolved.get("match_status") != "matched":
+        return None
+    season, episode = identified.get("season"), identified.get("episode")
+    detail = f"AI 辅助识别为 {title}" + (f"（{year}）" if year else "")
+    if season and episode:
+        detail += f" S{int(season):02d}E{int(episode):02d}"
+    return {**resolved, "match_reason": detail, "ai_season": season, "ai_episode": episode}
+
+
+@app.post("/api/settings/ai-test")
+async def test_ai_identification(request: Request):
+    require_auth(request)
+    state = await asyncio.to_thread(read_phase1_state)
+    config = state.get("settings") if isinstance(state.get("settings"), dict) else {}
+    base = str(config.get("ai_api_base_url") or "").strip().rstrip("/")
+    key = str(config.get("ai_api_key") or "").strip()
+    model = str(config.get("ai_model") or "").strip()
+    if not (base and key and model):
+        raise HTTPException(status_code=400, detail="请先填写接口地址、API Key 和模型名并保存")
+    endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.post(endpoint, headers={"Authorization": f"Bearer {key}"}, json={"model": model, "messages": [{"role": "user", "content": "仅回复 OK"}], "max_tokens": 8})
+            response.raise_for_status()
+        return {"ok": True, "message": "AI 接口连接成功"}
+    except httpx.HTTPError as exc:
+        logging.warning("AI endpoint test failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="AI 接口连接失败，请检查地址、密钥和模型") from None
+
+
 async def match_channel_title(title: str, image_base: str) -> dict[str, Any] | None:
     search_title = clean_channel_title(title)
     query_key = normalize_media_name(search_title)
@@ -3386,14 +3516,30 @@ async def match_channel_title(title: str, image_base: str) -> dict[str, Any] | N
     if cached and now - cached[0] < 3600:
         return cached[1]
     try:
-        payload, _ = await tmdb_request("search/multi", {"query": search_title, "language": "zh-CN", "include_adult": "false", "page": 1})
-        results = normalize_tmdb_results(payload, image_base)
+        variants = [search_title]
+        compact = re.sub(r"[「」『』【】\[\]（）()·・:：,，。!！?？]+", " ", search_title).strip()
+        if compact and compact not in variants:
+            variants.append(compact)
+        result_map: dict[tuple[str, int], dict[str, Any]] = {}
+        for query in variants:
+            payload, _ = await tmdb_request("search/multi", {"query": query, "language": "zh-CN", "include_adult": "false", "page": 1})
+            for candidate in normalize_tmdb_results(payload, image_base):
+                result_map[(str(candidate.get("media_type") or ""), int(candidate.get("tmdb_id") or 0))] = candidate
+            if result_map:
+                break
+        results = list(result_map.values())
         candidates = [candidate for candidate in results if normalize_media_name(candidate["title"]) == query_key]
         if not candidates:
             candidates = [candidate for candidate in results if normalize_media_name(candidate["title"]) in query_key or query_key in normalize_media_name(candidate["title"])]
         match = await resolve_channel_candidates(title, candidates, image_base)
     except HTTPException:
         match = None
+    if match is None or match.get("match_status") == "needs_confirmation":
+        identified = await ai_identify_channel_title(title, image_base)
+        if identified:
+            ai_match = await match_ai_identified_title(identified, image_base)
+            if ai_match:
+                match = ai_match
     _CHANNEL_MATCH_CACHE[cache_key] = (now, match)
     return match
 

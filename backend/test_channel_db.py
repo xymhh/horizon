@@ -300,6 +300,15 @@ class ChannelDatabaseTests(unittest.TestCase):
                 self.assertEqual({r["matched_year"] for r in rows},{"2026"})
             finally: main.CHANNEL_DB=old
 
+    def test_channel_message_list_hides_unmatched_confirmation_rows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = ChannelDatabase(Path(folder) / "messages.db")
+            db.upsert_message("channel", {"id": 1, "title": "未匹配综艺 第1期", "match_status": "needs_confirmation", "link": "https://example.test/1"})
+            db.upsert_message("channel", {"id": 2, "title": "已匹配剧 第1集", "matched_title": "已匹配剧", "tmdb_id": 10, "media_type": "tv", "link": "https://example.test/2"})
+            items, total = db.list_messages("channel")
+            self.assertEqual(total, 1)
+            self.assertEqual([item["message_id"] for item in items], [2])
+
     def test_backfill_force_refreshes_bad_cached_ids_and_clears_title_equals_raw(self):
         import asyncio
         from unittest.mock import patch

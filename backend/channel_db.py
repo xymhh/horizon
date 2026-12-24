@@ -229,7 +229,7 @@ class ChannelDatabase:
     def list_messages(self, channel_id: str, page: int = 1, page_size: int = 20, query: str = "") -> tuple[list[dict[str, Any]], int]:
         page = max(1, page)
         page_size = max(1, min(page_size, 100))
-        where = "WHERE channel_id=? AND link_status != 'invalid' AND ((tmdb_id IS NOT NULL AND matched_title IS NOT NULL AND trim(matched_title) != '') OR match_status='needs_confirmation')"
+        where = "WHERE channel_id=? AND link_status != 'invalid' AND tmdb_id IS NOT NULL AND matched_title IS NOT NULL AND trim(matched_title) != ''"
         args: list[Any] = [str(channel_id)]
         if query.strip():
             where += " AND (title LIKE ? OR matched_title LIKE ? OR text LIKE ?)"

@@ -27,6 +27,7 @@ const EMPTY_SETTINGS: Row = {
   enable_channel_monitor: true, monitor_channels: "", subscription_whitelist: "",
   subscription_blacklist: "", use_ttd_whitelist: true, max_downloads: 5,
   max_uploads: 2, disk_reserve_gb: 20, cd2_upload_dir: "/CloudNAS/TTD/频道", proxy_url: "", dry_run: false,
+  ai_identification_enabled: false, ai_api_base_url: "", ai_api_key: "", ai_api_key_configured: false, ai_model: "",
 };
 const FILTERS: Record<string, string[]> = {
   地区: ["全部", "中国", "美国", "日本", "韩国", "英国", "法国"],
@@ -128,6 +129,7 @@ function App() {
   const [settings, setSettings] = useState<Row>(EMPTY_SETTINGS);
   const [tokenSet, setTokenSet] = useState(false);
   const [tokenDraft, setTokenDraft] = useState("");
+  const [aiTesting, setAiTesting] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -294,6 +296,16 @@ function App() {
     try { const result = await api("/settings", { method: "PUT", body: JSON.stringify(settings) }); setSettings({ ...settings, ...result }); notify("设置已保存"); }
     catch (e) { notify((e as Error).message); }
     finally { setBusy(false); }
+  }
+  async function testAiSettings() {
+    setAiTesting(true);
+    try {
+      await api("/settings", { method: "PUT", body: JSON.stringify(settings) });
+      const result = await api("/settings/ai-test", { method: "POST" });
+      notify(result.message || "AI 接口连接成功");
+      setSettings(current => ({ ...current, ai_api_key: "", ai_api_key_configured: true }));
+    } catch (e) { notify((e as Error).message); }
+    finally { setAiTesting(false); }
   }
   async function saveToken() {
     if (!tokenDraft.trim()) return;
@@ -468,9 +480,10 @@ function App() {
         <SettingsSection n="02" title="渠道登录与积分解锁" note="Re0 沿用 TTD 已授权账号，默认只转免费或已解锁资源。"><div className="provider-grid">{["Re0", "dian115", "hdhaven"].map(x=><StatusLine key={x} label={x} value={integrations.cloud_logins?.[x] ? (x === "Re0" ? "已连接" : "已登录") : "未接入"} />)}</div><label className="setting-label">每日积分预算<Input type="number" min="0" value={settings.unlock_budget ?? 0} onChange={e=>setSettings({...settings,unlock_budget:Math.max(0,Number(e.target.value))})} /><small>默认 0，不自动执行付费解锁。</small></label></SettingsSection>
         <SettingsSection n="03" title="频道设置"><div className="setting-line"><div><b>启用频道监控</b><small>按 TTD 插件当前配置同步</small></div><Switch checked={!!settings.enable_channel_monitor} onCheckedChange={v=>setSettings({...settings,enable_channel_monitor:v})} /></div><div className="setting-line"><div><b>视界自动转存</b><small>命中订阅且 Emby 标记缺集后进入 Horizon 转存队列</small></div><Switch checked={settings.auto_transfer_enabled !== false} onCheckedChange={v=>setSettings({...settings,auto_transfer_enabled:v})} /></div><label className="setting-label">监控频道（每行一个）<Textarea rows={4} value={settings.monitor_channels || ""} onChange={e=>setSettings({...settings,monitor_channels:e.target.value})} /></label><label className="setting-label">视界订阅白名单（每行一条）<Textarea rows={5} value={settings.subscription_whitelist || ""} onChange={e=>setSettings({...settings,subscription_whitelist:e.target.value})} /><small>视界保存订阅唯一数据，并在保存设置时同步到 TTD 插件白名单。</small></label></SettingsSection>
         <SettingsSection n="04" title="Emby 连接"><StatusLine label="缺集检测" value={integrations.emby_configured ? "已配置" : "未接入或未配置"} /><p className="settings-help">未获得可验证的 Emby 库与季集基准时，海报和详情不显示缺集数量。</p></SettingsSection>
-        <SettingsSection n="05" title="CD2 令牌和设置"><label className="setting-label">CD2 API 令牌<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={tokenDraft} onChange={e=>setTokenDraft(e.target.value)} placeholder={tokenSet?"已设置 · 输入新令牌可替换":"尚未设置"} /><small>{tokenSet?"已设置，明文不会回显。":"令牌只用于读取 CD2 上传进度，保存在服务器文件中。"}</small></label><div className="inline-actions"><Button type="button" onClick={()=>void saveToken()} disabled={!tokenDraft.trim()}>保存令牌</Button>{tokenSet&&<Button type="button" variant="outline" onClick={()=>void clearToken()}>清除令牌</Button>}</div><label className="setting-label">上传目录<Input value={settings.cd2_upload_dir || ""} onChange={e=>setSettings({...settings,cd2_upload_dir:e.target.value})} placeholder="输入 CD2 目标目录" /><small>当前版本保留目录路径输入；目录浏览依赖 CD2 文件浏览能力。</small></label></SettingsSection>
-        <SettingsSection n="06" title="Gopeed 连接和设置"><StatusLine label="连接状态" value={integrations.gopeed_configured ? "已配置" : "未配置"} /><div className="setting-grid"><NumberSetting label="最大下载数" value={settings.max_downloads} set={v=>setSettings({...settings,max_downloads:v})} /><NumberSetting label="最大上传数" value={settings.max_uploads} set={v=>setSettings({...settings,max_uploads:v})} /></div></SettingsSection>
-        <SettingsSection n="07" title="通用"><NumberSetting label="磁盘预留空间（GB）" value={settings.disk_reserve_gb} set={v=>setSettings({...settings,disk_reserve_gb:v})} /><div className="setting-line"><div><b>试运行模式</b><small>仅检查与命名，不实际传输</small></div><Switch checked={!!settings.dry_run} onCheckedChange={v=>setSettings({...settings,dry_run:v})} /></div></SettingsSection>
+        <SettingsSection n="05" title="AI 辅助识别" note="规则和 TMDB 标题匹配失败时，使用兼容 OpenAI Chat Completions 的接口识别剧名、年份、季数与集数。识别结果会缓存一天。默认关闭。"><div className="setting-line"><div><b>启用 AI 辅助识别</b><small>仅在常规匹配失败后调用</small></div><Switch checked={!!settings.ai_identification_enabled} onCheckedChange={v=>setSettings({...settings,ai_identification_enabled:v})} /></div><label className="setting-label">接口地址<Input value={settings.ai_api_base_url || ""} onChange={e=>setSettings({...settings,ai_api_base_url:e.target.value})} placeholder="https://api.example.com/v1" /></label><label className="setting-label">API Key<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={settings.ai_api_key || ""} onChange={e=>setSettings({...settings,ai_api_key:e.target.value})} placeholder={settings.ai_api_key_configured ? "已保存 · 输入新密钥可替换" : "输入 API Key"} /><small>{settings.ai_api_key_configured ? "已配置，密钥不会回显。留空会保留现有密钥。" : "密钥仅保存在服务端。"}</small></label><label className="setting-label">模型名<Input value={settings.ai_model || ""} onChange={e=>setSettings({...settings,ai_model:e.target.value})} placeholder="模型名称" /></label><Button type="button" variant="outline" disabled={aiTesting} onClick={()=>void testAiSettings()}>{aiTesting&&<LoaderCircle className="animate-spin"/>}测试 AI 接口</Button></SettingsSection>
+        <SettingsSection n="06" title="CD2 令牌和设置"><label className="setting-label">CD2 API 令牌<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={tokenDraft} onChange={e=>setTokenDraft(e.target.value)} placeholder={tokenSet?"已设置 · 输入新令牌可替换":"尚未设置"} /><small>{tokenSet?"已设置，明文不会回显。":"令牌只用于读取 CD2 上传进度，保存在服务器文件中。"}</small></label><div className="inline-actions"><Button type="button" onClick={()=>void saveToken()} disabled={!tokenDraft.trim()}>保存令牌</Button>{tokenSet&&<Button type="button" variant="outline" onClick={()=>void clearToken()}>清除令牌</Button>}</div><label className="setting-label">上传目录<Input value={settings.cd2_upload_dir || ""} onChange={e=>setSettings({...settings,cd2_upload_dir:e.target.value})} placeholder="输入 CD2 目标目录" /><small>当前版本保留目录路径输入；目录浏览依赖 CD2 文件浏览能力。</small></label></SettingsSection>
+        <SettingsSection n="07" title="Gopeed 连接和设置"><StatusLine label="连接状态" value={integrations.gopeed_configured ? "已配置" : "未配置"} /><div className="setting-grid"><NumberSetting label="最大下载数" value={settings.max_downloads} set={v=>setSettings({...settings,max_downloads:v})} /><NumberSetting label="最大上传数" value={settings.max_uploads} set={v=>setSettings({...settings,max_uploads:v})} /></div></SettingsSection>
+        <SettingsSection n="08" title="通用"><NumberSetting label="磁盘预留空间（GB）" value={settings.disk_reserve_gb} set={v=>setSettings({...settings,disk_reserve_gb:v})} /><div className="setting-line"><div><b>试运行模式</b><small>仅检查与命名，不实际传输</small></div><Switch checked={!!settings.dry_run} onCheckedChange={v=>setSettings({...settings,dry_run:v})} /></div></SettingsSection>
         <div className="settings-save"><Button disabled={busy}>{busy&&<LoaderCircle className="animate-spin" />}保存设置</Button></div>
       </form>}
     </main>

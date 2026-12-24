@@ -928,3 +928,83 @@ class HorizonSettingsOwnershipTests(unittest.TestCase):
                 self.assertEqual(calls,[ ("GET","/api/v1/tasks") ])
             finally:
                 main.CHANNEL_DB,main.DOWNLOADS_DIR=old
+
+class EmbyAliasAndAiSettingsTests(unittest.TestCase):
+    def setUp(self):
+        self.old = (main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE)
+        main.ADMIN_PASSWORD = "test-admin"
+        main.MOCK_DATA = False
+        self.temp = tempfile.TemporaryDirectory()
+        main.PHASE1_STATE_FILE = Path(self.temp.name) / "phase.json"
+        self.client = TestClient(main.app)
+        self.assertEqual(self.client.post("/api/login", json={"credential": main.ADMIN_PASSWORD}).status_code, 200)
+
+    def tearDown(self):
+        main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE = self.old
+        self.temp.cleanup()
+
+    def test_emby_aliases_support_ttd_and_organize_strm_env_names(self):
+        self.assertEqual(main.emby_settings_from_env({
+            "EMBY_HOST": "http://emby:8096/", "EMBY_API_KEY": "secret", "EMBY_USER_ID": "user-1",
+        }), ("http://emby:8096", "secret", "user-1"))
+        self.assertEqual(main.emby_settings_from_env({
+            "ENV_115_ORGANIZE_STRM_EMBY_HOST": "http://legacy:8096",
+            "ENV_115_ORGANIZE_STRM_EMBY_API_KEY": "legacy-key",
+            "ENV_115_ORGANIZE_STRM_EMBY_USER_ID": "legacy-user",
+        }), ("http://legacy:8096", "legacy-key", "legacy-user"))
+
+    def test_channel_title_cleanup_removes_variety_episode_date_and_subtitle(self):
+        cases = {
+            "喜人奇妙夜 第20241025期 笑点大赏": "喜人奇妙夜",
+            "现在就出发 20240601": "现在就出发",
+            "宇宙闪烁请注意 第12期：主题夜": "宇宙闪烁请注意",
+            "音乐缘计划 2025-01-02 第3期": "音乐缘计划",
+            "日落时分说爱你 EP08": "日落时分说爱你",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(main.clean_channel_title(raw), expected)
+
+    def test_ai_settings_key_is_saved_but_never_returned(self):
+        with tempfile.TemporaryDirectory() as folder:
+            old = main.PHASE1_STATE_FILE
+            main.PHASE1_STATE_FILE = Path(folder) / "phase.json"
+            main.write_phase1_state({"settings_migrated_from_ttd": True, "settings": dict(main.DEFAULT_SETTINGS), "subscriptions_migrated_v2": True, "subscriptions": []})
+            try:
+                first = self.client.put("/api/settings", json={
+                    "ai_identification_enabled": True,
+                    "ai_api_base_url": "https://ai.example/v1",
+                    "ai_api_key": "sensitive-key",
+                    "ai_model": "model-x",
+                })
+                self.assertEqual(first.status_code, 200, first.text)
+                self.assertEqual(first.json()["ai_api_key"], "")
+                self.assertTrue(first.json()["ai_api_key_configured"])
+                second = self.client.put("/api/settings", json={"max_downloads": 3, "ai_api_key": ""})
+                self.assertTrue(second.json()["ai_api_key_configured"])
+                saved = main.read_phase1_state()["settings"]
+                self.assertEqual(saved["ai_api_key"], "sensitive-key")
+                self.assertEqual(self.client.get("/api/settings").json()["ai_api_key"], "")
+            finally:
+                main.PHASE1_STATE_FILE = old
+
+    def test_cd2_uploads_reports_missing_local_token_configuration(self):
+        from unittest.mock import patch
+        with patch.object(main, "CD2_TOKEN_FILE", Path(self.temp.name) / "no-token"):
+            result = self.client.get("/api/cd2/uploads")
+        self.assertEqual(result.status_code, 200)
+        self.assertFalse(result.json()["configured"])
+        self.assertIn("令牌未保存", result.json()["reason"])
+
+    def test_ai_identification_is_disabled_by_default(self):
+        import asyncio
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            old = main.PHASE1_STATE_FILE
+            main.PHASE1_STATE_FILE = Path(folder) / "phase.json"
+            try:
+                with patch.object(main, "httpx") as http:
+                    self.assertIsNone(asyncio.run(main.ai_identify_channel_title("节目 第2期", "https://img")))
+                    http.AsyncClient.assert_not_called()
+            finally:
+                main.PHASE1_STATE_FILE = old
