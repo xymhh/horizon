@@ -116,6 +116,23 @@ class TransferRecoveryTests(unittest.TestCase):
             self.assertEqual(asyncio.run(main.start_pending_episode_downloads()), 0)
         submit.assert_not_awaited()
 
+    def test_stale_gopeed_submission_fails_and_frees_download_slot(self):
+        self.create_task(status='pending_reconciliation', stage='submit')
+        with sqlite3.connect(self.database.path) as db:
+            db.execute("UPDATE media_transfer_tasks SET updated_at='2026-01-01T00:00:00+00:00' WHERE task_id='local'")
+        self.create_task(task_id='waiting', dedupe_key='waiting', status='pending_download', stage='download', gopeed_req='{"url":"file"}')
+        network = AsyncMock(return_value=[])
+        with patch.object(main, 'gopeed_request', network):
+            self.assertEqual(asyncio.run(main.reconcile_gopeed_submissions()), 1)
+        row = self.database.get_media_task('local')
+        self.assertEqual(row['status'], 'failed')
+        self.assertEqual(row['stage'], 'download')
+        submit = AsyncMock(return_value='remote-waiting')
+        with patch.object(main, 'get_settings_data', AsyncMock(return_value={'max_downloads': 1})), patch.object(main, 'submit_gopeed_resolved_file', submit), patch.object(main, 'DOWNLOADS_DIR', Path.home()):
+            self.assertEqual(asyncio.run(main.start_pending_episode_downloads()), 1)
+        submit.assert_awaited_once()
+        self.assertEqual(self.database.get_media_task('waiting')['status'], 'downloading')
+
     def test_upload_submission_write_failure_prevents_copy(self):
         row = self.create_task(stage='upload')
         source = self.root / 'Film.mkv'

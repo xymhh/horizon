@@ -335,6 +335,21 @@ def parse_task_time(value: Any) -> str:
         return ""
 
 
+GOPEED_SUBMIT_STALE_SECONDS = 600
+
+
+def gopeed_submit_is_stale(row: dict[str, Any], now: float | None = None) -> bool:
+    """A submit parked this long with no Gopeed task is dead, not in flight."""
+    stamp = parse_task_time(row.get("updated_at")) or parse_task_time(row.get("created_at"))
+    if not stamp:
+        return False
+    try:
+        age = (time.time() if now is None else now) - datetime.fromisoformat(stamp).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return age >= GOPEED_SUBMIT_STALE_SECONDS
+
+
 def queue_item_time(item: dict[str, Any]) -> str:
     for key in ("created_at", "createdAt", "create_time", "createTime", "added_at", "addedAt", "queued_at", "queuedAt", "started_at", "startedAt", "updated_at", "updatedAt", "finished_at", "finishedAt", "completed_at", "completedAt", "time", "timestamp"):
         parsed = parse_task_time(item.get(key))
@@ -922,7 +937,7 @@ async def _start_pending_episode_downloads_locked() -> int:
             if age >= EPISODE_COMPARE_WINDOW_SECONDS:
                 await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), stage="download")
                 row["stage"] = "download"
-    active_count = sum(1 for row in rows if row.get("stage") == "submit" or (row.get("stage") == "download" and row.get("status") == "downloading" and row.get("gopeed_task_id")))
+    active_count = sum(1 for row in rows if (row.get("stage") == "submit" and not gopeed_submit_is_stale(row, now)) or (row.get("stage") == "download" and row.get("status") == "downloading" and row.get("gopeed_task_id")))
     remaining = max(0, limit - active_count)
     if not remaining:
         return 0
@@ -2775,6 +2790,15 @@ async def reconcile_gopeed_submissions() -> int:
     reconciled = 0
     for row in pending:
         matches = [task for task in tasks if gopeed_reconciliation_matches(task, str(row.get("task_id") or ""))]
+        if not matches and gopeed_submit_is_stale(row):
+            # Gopeed answered and holds no such task: the submission never
+            # landed. Fail it instead of parking a download slot forever.
+            try:
+                await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), status="failed", stage="download", error="Gopeed 没有收到这次提交，已释放下载槽位，可重试或重新转存")
+                reconciled += 1
+            except (OSError, sqlite3.Error) as exc:
+                logging.warning("Gopeed 过期提交清理失败 task=%s error=%s", row.get("task_id"), type(exc).__name__)
+            continue
         if len(matches) != 1:
             continue
         gopeed_id = str(matches[0].get("id") or matches[0].get("taskId") or "")
