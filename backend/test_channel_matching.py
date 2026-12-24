@@ -220,7 +220,7 @@ class ManualInboxTests(unittest.TestCase):
             self.assertEqual((method, path), ("GET", "/api/toolbox/plugins/quark-to-115/settings"))
             return {"params": {"subscription_whitelist": "星际变种", "max_downloads": 4}}
 
-        async def fake_submit(url, name):
+        async def fake_submit(url, name, download_path=None):
             self.assertEqual(url, "https://pan.quark.cn/s/abc")
             self.assertIn("星际变种", name)
             return "gopeed-owned-1"

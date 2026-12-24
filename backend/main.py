@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import hashlib
+import glob
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ import shutil
 import sqlite3
 import unicodedata
 import time
+import tempfile
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -368,12 +370,21 @@ def gopeed_reconciliation_name(task_id: str, planned_name: str) -> str:
     return f"{stem} [horizon-{marker}]"
 
 
+def gopeed_reconciliation_path(task_id: str) -> str:
+    return str(Path(GOPEED_DOWNLOAD_PATH) / f"horizon-{task_id}")
+
+
 def gopeed_reconciliation_matches(task: dict[str, Any], task_id: str) -> bool:
     meta = task.get("meta") if isinstance(task.get("meta"), dict) else {}
     opts = meta.get("opts") if isinstance(meta.get("opts"), dict) else {}
+    expected_path = gopeed_reconciliation_path(task_id)
+    if str(opts.get("path") or "").replace("\\", "/").rstrip("/") == expected_path:
+        return True
+    # Compatibility for tasks submitted by older Horizon versions.
     expected = f"[horizon-{re.sub(r'[^A-Za-z0-9_-]', '', str(task_id))}]"
     name = str(opts.get("name") or task.get("name") or "")
     return expected in name
+
 
 
 def gopeed_progress(task: dict[str, Any]) -> tuple[int | None, float | None]:
@@ -776,8 +787,8 @@ async def resolve_gopeed_quark_share(source_url: str) -> tuple[str, list[dict[st
     return resolved_id, files
 
 
-async def submit_gopeed_resolved_task(resolved_id: str, name: str) -> str:
-    payload = {"rid": resolved_id, "opts": {"name": name, "path": GOPEED_DOWNLOAD_PATH}}
+async def submit_gopeed_resolved_task(resolved_id: str, name: str, download_path: str | None = None) -> str:
+    payload = {"rid": resolved_id, "opts": {"name": name, "path": download_path or GOPEED_DOWNLOAD_PATH}}
     result = await gopeed_request("POST", "/api/v1/tasks", payload, timeout=30)
     task_id = gopeed_task_id(result)
     if not task_id:
@@ -785,21 +796,21 @@ async def submit_gopeed_resolved_task(resolved_id: str, name: str) -> str:
     return task_id
 
 
-async def submit_gopeed_resolved_file(req: Any, name: str) -> str:
-    result = await gopeed_request("POST", "/api/v1/tasks", {"req": req, "opts": {"name": name, "path": GOPEED_DOWNLOAD_PATH}}, timeout=30)
+async def submit_gopeed_resolved_file(req: Any, name: str, download_path: str | None = None) -> str:
+    result = await gopeed_request("POST", "/api/v1/tasks", {"req": req, "opts": {"name": name, "path": download_path or GOPEED_DOWNLOAD_PATH}}, timeout=30)
     task_id = gopeed_task_id(result)
     if not task_id:
         raise HTTPException(status_code=502, detail="Gopeed 没有返回任务 ID")
     return task_id
 
 
-async def submit_gopeed_task(source_url: str, name: str) -> str:
+async def submit_gopeed_task(source_url: str, name: str, download_path: str | None = None) -> str:
     resolved_id, files = await resolve_gopeed_quark_share(source_url)
     logging.info("Gopeed Quark share resolved files=%s", len(files))
     if not resolved_id:
         raise HTTPException(status_code=502, detail="Gopeed resolve 未返回 ID，无法创建整包任务")
     try:
-        return await submit_gopeed_resolved_task(resolved_id, name)
+        return await submit_gopeed_resolved_task(resolved_id, name, download_path)
     except Exception:
         try:
             await gopeed_request("DELETE", f"/api/v1/resolve/{urllib.parse.quote(resolved_id, safe='')}", timeout=15)
@@ -853,7 +864,7 @@ async def _start_pending_episode_downloads_locked() -> int:
             if age >= EPISODE_COMPARE_WINDOW_SECONDS:
                 await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), stage="download")
                 row["stage"] = "download"
-    active_count = sum(1 for row in rows if row.get("stage") == "download" and row.get("status") == "downloading" and row.get("gopeed_task_id"))
+    active_count = sum(1 for row in rows if row.get("stage") == "submit" or (row.get("stage") == "download" and row.get("status") == "downloading" and row.get("gopeed_task_id")))
     remaining = max(0, limit - active_count)
     if not remaining:
         return 0
@@ -877,13 +888,13 @@ async def _start_pending_episode_downloads_locked() -> int:
             req = json.loads(str(row.get("gopeed_req") or ""))
             # Persist the submission boundary before Gopeed can create a task.
             await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_reconciliation", stage="submit", error="Gopeed 提交中")
-            gopeed_name = gopeed_reconciliation_name(task_id, str(row.get("planned_name") or ""))
-            gopeed_id = await submit_gopeed_resolved_file(req, gopeed_name)
+            started += 1
+            gopeed_name = str(row.get("planned_name") or "")
+            gopeed_id = await submit_gopeed_resolved_file(req, gopeed_name, gopeed_reconciliation_path(task_id))
             await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, gopeed_task_id=gopeed_id, status="downloading", stage="download", error="")
         except (json.JSONDecodeError, HTTPException, TypeError, OSError, sqlite3.Error) as exc:
             logging.warning("逐集 Gopeed 提交待对账 task=%s error=%s", task_id, type(exc).__name__)
             continue
-        started += 1
     return started
 
 
@@ -897,22 +908,11 @@ async def enqueue_episode_share(
     message_id: int | None, source: str, resolved_files: list[dict[str, Any]],
     emby_missing: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
-    if emby_missing is None:
-        try:
-            emby = await get_emby_missing_data("tv", tmdb_id)
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载") from exc
-        if not emby.get("configured") or not emby.get("matched") or emby.get("error"):
-            raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载")
-        emby_missing = {
-            (int(item.get("season") or 0), int(item.get("episode") or 0))
-            for item in emby.get("missing", []) if isinstance(item, dict)
-        }
     rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
     active_by_episode = {
         (int(item.get("season") or 1), int(item.get("episode") or 0)): item
         for item in rows
-        if int(item.get("tmdb_id") or 0) == tmdb_id and item.get("status") not in {"done", "failed"}
+        if int(item.get("tmdb_id") or 0) == tmdb_id and (item.get("status") not in {"done", "failed"} or (item.get("status") == "done" and item.get("source_url") == source_url))
     }
     # Resolve duplicates inside this share first, then merge against candidates already
     # waiting in the five-minute comparison window for the same tmdb/season/episode.
@@ -927,11 +927,9 @@ async def enqueue_episode_share(
     created: list[dict[str, int]] = []
     skipped: list[dict[str, int]] = []
     for (season, episode), file in sorted(largest.items()):
-        if (season, episode) not in emby_missing:
-            skipped.append({"season": season, "episode": episode})
-            continue
         existing = active_by_episode.get((season, episode))
-        planned_name = format_media_filename(title, year, tmdb_id, season, episode, "mkv")
+        extension = Path(str(file.get("name") or "")).suffix
+        planned_name = format_media_filename(title, year, tmdb_id, season, episode, extension)
         if existing:
             if existing.get("stage") == "compare" and int(file.get("size") or 0) > int(existing.get("size") or 0):
                 await asyncio.to_thread(
@@ -1015,18 +1013,11 @@ async def create_media_transfer_task(
         if existing and not (media_type == "tv" and tmdb_id > 0):
             return {**existing, "duplicate": True}
         if media_type == "tv" and tmdb_id > 0:
-            emby = await get_emby_missing_data("tv", tmdb_id)
-            if not emby.get("configured") or not emby.get("matched") or emby.get("error"):
-                raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载")
-            emby_missing = {
-                (int(item.get("season") or 0), int(item.get("episode") or 0))
-                for item in emby.get("missing", []) if isinstance(item, dict)
-            }
             resolved_id, files = await resolve_gopeed_quark_share(source_url)
             try:
                 result = await enqueue_episode_share(
                     source_url=source_url, title=title, tmdb_id=tmdb_id, year=year, channel_id=channel_id,
-                    message_id=message_id, source=source, resolved_files=files, emby_missing=emby_missing,
+                    message_id=message_id, source=source, resolved_files=files,
                 )
                 return {"task_id": "", "source_url": source_url, "title": title, "tmdb_id": tmdb_id,
                         "media_type": "tv", "status": "queued", "duplicate": False, **result}
@@ -1062,7 +1053,7 @@ async def create_media_transfer_task(
             existing = await asyncio.to_thread(CHANNEL_DB.active_media_task, key)
             return {**(existing or {}), "duplicate": True}
         try:
-            gopeed_id = await submit_gopeed_task(source_url, gopeed_reconciliation_name(task_id, planned_name))
+            gopeed_id = await submit_gopeed_task(source_url, planned_name, gopeed_reconciliation_path(task_id))
         except Exception as exc:
             await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_reconciliation", stage="submit", error=f"Gopeed 提交结果待对账（{type(exc).__name__}）")
             raise HTTPException(status_code=503, detail="Gopeed 提交结果待对账，避免重复创建任务") from exc
@@ -1075,14 +1066,24 @@ def locate_gopeed_download(task: dict[str, Any], local_task: dict[str, Any]) -> 
     opts = meta.get("opts") if isinstance(meta.get("opts"), dict) else {}
     names = [opts.get("name"), task.get("name"), local_task.get("planned_name"), local_task.get("title")]
     candidates: list[Path] = []
+    directories = [DOWNLOADS_DIR]
+    try:
+        remote = Path(str(opts.get("path") or GOPEED_DOWNLOAD_PATH))
+        relative = remote.relative_to(Path(GOPEED_DOWNLOAD_PATH))
+        mapped = DOWNLOADS_DIR / relative
+        mapped.resolve().relative_to(DOWNLOADS_DIR.resolve())
+        directories.insert(0, mapped)
+    except (ValueError, OSError):
+        pass
     for raw_name in names:
         name = str(raw_name or "").strip()
         if not name:
             continue
-        candidates.extend([DOWNLOADS_DIR / name, DOWNLOADS_DIR / Path(name).name])
-        if not Path(name).suffix:
-            candidates.extend(DOWNLOADS_DIR.glob(name + ".*"))
-            candidates.extend(DOWNLOADS_DIR.glob(name + "/**/*"))
+        for directory in directories:
+            candidates.extend([directory / name, directory / Path(name).name])
+            if not Path(name).suffix:
+                candidates.extend(directory.glob(glob.escape(name) + ".*"))
+                candidates.extend(directory.glob(glob.escape(name) + "/**/*"))
     for candidate in candidates:
         try:
             resolved = candidate.resolve(strict=True)
@@ -1097,7 +1098,7 @@ def locate_gopeed_download(task: dict[str, Any], local_task: dict[str, Any]) -> 
 async def ffprobe_metadata(path: Path) -> dict[str, Any]:
     try:
         process = await asyncio.create_subprocess_exec(
-            "ffprobe", "-v", "error", "-show_entries", "format=format_name,duration:format_tags=title", "-of", "json", str(path),
+            "ffprobe", "-v", "error", "-show_entries", "format=format_name,duration:format_tags=title", "-show_streams", "-of", "json", str(path),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=60)
@@ -1106,7 +1107,10 @@ async def ffprobe_metadata(path: Path) -> dict[str, Any]:
     if process.returncode != 0:
         raise RuntimeError("ffprobe 无法识别下载文件")
     try:
-        return json.loads(stdout.decode("utf-8"))
+        metadata = json.loads(stdout.decode("utf-8"))
+        if not isinstance(metadata, dict) or not (metadata.get("format") or {}).get("format_name"):
+            raise RuntimeError("ffprobe 未返回可识别的媒体容器")
+        return metadata
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError("ffprobe 返回格式无效") from exc
 
@@ -1118,28 +1122,32 @@ def reset_media_task_for_redownload(task_id: str) -> None:
     )
 
 
+def media_extension(metadata: dict[str, Any], suffix: str) -> str:
+    formats = str((metadata.get("format") or {}).get("format_name") or "").split(",")
+    if "matroska" in formats:
+        return ".mkv"
+    if "webm" in formats:
+        return ".webm"
+    if "mp4" in formats or "mov" in formats:
+        return suffix if suffix.lower() in {".mp4", ".mov", ".m4v"} else ".mp4"
+    if "mpegts" in formats:
+        return ".ts"
+    if "avi" in formats:
+        return ".avi"
+    return suffix
+
+
 async def _copy_file_to_shared_cloud(local_path: Path, destination: str) -> Path:
-    try:
-        relative = local_path.resolve().relative_to(DOWNLOADS_DIR.resolve())
-    except ValueError:
-        relative = Path(local_path.name)
-    target = Path(destination) / relative
-    temporary = target.with_name(f".{target.name}.{secrets.token_hex(5)}.uploading")
-    await asyncio.to_thread(temporary.parent.mkdir, parents=True, exist_ok=True)
-    try:
-        await asyncio.to_thread(shutil.copyfile, local_path, temporary)
-        try:
-            await asyncio.to_thread(os.replace, temporary, target)
-        except OSError as exc:
-            if getattr(exc, "errno", None) not in {18, 95, 131}:
-                raise
-            # CloudFS/FUSE mounts may reject rename across their virtual filesystem.
-            await asyncio.to_thread(shutil.copyfile, temporary, target)
-    finally:
-        try:
-            await asyncio.to_thread(temporary.unlink)
-        except FileNotFoundError:
-            pass
+    # CloudFS starts async uploads on write. Renaming/deleting a staging file can
+    # invalidate that upload, so write the final name once and retain the source.
+    target = Path(destination) / local_path.name
+    await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
+    def copy_once() -> None:
+        with local_path.open("rb") as source, target.open("xb") as output:
+            shutil.copyfileobj(source, output, length=1024 * 1024)
+            output.flush()
+            os.fsync(output.fileno())
+    await asyncio.to_thread(copy_once)
     return target
 
 
@@ -1194,7 +1202,7 @@ def normalize_115_upload_state(item: dict[str, Any]) -> tuple[str, str]:
     return name, "done"
 
 
-async def get_115_upload_states() -> dict[str, str]:
+async def get_115_upload_states(expected_sizes: dict[str, int] | None = None) -> dict[str, str]:
     """Read the configured 115 upload folder and confirm async CloudFS uploads."""
     env = await read_ttd_user_env()
     cookie = str(env.get("ENV_115_COOKIES") or "").strip()
@@ -1220,7 +1228,17 @@ async def get_115_upload_states() -> dict[str, str]:
                 if isinstance(item, dict):
                     name, status = normalize_115_upload_state(item)
                     if name:
-                        states[name] = status
+                        if status == "done" and expected_sizes is not None and name in expected_sizes:
+                            try:
+                                size = int(item.get("s", item.get("size", -1)))
+                            except (TypeError, ValueError):
+                                size = -1
+                            if expected_sizes[name] <= 0 or size != expected_sizes[name]:
+                                status = "size_mismatch"
+                        # An uploading shadow alongside a clean name still occupies a slot.
+                        priorities = {"done": 0, "size_mismatch": 1, "failed": 2, "uploading": 3}
+                        if priorities.get(status, 1) >= priorities.get(states.get(name, "done"), 0):
+                            states[name] = status
             if len(rows) < page_size:
                 break
             offset += len(rows)
@@ -1229,12 +1247,12 @@ async def get_115_upload_states() -> dict[str, str]:
 
 async def copy_media_task_to_cd2(task_id: str, local_path: Path) -> None:
     destination = str((await get_settings_data()).get("cd2_upload_dir") or DEFAULT_SETTINGS["cd2_upload_dir"])
-    await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="upload", error="", download_path=str(local_path))
+    await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error="挂载写入已开始，等待对账", download_path=str(local_path))
     try:
         size = int(local_path.stat().st_size)
         await _copy_file_to_shared_cloud(local_path, destination)
     except OSError as exc:
-        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=f"复制到 CD2 共享目录失败: {exc}")
+        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="cd2_copy", error=f"挂载写入结果待对账（{type(exc).__name__}），保留本地文件，禁止自动覆盖")
         return
     await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error="等待 115 云端上传完成", download_path=str(local_path), size=size, downloaded=size, speed=0)
 
@@ -1261,12 +1279,15 @@ async def _owned_download_step(row: dict[str, Any], task: dict[str, Any] | None,
             await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), **update)
             return None
         try:
-            await ffprobe_metadata(path)
-            final_name = format_media_filename(row.get("title") or "", row.get("year"), row.get("tmdb_id"), int(row.get("season") or 0), int(row.get("episode") or 0), path.suffix)
+            metadata = await ffprobe_metadata(path)
+            extension = media_extension(metadata, path.suffix)
+            final_name = format_media_filename(row.get("title") or "", row.get("year"), row.get("tmdb_id"), int(row.get("season") or 0), int(row.get("episode") or 0), extension)
             target = path.with_name(final_name)
             if target != path:
+                if target.exists():
+                    raise FileExistsError("规范文件名已存在，保留源文件等待确认")
                 await asyncio.to_thread(os.replace, path, target)
-            update.update(status="pending_upload", stage="upload", download_path=str(target), planned_name=final_name, size=target.stat().st_size, downloaded=target.stat().st_size, speed=0, error="")
+            update.update(status="pending_upload", stage="upload", download_path=str(target), planned_name=final_name, media_metadata=json.dumps(metadata, ensure_ascii=False), size=target.stat().st_size, downloaded=target.stat().st_size, speed=0, error="")
             await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), **update)
             return {**row, **update}
         except (RuntimeError, OSError) as exc:
@@ -1285,15 +1306,34 @@ async def _owned_upload_step(
         path = Path(row.get("download_path") or "")
         if stage == "upload":
             if path.is_file():
+                # Older completed downloads did not persist ffprobe output.
+                if not row.get("media_metadata"):
+                    try:
+                        metadata = await ffprobe_metadata(path)
+                        final_name = format_media_filename(row.get("title") or "", row.get("year"), row.get("tmdb_id"), int(row.get("season") or 0), int(row.get("episode") or 0), media_extension(metadata, path.suffix))
+                        target = path.with_name(final_name)
+                        if target != path:
+                            if target.exists():
+                                raise FileExistsError("规范文件名已存在，保留源文件等待确认")
+                            await asyncio.to_thread(os.replace, path, target)
+                        path = target
+                        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, planned_name=final_name, download_path=str(path), media_metadata=json.dumps(metadata, ensure_ascii=False))
+                    except (RuntimeError, OSError) as exc:
+                        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="failed", stage="naming", error=str(exc)[:500])
+                        return
                 await copy_media_task_to_cd2(task_id, path)
             return
         name = str(row.get("planned_name") or "")
         cd2_row = cd2_by_name.get(name)
         n115_status = (n115_by_name or {}).get(name)
-        if n115_status == "done":
+        if cd2_row and cd2_row.get("status") == "failed":
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="failed", stage="cd2_copy", error=str(cd2_row.get("error") or "CD2 上传失败")[:500])
+        elif n115_status == "done":
             await _finish_owned_upload(task_id, path, int(row.get("size") or 0))
         elif n115_status == "failed":
             await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="cd2_copy", error="115 上传失败")
+        elif n115_status == "size_mismatch":
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="cd2_copy", error="115 文件大小与本地不一致，保留源文件等待对账")
         elif n115_status == "uploading":
             if row.get("status") != "uploading" or row.get("error") != "等待 115 云端上传完成":
                 await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error="等待 115 云端上传完成")
@@ -1355,7 +1395,7 @@ async def sync_media_transfer_tasks() -> None:
     n115_by_name: dict[str, str] = {}
     if any(str(row.get("stage") or "") == "cd2_copy" for row in upload_rows):
         try:
-            n115_by_name = await get_115_upload_states()
+            n115_by_name = await get_115_upload_states({str(row.get("planned_name") or ""): int(row.get("size") or 0) for row in upload_rows})
         except (HTTPException, httpx.HTTPError, ValueError) as exc:
             logging.warning("115 upload completion check unavailable (%s)", type(exc).__name__)
     rows_to_process = [row for row in upload_rows if str(row.get("stage") or "") == "cd2_copy"]
@@ -1721,9 +1761,8 @@ TG_SESSION_WORK_ROOT = Path(os.getenv("TG_SESSION_WORK_ROOT", "/secrets/ttd-tg-s
 
 async def copy_tg_session_to_writable(src: Path, purpose: str) -> tuple[Path, Path]:
     """Copy the read-only TTD session and sidecars into the writable secrets volume."""
-    work_dir = TG_SESSION_WORK_ROOT / purpose
-    await asyncio.to_thread(shutil.rmtree, work_dir, ignore_errors=True)
-    await asyncio.to_thread(work_dir.mkdir, parents=True, exist_ok=True)
+    await asyncio.to_thread(TG_SESSION_WORK_ROOT.mkdir, parents=True, exist_ok=True, mode=0o700)
+    work_dir = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix=f"{purpose}-", dir=TG_SESSION_WORK_ROOT))
     local = work_dir / "tg_session.session"
     for suffix in ("", "-wal", "-shm", "-journal"):
         source = Path(str(src) + suffix)
@@ -2485,6 +2524,18 @@ def matching_ttd_plugin_jobs(payload: Any, request_key: str) -> list[dict[str, A
     return [item for item in candidates if isinstance(item, dict) and str(item.get("request_key") or item.get("requestKey") or "") == str(request_key)]
 
 
+def retained_ttd_plugin_jobs(plugin_id: str, request_key: str) -> list[dict[str, Any]]:
+    """Read the mounted TTD job store without writing or inferring absence."""
+    path = TTD_DB_DIR / "toolbox" / "plugins" / ".jobs.sqlite3"
+    try:
+        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2) as db:
+            rows = db.execute("SELECT public_json FROM jobs WHERE request_key=?", (request_key,)).fetchall()
+        jobs = [json.loads(row[0]) for row in rows]
+        return [job for job in jobs if isinstance(job, dict) and job.get("plugin_id") == plugin_id]
+    except (OSError, sqlite3.Error, ValueError):
+        return []
+
+
 async def reconcile_ttd_plugin_runs() -> int:
     pending = await asyncio.to_thread(CHANNEL_DB.list_pending_ttd_plugin_runs, 100)
     reconciled = 0
@@ -2492,31 +2543,22 @@ async def reconcile_ttd_plugin_runs() -> int:
         plugin_id = str(run.get("plugin_id") or "")
         request_key = str(run.get("request_key") or "")
         if not plugin_id or not valid_ttd_request_key(request_key):
-            logging.warning("跳过格式无效的旧 TTD request_key，禁止查询或重放: %s", request_key)
             continue
-        path = f"/api/toolbox/plugins/{urllib.parse.quote(plugin_id, safe='')}/jobs?{urllib.parse.urlencode({'request_key': request_key})}"
-        jobs: list[dict[str, Any]] = []
         try:
-            jobs = matching_ttd_plugin_jobs(await ttd_request("GET", path), request_key)
-        except (HTTPException, ValueError, TypeError) as exc:
-            logging.info("TTD job 查询不可用，将尝试幂等重放 request_key=%s error=%s", request_key, type(exc).__name__)
-        if len(jobs) > 1:
+            payload = await ttd_request("GET", f"/api/toolbox/plugins/{urllib.parse.quote(plugin_id, safe='')}/jobs")
+            jobs = matching_ttd_plugin_jobs(payload, request_key)
+        except (HTTPException, ValueError, TypeError):
+            jobs = []
+        if not jobs:
+            jobs = await asyncio.to_thread(retained_ttd_plugin_jobs, plugin_id, request_key)
+        if len(jobs) != 1 or not ttd_plugin_job_id(jobs[0]):
+            # TTD retains only 20 jobs per plugin. Zero results may mean evicted,
+            # so replay could create a duplicate even with the original key.
             continue
-        if len(jobs) == 1:
-            job = jobs[0]
-            result = job
-        else:
-            # TTD's request_key makes replay of this same logical run idempotent.
-            # It is the recovery path for accepted runs whose response was lost.
-            try:
-                settings = unwrap_params(await ttd_request("GET", f"/api/toolbox/plugins/{urllib.parse.quote(plugin_id, safe='')}/settings"))
-                if not settings:
-                    continue
-                result = await ttd_request("POST", f"/api/toolbox/plugins/{urllib.parse.quote(plugin_id, safe='')}/run", {"params": settings, "save_settings": False, "request_key": request_key})
-            except (HTTPException, ValueError, TypeError) as exc:
-                logging.info("TTD 幂等重放待处理 request_key=%s error=%s", request_key, type(exc).__name__)
-                continue
-        await asyncio.to_thread(CHANNEL_DB.mark_ttd_plugin_run_accepted, request_key, ttd_plugin_job_id(result), json.dumps(result, ensure_ascii=False))
+        try:
+            await asyncio.to_thread(CHANNEL_DB.mark_ttd_plugin_run_accepted, request_key, ttd_plugin_job_id(jobs[0]), json.dumps(jobs[0], ensure_ascii=False))
+        except (OSError, sqlite3.Error):
+            continue
         reconciled += 1
     return reconciled
 
@@ -2569,12 +2611,17 @@ async def trigger_ttd_plugin_cycle() -> dict[str, Any]:
             raise HTTPException(status_code=502, detail="TTD 插件设置未返回 params")
         request_key = secrets.token_hex(16)
         # Persist the intent before the network call. Uncertain outcomes reuse this key.
-        run = await asyncio.to_thread(CHANNEL_DB.reserve_ttd_plugin_run, plugin_id, request_key)
+        payload = {"params": params, "save_settings": False, "request_key": request_key}
+        run = await asyncio.to_thread(CHANNEL_DB.reserve_ttd_plugin_run, plugin_id, request_key, json.dumps(payload, ensure_ascii=False))
         request_key = str(run["request_key"])
-        result = await ttd_request(
-            "POST", f"/api/toolbox/plugins/{plugin_id}/run",
-            {"params": params, "save_settings": False, "request_key": request_key},
-        )
+        if not run.get("reserved_new"):
+            await reconcile_ttd_plugin_runs()
+            saved = await asyncio.to_thread(CHANNEL_DB.get_ttd_plugin_run, request_key)
+            accepted = bool(saved and saved.get("status") == "accepted")
+            return {"triggered": accepted, "request_key": request_key, "plugin_id": plugin_id,
+                    "reason": "已关联现有 TTD 任务" if accepted else "TTD 提交结果待对账，未重建任务"}
+        # Send exactly the immutable payload committed before the first submission.
+        result = await ttd_request("POST", f"/api/toolbox/plugins/{plugin_id}/run", json.loads(run["payload_json"]))
         job_id = ttd_plugin_job_id(result)
         await asyncio.to_thread(CHANNEL_DB.mark_ttd_plugin_run_accepted, request_key, job_id, json.dumps(result, ensure_ascii=False))
         return {"triggered": True, "request_key": request_key, "plugin_id": plugin_id, "reason": "已加入转存队列，正在处理"}
@@ -2585,7 +2632,7 @@ async def trigger_ttd_plugin_cycle() -> dict[str, Any]:
         except (OSError, sqlite3.Error):
             pending = None
         return {"triggered": False, "request_key": (pending or {}).get("request_key"), "plugin_id": plugin_id,
-                "reason": "TTD 插件运行结果待对账，后续重试将复用同一 request_key"}
+                "reason": "TTD 插件运行结果待对账，保留同一 request_key，未重建任务"}
 
 
 def enqueue_manual_inbox(data_dir: Path, url: str, text: str) -> bool:

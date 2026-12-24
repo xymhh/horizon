@@ -61,9 +61,12 @@ class Re0ApiTests(unittest.TestCase):
             self.assertFalse(first["triggered"])
             self.assertRegex(first["request_key"], r"^[a-f0-9]{32}$")
             self.assertEqual(first["request_key"], second["request_key"])
-            self.assertEqual(calls[0]["request_key"], calls[1]["request_key"])
+            self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0]["params"], {"folder": "x"})
-            self.assertEqual(main.CHANNEL_DB.get_ttd_plugin_run(second["request_key"])["status"], "accepted")
+            saved = main.CHANNEL_DB.get_ttd_plugin_run(second["request_key"])
+            self.assertEqual(saved["status"], "pending_reconciliation")
+            import json
+            self.assertEqual(json.loads(saved["payload_json"]), calls[0])
         finally:
             main.CHANNEL_DB = old_db
 
@@ -85,11 +88,11 @@ class Re0ApiTests(unittest.TestCase):
                 self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 1)
             saved = main.CHANNEL_DB.get_ttd_plugin_run("0123456789abcdef0123456789abcdef")
             self.assertEqual((saved["status"], saved["job_id"]), ("accepted", "job-42"))
-            self.assertIn("request_key=0123456789abcdef0123456789abcdef", calls[0][1])
+            self.assertEqual(calls[0][1], "/api/toolbox/plugins/quark-to-115/jobs")
         finally:
             main.CHANNEL_DB = old_db
 
-    def test_ttd_accepted_response_lost_replays_same_key_idempotently(self):
+    def test_ttd_response_lost_with_evicted_job_never_replays(self):
         from backend.channel_db import ChannelDatabase
         path = Path(self.temp.name) / "ttd-lost-response.sqlite"
         old_db = main.CHANNEL_DB
@@ -105,9 +108,9 @@ class Re0ApiTests(unittest.TestCase):
             return {"job_id": "job-replayed"}
         try:
             with patch.object(main, "ttd_request", fake_ttd):
-                self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 1)
-            self.assertEqual(calls[-1][2]["request_key"], "0123456789abcdef0123456789abcdef")
-            self.assertEqual(main.CHANNEL_DB.get_ttd_plugin_run("0123456789abcdef0123456789abcdef")["job_id"], "job-replayed")
+                self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 0)
+            self.assertTrue(all(method == "GET" for method, _, _ in calls))
+            self.assertEqual(main.CHANNEL_DB.get_ttd_plugin_run("0123456789abcdef0123456789abcdef")["status"], "pending_reconciliation")
         finally:
             main.CHANNEL_DB = old_db
 
@@ -165,7 +168,7 @@ class Re0ApiTests(unittest.TestCase):
         finally:
             main.CHANNEL_DB = old_db
 
-    def test_new_ttd_run_does_not_reuse_invalid_legacy_pending_key(self):
+    def test_invalid_legacy_pending_key_blocks_new_submission(self):
         from backend.channel_db import ChannelDatabase
         path = Path(self.temp.name) / "ttd-legacy-pending.sqlite"
         old_db = main.CHANNEL_DB
@@ -178,8 +181,9 @@ class Re0ApiTests(unittest.TestCase):
         try:
             with patch.object(main, "ttd_request", fake_ttd):
                 result = asyncio.run(main.trigger_ttd_plugin_cycle())
-            self.assertRegex(result["request_key"], r"^[a-f0-9]{32}$")
-            self.assertEqual(calls[-1][2]["request_key"], result["request_key"])
+            self.assertEqual(result["request_key"], "legacy-key-with-invalid-format")
+            self.assertFalse(result["triggered"])
+            self.assertTrue(all(method == "GET" for method, _, _ in calls))
         finally:
             main.CHANNEL_DB = old_db
 
@@ -390,7 +394,8 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual(second.json()["task"]["skipped_count"], 1)
         submit.assert_awaited_once()
         self.assertEqual(submit.await_args.args[0], {"url": "https://file/8"})
-        self.assertTrue(submit.await_args.args[1].startswith("信号 (2024) {tmdb-64840} S01E08 [horizon-"))
+        self.assertEqual(submit.await_args.args[1], "信号 (2024) {tmdb-64840} S01E08.mkv")
+        self.assertIn("/horizon-", submit.await_args.args[2])
 
     def test_manual_version_confirmation_persists_mapping_and_updates_pending_row(self):
         import backend.main as main
@@ -552,7 +557,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
         self.assertEqual(first, ("deep-id", files))
         self.assertEqual(second, ("nested-id", files))
 
-    def test_tv_share_creates_only_missing_episode_rows_and_starts_with_limit(self):
+    def test_tv_share_creates_all_episode_rows_independent_of_emby_with_limit(self):
         import asyncio
         import backend.main as main
         from backend.channel_db import ChannelDatabase
@@ -563,7 +568,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
             files = [{"name": f"{episode:03d}.mkv", "path": "", "size": 100, "req": {"url": f"https://file/{episode}"}} for episode in range(1, 206)]
             missing = [{"season": 1, "episode": episode} for episode in range(101, 206)]
             submitted = []
-            async def fake_submit(req, name):
+            async def fake_submit(req, name, download_path=None):
                 submitted.append((req, name))
                 return f"gopeed-{len(submitted)}"
             try:
@@ -575,14 +580,14 @@ class EpisodeFileTransferTests(unittest.TestCase):
                      patch.object(main.shutil, "disk_usage", return_value=type("Usage", (), {"free": 100 * 1024**3})()):
                     result = asyncio.run(main.create_media_transfer_task(source_url="https://pan.quark.cn/s/share", title="凡人修仙传", tmdb_id=1234, media_type="tv", year="2020"))
                 rows = main.CHANNEL_DB.list_media_tasks(500)
-                self.assertEqual(result["created_count"], 105)
-                self.assertEqual(result["skipped_count"], 100)
-                self.assertEqual(len(rows), 105)
+                self.assertEqual(result["created_count"], 205)
+                self.assertEqual(result["skipped_count"], 0)
+                self.assertEqual(len(rows), 205)
                 self.assertEqual(len(submitted), 5)
                 self.assertEqual(sum(row["status"] == "downloading" for row in rows), 5)
-                self.assertEqual(sum(row["status"] == "pending_download" for row in rows), 100)
-                self.assertEqual(submitted[0][0], {"url": "https://file/101"})
-                self.assertTrue(submitted[0][1].startswith("凡人修仙传 (2020) {tmdb-1234} S01E101 [horizon-"))
+                self.assertEqual(sum(row["status"] == "pending_download" for row in rows), 200)
+                self.assertEqual(submitted[0][0], {"url": "https://file/1"})
+                self.assertEqual(submitted[0][1], "凡人修仙传 (2020) {tmdb-1234} S01E01.mkv")
                 self.assertEqual(rows[0]["planned_name"], "凡人修仙传 (2020) {tmdb-1234} S01E205.mkv")
             finally:
                 main.CHANNEL_DB = old_db
@@ -601,7 +606,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
         self.assertEqual(result, "file-task")
         self.assertEqual(calls, [("POST", "/api/v1/tasks", {"req": req, "opts": {"name": "剧名 (2024) {tmdb-9} S01E01.mkv", "path": "/app/Downloads"}})])
 
-    def test_unavailable_emby_blocks_share_even_when_plugin_queue_has_done(self):
+    def test_unavailable_emby_does_not_block_share_or_use_plugin_done(self):
         import asyncio
         import backend.main as main
         from backend.channel_db import ChannelDatabase
@@ -615,11 +620,10 @@ class EpisodeFileTransferTests(unittest.TestCase):
                 with patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": False, "missing": []})), \
                      patch.object(main, "get_queues_data", AsyncMock(return_value={"download": [{"tmdb_id": 1234, "season": 1, "episode": 1, "status": "done"}], "upload": []})), \
                      patch.object(main, "start_pending_episode_downloads", AsyncMock()) as start:
-                    with self.assertRaises(HTTPException) as error:
-                        asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share", title="剧名", tmdb_id=1234, year="2024", channel_id="", message_id=None, source="telegram", resolved_files=files))
-                self.assertEqual(error.exception.status_code, 503)
-                start.assert_not_awaited()
-                self.assertEqual(main.CHANNEL_DB.list_media_tasks(), [])
+                    result = asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share", title="剧名", tmdb_id=1234, year="2024", channel_id="", message_id=None, source="telegram", resolved_files=files))
+                self.assertEqual(result["created_count"], 1)
+                start.assert_awaited_once()
+                self.assertEqual(len(main.CHANNEL_DB.list_media_tasks()), 1)
             finally:
                 main.CHANNEL_DB = old_db
 
@@ -992,11 +996,10 @@ class TransferPolicyTests(unittest.TestCase):
                 with patch.object(main, "resolve_gopeed_quark_share", AsyncMock(return_value=("rid",files))) as resolve, \
                      patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured":False,"missing":[]})), \
                      patch.object(main, "get_queues_data", AsyncMock(return_value={"download":[{"tmdb_id":77,"season":1,"episode":1,"status":"done"}],"upload":[]})):
-                    with self.assertRaises(HTTPException) as error:
-                        asyncio.run(main.create_media_transfer_task(source_url="https://pan.quark.cn/s/share",title="剧集",tmdb_id=77,media_type="tv",year="2024",source="telegram"))
-                self.assertEqual(error.exception.status_code, 503)
-                resolve.assert_not_awaited()
-                self.assertEqual(main.CHANNEL_DB.list_media_tasks(), [])
+                    result = asyncio.run(main.create_media_transfer_task(source_url="https://pan.quark.cn/s/share",title="剧集",tmdb_id=77,media_type="tv",year="2024",source="telegram"))
+                self.assertEqual(result["created_count"], 1)
+                resolve.assert_awaited_once()
+                self.assertEqual(len(main.CHANNEL_DB.list_media_tasks()), 1)
             finally:
                 main.CHANNEL_DB = old
 
@@ -1033,7 +1036,7 @@ class TransferPolicyTests(unittest.TestCase):
             main.CHANNEL_DB=ChannelDatabase(Path(folder)/"tasks.sqlite")
             files=[{"name":"S01E02-small.mkv","size":100,"req":{"url":"https://file/small"}}, {"name":"S01E02-large.mkv","size":200,"req":{"url":"https://file/large"}}]
             submitted=[]
-            async def submit(req,name): submitted.append((req,name)); return "large-task"
+            async def submit(req,name,download_path=None): submitted.append((req,name)); return "large-task"
             try:
                 with patch.object(main,"get_emby_missing_data",AsyncMock(return_value={"configured":True,"matched":True,"missing":[{"season":1,"episode":2}]})), \
                      patch.object(main,"get_settings_data",AsyncMock(return_value={"max_downloads":1})), \

@@ -100,6 +100,7 @@ class ChannelDatabase:
                     status TEXT NOT NULL DEFAULT 'pending_reconciliation',
                     job_id TEXT NOT NULL DEFAULT '',
                     result_json TEXT NOT NULL DEFAULT '',
+                    payload_json TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -167,6 +168,10 @@ class ChannelDatabase:
                 db.execute("ALTER TABLE ttd_plugin_runs ADD COLUMN job_id TEXT NOT NULL DEFAULT ''")
             if "result_json" not in plugin_run_columns:
                 db.execute("ALTER TABLE ttd_plugin_runs ADD COLUMN result_json TEXT NOT NULL DEFAULT ''")
+            if "payload_json" not in plugin_run_columns:
+                db.execute("ALTER TABLE ttd_plugin_runs ADD COLUMN payload_json TEXT NOT NULL DEFAULT ''")
+            if "media_metadata" not in media_columns:
+                db.execute("ALTER TABLE media_transfer_tasks ADD COLUMN media_metadata TEXT NOT NULL DEFAULT ''")
             if "manual_transfer_requested" not in message_columns:
                 db.execute("ALTER TABLE channel_messages ADD COLUMN manual_transfer_requested INTEGER NOT NULL DEFAULT 0")
             db.execute(
@@ -318,7 +323,7 @@ class ChannelDatabase:
         with self._lock,self.connect() as db:
             db.execute("UPDATE channel_transfer_requests SET status=?,message=?,updated_at=? WHERE request_id=?",(status,message,self.now(),request_id))
 
-    def reserve_ttd_plugin_run(self, plugin_id: str, request_key: str) -> dict[str, Any]:
+    def reserve_ttd_plugin_run(self, plugin_id: str, request_key: str, payload_json: str = "") -> dict[str, Any]:
         """Persist an idempotency key before an external plugin run is submitted."""
         now = self.now()
         with self._lock, self.connect() as db:
@@ -326,16 +331,14 @@ class ChannelDatabase:
                 "SELECT * FROM ttd_plugin_runs WHERE plugin_id=? AND status='pending_reconciliation' ORDER BY created_at DESC",
                 (str(plugin_id),),
             ).fetchall()
-            # Pre-contract rows may contain URL-safe keys from an older build.
-            # Never reuse those keys because TTD rejects them by contract.
-            row = next((candidate for candidate in rows if re.fullmatch(r"[a-f0-9]{32}", str(candidate["request_key"] or ""))), None)
-            if row:
-                return dict(row)
+            # Every unresolved intent blocks a new run, including legacy keys.
+            if rows:
+                return {**dict(rows[0]), "reserved_new": False}
             db.execute(
-                "INSERT INTO ttd_plugin_runs(request_key,plugin_id,status,created_at,updated_at) VALUES(?,?,'pending_reconciliation',?,?)",
-                (str(request_key), str(plugin_id), now, now),
+                "INSERT INTO ttd_plugin_runs(request_key,plugin_id,status,payload_json,created_at,updated_at) VALUES(?,?,'pending_reconciliation',?,?,?)",
+                (str(request_key), str(plugin_id), str(payload_json), now, now),
             )
-            return dict(db.execute("SELECT * FROM ttd_plugin_runs WHERE request_key=?", (str(request_key),)).fetchone())
+            return {**dict(db.execute("SELECT * FROM ttd_plugin_runs WHERE request_key=?", (str(request_key),)).fetchone()), "reserved_new": True}
 
     def mark_ttd_plugin_run_accepted(self, request_key: str, job_id: str = "", result_json: str = "") -> None:
         with self._lock, self.connect() as db:
@@ -394,7 +397,7 @@ class ChannelDatabase:
         return dict(row) if row else None
 
     def update_media_task(self, task_id: str, **fields: Any) -> None:
-        allowed = {"gopeed_task_id","gopeed_req","download_path","planned_name","size","downloaded","speed","status","stage","error"}
+        allowed = {"gopeed_task_id","gopeed_req","download_path","planned_name","size","downloaded","speed","status","stage","error","media_metadata"}
         values = {key:value for key,value in fields.items() if key in allowed}
         if not values:
             return
