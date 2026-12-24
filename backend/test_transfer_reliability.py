@@ -321,3 +321,15 @@ class TransferRecoveryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+    def test_enqueue_only_missing_episodes_22_to_24(self):
+        files = [{"name": f"S01E{ep:02d}.mkv", "path": "", "size": 10, "req": {"url": f"https://file/{ep}"}} for ep in range(1, 25)]
+        missing = {(1, ep) for ep in range(22, 41)}
+        with patch.object(main, "start_pending_episode_downloads", AsyncMock(return_value=0)):
+            result = asyncio.run(main.enqueue_episode_share(
+                source_url="https://pan.quark.cn/s/share24", title="新聊斋", tmdb_id=284200,
+                year="2026", channel_id="", message_id=None, source="manual",
+                resolved_files=files, emby_missing=missing))
+        self.assertEqual([e["episode"] for e in result["created_episodes"]], [22, 23, 24])
+        self.assertEqual(result["skipped_count"], 21)
+        self.assertEqual(sorted(t["episode"] for t in self.database.list_media_tasks()), [22, 23, 24])

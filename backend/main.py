@@ -908,6 +908,17 @@ async def enqueue_episode_share(
     message_id: int | None, source: str, resolved_files: list[dict[str, Any]],
     emby_missing: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
+    if emby_missing is None:
+        try:
+            emby = await get_emby_missing_data("tv", tmdb_id)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载") from exc
+        if not emby.get("configured") or not emby.get("matched") or emby.get("error"):
+            raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载")
+        emby_missing = {
+            (int(item.get("season") or 0), int(item.get("episode") or 0))
+            for item in emby.get("missing", []) if isinstance(item, dict)
+        }
     rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
     active_by_episode = {
         (int(item.get("season") or 1), int(item.get("episode") or 0)): item
@@ -927,6 +938,9 @@ async def enqueue_episode_share(
     created: list[dict[str, int]] = []
     skipped: list[dict[str, int]] = []
     for (season, episode), file in sorted(largest.items()):
+        if (season, episode) not in emby_missing:
+            skipped.append({"season": season, "episode": episode})
+            continue
         existing = active_by_episode.get((season, episode))
         extension = Path(str(file.get("name") or "")).suffix
         planned_name = format_media_filename(title, year, tmdb_id, season, episode, extension)
