@@ -68,7 +68,7 @@ COOKIE_SECURE=true
 
 桌面和移动端使用悬浮底部导航，包含探索、频道、任务及设置。探索页提供 TMDB 电影/剧集搜索筛选、追剧日历和 TTD 榜单缓存，详情页展示真实频道资源与缺集状态。订阅页的 TMDB 趋势/搜索、ttd 榜单缓存和自填白名单都是真实来源，不提供假数据回退。队列、频道和待比较数据每 10 秒轮询。设置页通过 FastAPI 读写 `/api/toolbox/plugins/quark-to-115/settings`，服务端补齐新增字段默认值，并保留插件接口未知字段后合并回写。
 
-手动频道转存由视界自有任务链处理。后端将夸克链接提交给 Gopeed 扩展，使用 `/app/Downloads`，下载完成后用 ffprobe 检查文件并按 `剧名 (年份) [tmdbid-ID] SxxExx` 命名，再通过 CD2 gRPC CopyFile 复制到频道目录。自有任务存储在 `/secrets/channel_messages.db` 的 `media_transfer_tasks` 表，插件定时自动转存仍保持启用。自有任务优先按 TMDB 剧集集号去重，并结合 Emby 缺集状态避免重复下载。
+手动频道转存由视界自有任务链处理。后端将夸克链接提交给 Gopeed 扩展，使用 `/app/Downloads`，下载完成后用 ffprobe 检查文件并按 `剧名 (年份) {tmdb-ID} SxxExx` 命名，再直接复制到 CD2 挂载目录 `/CloudNAS/TTD/频道` 并删除本地下载文件。CD2 gRPC 只用于读取上传进度。自有任务存储在 `/secrets/channel_messages.db` 的 `media_transfer_tasks` 表，插件定时自动转存仍保持启用。自有任务优先按 TMDB 剧集集号去重，并结合 Emby 缺集状态避免重复下载。
 Gopeed 夸克扩展的 `max_file_count` 若小于 2000，视界会在解析前通过 Gopeed 扩展设置接口只更新此字段；Cookie 和其它扩展设置不读取或覆盖。解析接口返回的完整文件列表为空时不建任务；对验收分享 `094d52802c52`，少于 205 个文件会拒绝创建下载并明确报出解析数量。
 
 API 页面请求需具备登录会话。`POST /api/login`、`POST /api/logout`、`GET /api/session`、`GET /api/dashboard`（兼容别名）、`GET /api/overview`、`GET /api/queues`、`GET /api/channels`、`GET /api/channel-messages`、`POST /api/channel-actions`、`GET /api/pending`、`GET/PUT /api/settings`、`GET /api/integrations`、`GET /api/discover`、`GET /api/discover/genres`、`GET /api/discover/search?q=`、`GET /api/media/{type}/{id}`、`GET /api/calendar`、`GET /api/emby/missing/{type}/{id}`、`GET /api/media-resources/{id}`、`GET /api/rankings`、`POST/DELETE /api/subscriptions`、`GET /api/cd2/uploads`、`GET /api/channel-messages` 和公开的 `GET /rss.xml`。TMDB key 只从 ttd `user.env` 读取并仅由后端用于请求。频道弹窗的“转存到 115”会创建视界自有下载任务。插件 `manual_inbox` 仍保留给插件定时自动转存使用。

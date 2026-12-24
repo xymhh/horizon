@@ -194,7 +194,7 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual(second.status_code, 200, second.text)
         self.assertEqual(second.json()["task"]["created_count"], 0)
         self.assertEqual(second.json()["task"]["skipped_count"], 1)
-        submit.assert_awaited_once_with({"url": "https://file/8"}, "信号 (2024) [tmdbid-64840] S01E08.mkv")
+        submit.assert_awaited_once_with({"url": "https://file/8"}, "信号 (2024) {tmdb-64840} S01E08.mkv")
 
     def test_manual_version_confirmation_persists_mapping_and_updates_pending_row(self):
         import backend.main as main
@@ -388,8 +388,8 @@ class EpisodeFileTransferTests(unittest.TestCase):
                 self.assertEqual(sum(row["status"] == "downloading" for row in rows), 5)
                 self.assertEqual(sum(row["status"] == "pending_download" for row in rows), 100)
                 self.assertEqual(submitted[0][0], {"url": "https://file/101"})
-                self.assertEqual(submitted[0][1], "凡人修仙传 (2020) [tmdbid-1234] S01E101.mkv")
-                self.assertEqual(rows[0]["planned_name"], "凡人修仙传 (2020) [tmdbid-1234] S01E205.mkv")
+                self.assertEqual(submitted[0][1], "凡人修仙传 (2020) {tmdb-1234} S01E101.mkv")
+                self.assertEqual(rows[0]["planned_name"], "凡人修仙传 (2020) {tmdb-1234} S01E205.mkv")
             finally:
                 main.CHANNEL_DB = old_db
 
@@ -403,9 +403,9 @@ class EpisodeFileTransferTests(unittest.TestCase):
             return {"id": "file-task"}
         req = {"url": "https://file/1", "headers": {"authorization": "opaque"}}
         with patch.object(main, "gopeed_request", fake_request):
-            result = asyncio.run(main.submit_gopeed_resolved_file(req, "剧名 (2024) [tmdbid-9] S01E01.mkv"))
+            result = asyncio.run(main.submit_gopeed_resolved_file(req, "剧名 (2024) {tmdb-9} S01E01.mkv"))
         self.assertEqual(result, "file-task")
-        self.assertEqual(calls, [("POST", "/api/v1/tasks", {"req": req, "opts": {"name": "剧名 (2024) [tmdbid-9] S01E01.mkv", "path": "/app/Downloads"}})])
+        self.assertEqual(calls, [("POST", "/api/v1/tasks", {"req": req, "opts": {"name": "剧名 (2024) {tmdb-9} S01E01.mkv", "path": "/app/Downloads"}})])
 
     def test_unavailable_emby_uses_done_plugin_episode_fallback(self):
         import asyncio
@@ -560,41 +560,41 @@ class TaskCenterApiTests(unittest.TestCase):
         self.assertEqual(metadata["poster_url"], "https://image.tmdb.org/t/p/w500/poster.jpg")
 
 class Cd2UploadPipelineTests(unittest.TestCase):
-    def test_copy_permission_denied_falls_back_to_shared_cloud_mount_and_removes_local(self):
+    def test_media_filename_uses_ttd_tmdb_brace_format(self):
+        import backend.main as main
+        self.assertEqual(main.format_media_filename("云初令", "2026", 310818, 1, 24, ".mkv"), "云初令 (2026) {tmdb-310818} S01E24.mkv")
+
+    def test_upload_copies_to_cloud_mount_without_calling_cd2_copy_api(self):
         import asyncio
         import backend.main as main
         from backend.channel_db import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
-            old = (main.CHANNEL_DB, main.DOWNLOADS_DIR, main.CD2_DOWNLOADS_PATH, main.CD2_TOKEN_FILE)
+            old = (main.CHANNEL_DB, main.DOWNLOADS_DIR, main.CD2_TOKEN_FILE)
             downloads = Path(folder) / "downloads"
             cloud = Path(folder) / "cloud" / "频道"
             downloads.mkdir()
-            source = downloads / "剧集 S01E01.mkv"
+            source = downloads / "云初令 (2026) {tmdb-310818} S01E24.mkv"
             source.write_bytes(b"episode")
             main.CHANNEL_DB = ChannelDatabase(Path(folder) / "tasks.sqlite")
             main.DOWNLOADS_DIR = downloads
-            main.CD2_DOWNLOADS_PATH = "/mnt/media/downloads"
-            main.CD2_TOKEN_FILE = Path(folder) / "cd2.token"
-            main.CD2_TOKEN_FILE.write_text("read-only-token", encoding="utf-8")
+            main.CD2_TOKEN_FILE = Path(folder) / "missing-cd2.token"
             main.CHANNEL_DB.create_media_task({
                 "task_id": "upload-1", "dedupe_key": "upload-1", "source_url": "https://pan.quark.cn/s/x",
-                "tmdb_id": 1, "media_type": "tv", "title": "剧集", "season": 1, "episode": 1,
+                "tmdb_id": 310818, "media_type": "tv", "title": "云初令", "year": "2026", "season": 1, "episode": 24,
                 "planned_name": source.name, "download_path": str(source), "size": source.stat().st_size,
                 "status": "pending_upload", "stage": "upload",
             })
             try:
                 with patch.object(main, "get_settings_data", AsyncMock(return_value={"cd2_upload_dir": str(cloud)})), \
-                     patch.object(main.cd2_client, "copy_local_file", return_value={"success": False, "error": "令牌没有获取传输任务的权限"}) as copy_file:
+                     patch.object(main.cd2_client, "copy_local_file", side_effect=AssertionError("CopyFile must not run")):
                     asyncio.run(main.copy_media_task_to_cd2("upload-1", source))
-                copy_file.assert_called_once_with("read-only-token", "/mnt/media/downloads/剧集 S01E01.mkv", str(cloud))
                 row = main.CHANNEL_DB.get_media_task("upload-1")
                 self.assertEqual(row["status"], "done")
-                self.assertEqual(row["stage"], "done")
                 self.assertFalse(source.exists())
                 self.assertEqual((cloud / source.name).read_bytes(), b"episode")
             finally:
-                main.CHANNEL_DB, main.DOWNLOADS_DIR, main.CD2_DOWNLOADS_PATH, main.CD2_TOKEN_FILE = old
+                main.CHANNEL_DB, main.DOWNLOADS_DIR, main.CD2_TOKEN_FILE = old
 
     def test_shared_cloud_copy_handles_cloudfs_rename_error(self):
         import asyncio

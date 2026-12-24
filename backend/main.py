@@ -613,7 +613,7 @@ def format_media_filename(title: str, year: Any, tmdb_id: Any, season: int, epis
         tmdb_text = str(int(tmdb_id))
     except (TypeError, ValueError):
         tmdb_text = "0"
-    parts = [f"{safe_title} ({year_text})" if year_text else safe_title, f"[tmdbid-{tmdb_text}]"]
+    parts = [f"{safe_title} ({year_text})" if year_text else safe_title, f"{{tmdb-{tmdb_text}}}"]
     if season > 0 and episode > 0:
         parts.append(f"S{season:02d}E{episode:02d}")
     elif episode > 0:
@@ -1056,39 +1056,15 @@ async def _finish_owned_upload(task_id: str, local_path: Path, size: int) -> Non
 
 
 async def copy_media_task_to_cd2(task_id: str, local_path: Path) -> None:
-    token = await asyncio.to_thread(cd2_client.read_token, CD2_TOKEN_FILE)
-    if not token:
-        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error="CD2 令牌尚未设置")
-        return
     destination = str((await get_settings_data()).get("cd2_upload_dir") or DEFAULT_SETTINGS["cd2_upload_dir"])
-    try:
-        relative = local_path.resolve().relative_to(DOWNLOADS_DIR.resolve())
-    except ValueError:
-        relative = Path(local_path.name)
-    source_in_cd2 = str(Path(CD2_DOWNLOADS_PATH) / relative)
     await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="upload", error="", download_path=str(local_path))
     try:
-        result = await asyncio.to_thread(cd2_client.copy_local_file, token, source_in_cd2, destination)
-    except grpc.RpcError as exc:
-        if exc.code() != grpc.StatusCode.PERMISSION_DENIED:
-            _, reason = cd2_client.grpc_error_reason(exc)
-            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=reason)
-            return
-        result = {"success": False, "error": "令牌没有 CopyFile 权限"}
-    if not result.get("success"):
-        error = str(result.get("error") or "CD2 未接受文件")
-        if "权限" not in error and "permission" not in error.casefold():
-            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=error)
-            return
-        file_size = int(local_path.stat().st_size)
-        try:
-            await _copy_file_to_shared_cloud(local_path, destination)
-        except OSError as exc:
-            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=f"CD2 权限不足，直写频道目录失败: {exc}")
-            return
-        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="done", stage="done", download_path="", downloaded=file_size, speed=0, error="")
+        size = int(local_path.stat().st_size)
+        await _copy_file_to_shared_cloud(local_path, destination)
+    except OSError as exc:
+        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error=f"复制到 CD2 共享目录失败: {exc}")
         return
-    await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error="")
+    await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="done", stage="done", download_path="", downloaded=size, speed=0, error="")
 
 
 async def _owned_download_step(row: dict[str, Any], task: dict[str, Any] | None, semaphore: asyncio.Semaphore) -> dict[str, Any] | None:
