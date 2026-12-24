@@ -650,7 +650,52 @@ def parse_resolved_episode_file(file: dict[str, Any]) -> tuple[int, int]:
     return 0, 0
 
 
-def format_media_filename(title: str, year: Any, tmdb_id: Any, season: int, episode: int, extension: str) -> str:
+def _media_info_parts(metadata: dict[str, Any] | None) -> list[str]:
+    if not metadata:
+        return []
+    streams = metadata.get("streams") or []
+    video = next((s for s in streams if s.get("codec_type") == "video"), {})
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), {})
+    parts: list[str] = []
+    width = int(video.get("width") or 0)
+    if width >= 3800:
+        parts.append("2160p")
+    elif width >= 2500:
+        parts.append("1440p")
+    elif width >= 1900:
+        parts.append("1080p")
+    elif width >= 1200:
+        parts.append("720p")
+    elif width > 0:
+        parts.append("480p")
+    transfer = str(video.get("color_transfer") or "")
+    if transfer in {"smpte2084", "arib-std-b67"}:
+        parts.append("HDR")
+    codec = str(video.get("codec_name") or "").lower()
+    codec_map = {"hevc": "H.265", "h264": "H.264", "av1": "AV1", "vp9": "VP9", "mpeg4": "MPEG4"}
+    if codec in codec_map:
+        parts.append(codec_map[codec])
+    pix = str(video.get("pix_fmt") or "")
+    if "10" in pix:
+        parts.append("10-bit")
+    rate = str(video.get("avg_frame_rate") or video.get("r_frame_rate") or "")
+    try:
+        num, den = rate.split("/")
+        fps = round(int(num) / int(den)) if int(den) else 0
+    except (ValueError, ZeroDivisionError):
+        fps = 0
+    if fps >= 50:
+        parts.append(f"{fps}fps")
+    acodec = str(audio.get("codec_name") or "").lower()
+    channels = int(audio.get("channels") or 0)
+    layout = {8: "7.1", 6: "5.1", 2: "2.0", 1: "1.0"}.get(channels, "")
+    audio_map = {"eac3": "DDP", "ac3": "DD", "dts": "DTS", "truehd": "TrueHD", "aac": "AAC", "flac": "FLAC", "opus": "Opus"}
+    if acodec in audio_map:
+        parts.append(f"{audio_map[acodec]} {layout}".strip())
+    return parts
+
+
+def format_media_filename(title: str, year: Any, tmdb_id: Any, season: int, episode: int, extension: str, metadata: dict[str, Any] | None = None) -> str:
     safe_title = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", str(title or "未命名影视"))
     safe_title = re.sub(r"\s+", " ", safe_title).strip(" .") or "未命名影视"
     year_text = str(year or "").strip()
@@ -658,16 +703,29 @@ def format_media_filename(title: str, year: Any, tmdb_id: Any, season: int, epis
         tmdb_text = str(int(tmdb_id))
     except (TypeError, ValueError):
         tmdb_text = "0"
-    parts = [f"{safe_title} ({year_text})" if year_text else safe_title, f"{{tmdb-{tmdb_text}}}"]
-    if season > 0 and episode > 0:
-        parts.append(f"S{season:02d}E{episode:02d}")
-    elif episode > 0:
-        parts.append(f"E{episode:02d}")
     ext = str(extension or "").strip()
     if ext and not ext.startswith("."):
         ext = "." + ext
     if not re.fullmatch(r"\.[A-Za-z0-9]{1,10}", ext):
         ext = ".mkv"
+    info = _media_info_parts(metadata)
+    if info:
+        parts = [safe_title]
+        if year_text:
+            parts.append(year_text)
+        parts.append(f"{{tmdb-{tmdb_text}}}")
+        if season > 0 and episode > 0:
+            parts.append(f"S{season:02d}E{episode:02d}")
+            parts.append(f"第{episode}集")
+        elif episode > 0:
+            parts.append(f"E{episode:02d}")
+        parts.extend(info)
+        return ".".join(parts) + ext
+    parts = [f"{safe_title} ({year_text})" if year_text else safe_title, f"{{tmdb-{tmdb_text}}}"]
+    if season > 0 and episode > 0:
+        parts.append(f"S{season:02d}E{episode:02d}")
+    elif episode > 0:
+        parts.append(f"E{episode:02d}")
     return " ".join(parts) + ext
 
 
@@ -1302,7 +1360,7 @@ async def _owned_download_step(row: dict[str, Any], task: dict[str, Any] | None,
         try:
             metadata = await ffprobe_metadata(path)
             extension = media_extension(metadata, path.suffix)
-            final_name = format_media_filename(row.get("title") or "", row.get("year"), row.get("tmdb_id"), int(row.get("season") or 0), int(row.get("episode") or 0), extension)
+            final_name = format_media_filename(row.get("title") or "", row.get("year"), row.get("tmdb_id"), int(row.get("season") or 0), int(row.get("episode") or 0), extension, metadata)
             target = path.with_name(final_name)
             if target != path:
                 if target.exists():
@@ -1377,7 +1435,7 @@ async def _owned_upload_step(
                 if not row.get("media_metadata"):
                     try:
                         metadata = await ffprobe_metadata(path)
-                        final_name = format_media_filename(row.get("title") or "", row.get("year"), row.get("tmdb_id"), int(row.get("season") or 0), int(row.get("episode") or 0), media_extension(metadata, path.suffix))
+                        final_name = format_media_filename(row.get("title") or "", row.get("year"), row.get("tmdb_id"), int(row.get("season") or 0), int(row.get("episode") or 0), media_extension(metadata, path.suffix), metadata)
                         target = path.with_name(final_name)
                         if target != path:
                             if target.exists():
