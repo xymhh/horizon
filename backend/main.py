@@ -2478,6 +2478,8 @@ async def task_center(request: Request, group: str = "download", page: int = 1, 
     summary = {
         "download_speed": sum(int(x.get("speed") or 0) for x in active_items if str(x.get("status")) == "downloading"),
         "upload_speed": sum(int(x.get("speed") or 0) for x in active_items if str(x.get("status")) == "uploading"),
+        "downloading": sum(1 for x in active_items if str(x.get("status")) == "downloading"),
+        "uploading": sum(1 for x in active_items if str(x.get("status")) == "uploading"),
     }
     try:
         usage = shutil.disk_usage(DOWNLOADS_DIR)
