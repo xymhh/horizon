@@ -708,4 +708,6 @@ class Cd2UploadPipelineTests(unittest.TestCase):
 
     def test_episode_parser_does_not_treat_calendar_year_as_episode_number(self):
         import backend.main as main
-        self.assertEqual(main.parse_media_episode("现在就出发 (2023) S04E2026.mkv"), (0, 0))
+        self.assertEqual(main.parse_media_episode("现在就出发 (2026) S04E2026.mkv"), (4, 20))
+        self.assertEqual(main.parse_media_episode("节目 S04E2026.mkv"), (0, 0))
+        self.assertEqual(main.parse_resolved_episode_file({"name": "S04E2026.mkv", "path": "现在就出发 (2026)"}), (4, 20))

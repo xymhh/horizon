@@ -580,6 +580,12 @@ def parse_media_episode(title: str) -> tuple[int, int]:
                 episode = int(match.groupdict().get("episode") or 0)
             except (TypeError, ValueError):
                 continue
+            if episode > 999:
+                year_context = text[:match.start()] + " " + text[match.end():]
+                year_match = re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", year_context)
+                episode_text = str(match.groupdict().get("episode") or "")
+                if year_match and len(episode_text) == 4 and episode_text.endswith(year_match.group(0)[-2:]):
+                    episode = int(episode_text[:2])
             if 0 < episode <= 999:
                 return season, episode
     return 0, 0
@@ -602,6 +608,15 @@ def parse_resolved_episode_file(file: dict[str, Any]) -> tuple[int, int]:
                 numeric_episode = int(numeric.group(1))
     if numeric_episode is not None:
         return season_hint, numeric_episode
+    episode_match = re.search(r"(?i)s(?P<season>\d{1,2})\s*e(?:p)?(?P<episode>\d{1,4})", unicodedata.normalize("NFKC", values[0]))
+    if episode_match:
+        episode_text = episode_match.group("episode")
+        year_context = " ".join(values[1:] + [values[0][:episode_match.start()], values[0][episode_match.end():]])
+        year_match = re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", year_context)
+        if len(episode_text) == 4 and year_match and episode_text.endswith(year_match.group(0)[-2:]):
+            episode = int(episode_text[:2])
+            if episode > 0:
+                return int(episode_match.group("season") or 1), episode
     return 0, 0
 
 
