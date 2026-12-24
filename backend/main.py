@@ -1167,13 +1167,14 @@ async def _finish_owned_upload(task_id: str, local_path: Path, size: int) -> Non
         except HTTPException as exc:
             await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error=f"远端上传已完成，清理 Gopeed 任务失败: {exc.detail}")
             return
+    preserve_source = bool((row or {}).get("upload_backup_path"))
     try:
-        if local_path.is_file():
+        if not preserve_source and local_path.is_file():
             await asyncio.to_thread(local_path.unlink)
     except OSError as exc:
         await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error=f"115 已完成但本地文件删除失败: {exc}")
         return
-    await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="done", stage="done", download_path="", downloaded=size, speed=0, error="")
+    await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="done", stage="done", download_path=str(local_path) if preserve_source else "", downloaded=size, speed=0, error="")
 
 
 def pending_uploads_to_start(

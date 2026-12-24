@@ -188,6 +188,20 @@ class TransferRecoveryTests(unittest.TestCase):
         self.assertNotIn('[horizon-', saved['planned_name'])
         self.assertEqual(json.loads(saved['media_metadata']), metadata)
 
+    def test_recovered_upload_completion_retains_source_and_backup(self):
+        source = self.root / 'Film.mkv'
+        source.write_bytes(b'data')
+        backup = self.root / 'old-target.mkv'
+        backup.write_bytes(b'old target')
+        row = self.create_task(download_path=str(source))
+        self.database.update_media_task('local', upload_backup_path=str(backup))
+        asyncio.run(main._finish_owned_upload('local', source, 4))
+        saved = self.database.get_media_task('local')
+        self.assertEqual(saved['status'], 'done')
+        self.assertEqual(saved['download_path'], str(source))
+        self.assertEqual(source.read_bytes(), b'data')
+        self.assertEqual(backup.read_bytes(), b'old target')
+
     def test_task_retry_queues_background_upload_recovery(self):
         from fastapi.testclient import TestClient
         downloads = self.root / 'downloads'
