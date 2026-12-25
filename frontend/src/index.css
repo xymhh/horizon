@@ -331,8 +331,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .d-act-btn.ghost:hover{background:rgba(10,12,16,.65)}
 .d-act-btn.sub-on svg{color:#ff4d5e}
 .d-act-link{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
-.d-grid>*{min-width:0}.d-grid{display:grid;grid-template-columns:1fr;column-gap:16px;grid-template-areas:"status" "syn" "cast" "eps" "res" "rel" "info"}
-.d-status{grid-area:status}.d-syn{grid-area:syn}.d-cast{grid-area:cast}.d-eps{grid-area:eps}
+.d-grid>*{min-width:0}.d-grid{display:grid;grid-template-columns:1fr;column-gap:16px;grid-template-areas:"status" "syn" "cast" "res" "rel" "info"}
+.d-status{grid-area:status}.d-syn{grid-area:syn}.d-cast{grid-area:cast}.d-status-eps{margin-top:12px}
 .d-res{grid-area:res;min-width:0}.d-info-card{grid-area:info}.d-rel{grid-area:rel;min-width:0}
 .d-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
 .d-card h3{margin:0;font-size:15px;font-weight:650;display:flex;align-items:center;gap:8px}
@@ -394,7 +394,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .d-res-more{width:100%;min-height:38px;margin:8px 0}
 .d-rel-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 11px;margin-bottom:14px}
 @media(min-width:900px){
-  .d-grid{grid-template-columns:minmax(0,1fr) 318px;grid-template-areas:"syn status" "cast status" "eps info" "res info" "rel rel"}
+  .d-grid{grid-template-columns:minmax(0,1fr) 318px;grid-template-areas:"syn status" "cast status" "res info" "rel rel"}
   .d-rel-grid{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}
 }
 @media(max-width:640px){

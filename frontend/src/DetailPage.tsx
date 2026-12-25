@@ -235,43 +235,7 @@ export default function DetailPage(props: DetailPageProps) {
           aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
           <i style={{ width: `${pct}%` }} />
         </div>
-        {missingCount > 0 && <div className="d-miss-chips">
-          {missingList.slice(0, 12).map(m =>
-            <span className="d-miss-chip" key={`${m.season}-${m.episode}`}>{epLabel(m.season, m.episode, multiSeason)}</span>)}
-          {missingCount > 12 && <span className="d-miss-chip more">余 {missingCount - 12} 集</span>}
-        </div>}
-        <p className="d-note">{statusNote}</p>
-        <div className="d-status-act">
-          {!subscribed
-            ? <Button className="d-act-btn" onClick={props.onToggleSubscription}>
-                {isTv && missingCount > 0 ? "订阅并自动补缺集" : "订阅这部"}
-              </Button>
-            : isTv && missingCount > 0 &&
-              <Button variant="outline" className="d-act-btn ghost" onClick={props.onGoTasks}>去任务看进度</Button>}
-        </div>
-      </div>
-
-      {(detail.overview || props.busy) && <div className="d-card d-syn">
-        <h3>简介</h3>
-        {detail.tagline && <p className="d-tagline">{detail.tagline}</p>}
-        <p>{detail.overview || "正在读取详情…"}</p>
-      </div>}
-
-      {people.length > 0 && <div className="d-card d-cast">
-        <h3>演职员</h3>
-        <div className="d-cast-row">
-          {people.map((person, i) => <div className="d-cast-item" key={`${person.name}-${i}`}>
-            {person.profile_url
-              ? <img className="d-face" src={person.profile_url} alt="" loading="lazy" />
-              : <div className="d-face d-face-fallback">{String(person.name).slice(0, 1)}</div>}
-            <b title={person.name}>{person.name}</b>
-            {person.role && <small title={person.role}>{person.role}</small>}
-          </div>)}
-        </div>
-      </div>}
-
-      {isTv && embyKnown && totalEpisodes > 0 && <div className="d-card d-eps">
-        <h3>季集一览<span className="d-badge">共 {totalEpisodes} 集 · 已落盘 {haveCount}</span></h3>
+        {isTv && embyKnown && totalEpisodes > 0 && <div className="d-status-eps">
         {totalEpisodes <= 60 ? <>
           <div className="d-ep-legend">
             <span><i className="lg-have" />已落盘</span>
@@ -301,6 +265,35 @@ export default function DetailPage(props: DetailPageProps) {
               </div>
             : <p className="d-note">已播出的集数都已落盘。</p>}
         </>}
+      </div>}
+        <p className="d-note">{statusNote}</p>
+        <div className="d-status-act">
+          {!subscribed
+            ? <Button className="d-act-btn" onClick={props.onToggleSubscription}>
+                {isTv && missingCount > 0 ? "订阅并自动补缺集" : "订阅这部"}
+              </Button>
+            : isTv && missingCount > 0 &&
+              <Button variant="outline" className="d-act-btn ghost" onClick={props.onGoTasks}>去任务看进度</Button>}
+        </div>
+      </div>
+
+      {(detail.overview || props.busy) && <div className="d-card d-syn">
+        <h3>简介</h3>
+        {detail.tagline && <p className="d-tagline">{detail.tagline}</p>}
+        <p>{detail.overview || "正在读取详情…"}</p>
+      </div>}
+
+      {people.length > 0 && <div className="d-card d-cast">
+        <h3>演职员</h3>
+        <div className="d-cast-row">
+          {people.map((person, i) => <div className="d-cast-item" key={`${person.name}-${i}`}>
+            {person.profile_url
+              ? <img className="d-face" src={person.profile_url} alt="" loading="lazy" />
+              : <div className="d-face d-face-fallback">{String(person.name).slice(0, 1)}</div>}
+            <b title={person.name}>{person.name}</b>
+            {person.role && <small title={person.role}>{person.role}</small>}
+          </div>)}
+        </div>
       </div>}
 
       <div className="d-res">
