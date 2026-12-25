@@ -43,6 +43,8 @@ CHANNEL_CACHE_TTL = 300  # TG 频道名/最新消息缓存 5 分钟
 CHANNEL_ERROR_CACHE_TTL = 60
 MOCK_DATA = os.getenv("MOCK_DATA", "false").lower() in {"1", "true", "yes", "on"}
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "") or os.getenv("TTD_USERNAME", "") or "admin"
+ADMIN_AUTH_FILE = CONFIG_DIR / "admin_auth.json"
 SESSION_SECRET = os.getenv("SESSION_SECRET") or secrets.token_urlsafe(32)
 CD2_TOKEN_FILE = Path(os.getenv("CD2_TOKEN_FILE", "/secrets/cd2_api_token"))
 GOPEED_DOWNLOAD_PATH = "/app/Downloads"
@@ -172,6 +174,38 @@ def sanitize_response_for_log(value: str, limit: int = 1600) -> str:
 
 _login_fails: dict[str, list[float]] = {}
 
+
+def _hash_password(password: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 200_000).hex()
+
+
+def load_admin_auth(path: Path = ADMIN_AUTH_FILE) -> dict[str, str]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("username") and data.get("salt") and data.get("password_hash"):
+            return {k: str(data[k]) for k in ("username", "salt", "password_hash")}
+    except (OSError, ValueError):
+        pass
+    # 首次运行用环境变量里的现有账号播种，避免锁死；之后以本文件为准，与 TTD 无关。
+    salt = secrets.token_hex(16)
+    auth = {"username": ADMIN_USERNAME, "salt": salt, "password_hash": _hash_password(ADMIN_PASSWORD, salt)}
+    save_admin_auth(auth, path)
+    return auth
+
+
+def save_admin_auth(auth: dict[str, str], path: Path = ADMIN_AUTH_FILE) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(auth, ensure_ascii=False), encoding="utf-8")
+    tmp.chmod(0o600)
+    tmp.replace(path)
+
+
+def verify_admin(username: str, password: str, auth: dict[str, str] | None = None) -> bool:
+    auth = auth or load_admin_auth()
+    return bool(password) and hmac.compare_digest(username.strip(), auth["username"]) and hmac.compare_digest(_hash_password(password, auth["salt"]), auth["password_hash"])
+
+
 @app.post("/api/login")
 async def login(request: Request):
     ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (request.client.host if request.client else "unknown")
@@ -181,10 +215,11 @@ async def login(request: Request):
     if len(fails) >= 5:
         raise HTTPException(status_code=429, detail="尝试次数过多，10 分钟后再试")
     body = await request.json()
-    credential = str(body.get("credential", ""))
-    if not ADMIN_PASSWORD or not hmac.compare_digest(credential.encode(), ADMIN_PASSWORD.encode()):
+    username = str(body.get("username", ""))
+    credential = str(body.get("password") or body.get("credential", ""))
+    if not verify_admin(username, credential):
         fails.append(now)
-        raise HTTPException(status_code=401, detail="密码不正确")
+        raise HTTPException(status_code=401, detail="用户名或密码不正确")
     _login_fails.pop(ip, None)
     request.session.clear()
     request.session["authenticated"] = True
@@ -195,6 +230,131 @@ async def login(request: Request):
 async def logout(request: Request):
     request.session.clear()
     return {"ok": True}
+
+
+@app.get("/api/admin-auth")
+async def admin_auth_status(request: Request):
+    require_auth(request)
+    return {"username": load_admin_auth()["username"]}
+
+
+@app.put("/api/admin-auth")
+async def update_admin_auth(request: Request):
+    require_auth(request)
+    body = await request.json()
+    auth = load_admin_auth()
+    if not verify_admin(auth["username"], str(body.get("current_password", "")), auth):
+        raise HTTPException(status_code=401, detail="当前密码不正确")
+    username = str(body.get("username", "")).strip()
+    if not username:
+        raise HTTPException(status_code=422, detail="用户名不能为空")
+    new_password = str(body.get("new_password", ""))
+    if new_password and len(new_password) < 6:
+        raise HTTPException(status_code=422, detail="新密码至少 6 位")
+    if new_password:
+        salt = secrets.token_hex(16)
+        auth = {"username": username, "salt": salt, "password_hash": _hash_password(new_password, salt)}
+    else:
+        auth = {**auth, "username": username}
+    save_admin_auth(auth)
+    return {"username": username}
+
+
+def update_horizon_env(updates: dict[str, str]) -> None:
+    path = CONFIG_DIR / "horizon.env"
+    env = parse_user_env(path.read_text(encoding="utf-8")) if path.exists() else {}
+    env.update(updates)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8")
+    tmp.chmod(0o600)
+    tmp.replace(path)
+
+
+@app.post("/api/115/qrcode/start")
+async def qrcode_115_start(request: Request):
+    require_auth(request)
+    async with httpx.AsyncClient(timeout=20, headers={"User-Agent": "Mozilla/5.0"}) as client:
+        resp = await client.get("https://qrcodeapi.115.com/api/1.0/web/1.0/token/")
+        data = (resp.json() or {}).get("data") or {}
+        if not data.get("uid"):
+            raise HTTPException(status_code=502, detail="115 二维码获取失败")
+        img = await client.get("https://qrcodeapi.115.com/api/1.0/mac/1.0/qrcode", params={"uid": data["uid"]})
+    import base64
+    return {"uid": data["uid"], "time": data.get("time"), "sign": data.get("sign"),
+            "image": "data:image/png;base64," + base64.b64encode(img.content).decode()}
+
+
+@app.get("/api/115/qrcode/status")
+async def qrcode_115_status(request: Request, uid: str, time: str, sign: str):
+    require_auth(request)
+    async with httpx.AsyncClient(timeout=20, headers={"User-Agent": "Mozilla/5.0"}) as client:
+        resp = await client.get("https://qrcodeapi.115.com/get/status/", params={"uid": uid, "time": time, "sign": sign})
+        payload = resp.json() or {}
+        status = (payload.get("data") or {}).get("status")
+        if status != 2:
+            return {"status": status, "logged": False}
+        login = await client.post("https://passportapi.115.com/app/1.0/web/1.0/login/qrcode/",
+                                  data={"account": uid, "app": "web"})
+        result = (login.json() or {}).get("data") or {}
+    cookie = result.get("cookie") or {}
+    if isinstance(cookie, dict):
+        cookie_str = "; ".join(f"{k}={v}" for k, v in cookie.items() if v)
+    else:
+        cookie_str = str(cookie)
+    if not cookie_str:
+        raise HTTPException(status_code=502, detail="115 扫码登录未拿到 Cookie")
+    await asyncio.to_thread(update_horizon_env, {"ENV_115_COOKIES": cookie_str})
+    return {"status": 2, "logged": True, "username": result.get("user_name") or ""}
+
+
+_tg_pending: dict[str, Any] = {}
+
+
+@app.post("/api/tg/login/start")
+async def tg_login_start(request: Request):
+    require_auth(request)
+    body = await request.json()
+    env = await read_horizon_env()
+    api_id = str(body.get("api_id") or env.get("ENV_TG_API_ID") or "").strip()
+    api_hash = str(body.get("api_hash") or env.get("ENV_TG_API_HASH") or "").strip()
+    phone = str(body.get("phone") or "").strip()
+    if not api_id.isdigit() or not api_hash or not phone:
+        raise HTTPException(status_code=422, detail="填 API ID、API Hash 和手机号（带区号）")
+    from telethon import TelegramClient
+    session_path = CONFIG_DIR / "tg_login_pending"
+    client = TelegramClient(str(session_path), int(api_id), api_hash, proxy=parse_tg_proxy(env), connection_retries=2, timeout=15)
+    await client.connect()
+    sent = await client.send_code_request(phone)
+    _tg_pending.clear()
+    _tg_pending.update({"client": client, "phone": phone, "phone_code_hash": sent.phone_code_hash, "api_id": api_id, "api_hash": api_hash})
+    return {"ok": True, "detail": "验证码已发送"}
+
+
+@app.post("/api/tg/login/verify")
+async def tg_login_verify(request: Request):
+    require_auth(request)
+    if not _tg_pending.get("client"):
+        raise HTTPException(status_code=409, detail="先发送验证码")
+    body = await request.json()
+    client = _tg_pending["client"]
+    from telethon.errors import SessionPasswordNeededError
+    try:
+        await client.sign_in(phone=_tg_pending["phone"], code=str(body.get("code") or "").strip(),
+                             phone_code_hash=_tg_pending["phone_code_hash"])
+    except SessionPasswordNeededError:
+        password = str(body.get("password") or "")
+        if not password:
+            return {"ok": False, "need_password": True, "detail": "需要两步验证密码"}
+        await client.sign_in(password=password)
+    me = await client.get_me()
+    await client.disconnect()
+    pending_file = CONFIG_DIR / "tg_login_pending.session"
+    if pending_file.exists():
+        pending_file.replace(CONFIG_DIR / "tg_session.session")
+    await asyncio.to_thread(update_horizon_env, {"ENV_TG_API_ID": _tg_pending["api_id"], "ENV_TG_API_HASH": _tg_pending["api_hash"]})
+    _tg_pending.clear()
+    return {"ok": True, "username": getattr(me, "username", "") or getattr(me, "first_name", "") or ""}
 
 
 @app.get("/api/session")
