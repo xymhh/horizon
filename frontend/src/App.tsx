@@ -287,6 +287,13 @@ function App() {
       .catch(error => { setRe0Resources([]); setRe0ResourceError((error as Error).message); })
       .finally(() => setRe0ResourceLoading(false));
   }, [detail?.tmdb_id, detail?.media_type, detailRefresh]);
+  useEffect(() => {
+    if (!detail?.tmdb_id) return;
+    const timer = window.setInterval(() => {
+      api(`/emby/missing/${detail.media_type}/${detail.tmdb_id}`).then(setMissing).catch(() => undefined);
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [detail?.tmdb_id, detail?.media_type]);
   useEffect(() => { const key = (event: KeyboardEvent) => { if (event.key === "Escape") { setDetail(null); setMessage(null); } }; window.addEventListener("keydown", key); return () => window.removeEventListener("keydown", key); }, []);
   useEffect(() => {
     const showToast = (event: Event) => notify(String((event as CustomEvent).detail || ""));
