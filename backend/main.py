@@ -3591,7 +3591,7 @@ _EPISODE_TAIL_RE = re.compile(
     re.IGNORECASE,
 )
 _QUALITY_TAIL_RE = re.compile(
-    r"\s+(?:8k|4k|2k|2160p|1440p|1080p|720p|60fps|60帧)\b.*$",
+    r"\s+(?:(?:8k|4k|2k|2160p|1440p|1080p|720p)[a-z0-9]*|60fps|60帧).*$",
     re.IGNORECASE,
 )
 _ANIMATION_HINT_RE = re.compile(r"(?:动漫|动画|国漫|番剧|日本动画|动画版|动漫版|anime)", re.IGNORECASE)
@@ -3602,6 +3602,8 @@ _EPISODE_MAX_RE = re.compile(r"(?i)(?:s\d{1,2}\s*)?e(?:p)?\s*(\d{1,4})(?:\s*[-~�
 def clean_channel_title(value: str) -> str:
     """Reduce a channel directory title to a TMDB-searchable series/movie name."""
     title = unicodedata.normalize("NFKC", str(value or "")).strip()
+    # Drop invisible format marks (e.g. U+200E) some channels embed.
+    title = "".join(char for char in title if unicodedata.category(char) != "Cf").strip()
     if not title or _SHORT_DRAMA_DIRECTORY_RE.search(title):
         return ""
     # Remove the outer 《…》 marker when it is the title wrapper.
@@ -3615,6 +3617,11 @@ def clean_channel_title(value: str) -> str:
         title = unbracketed
     # Channel posts often put aliases in one slash-separated directory label.
     title = re.split(r"\s*/\s*", title, maxsplit=1)[0].strip()
+    # "剧名 (2026)悬疑 奇幻 演员 4KHDR 更新04集": everything after the year
+    # parenthesis is metadata, the name is the prefix before it.
+    year_paren = re.search(r"\s*[（(]\s*(?:19|20)\d{2}\s*[）)]\s*(.+)$", title)
+    if year_paren and title[:year_paren.start()].strip():
+        title = title[:year_paren.start()].strip()
     # Remove year parentheses before stripping episode and quality suffixes.
     title = re.sub(r"\s*[（(]\s*(?:19|20)\d{2}\s*[）)]", " ", title)
     # 更至/更新至/更到 is a hard boundary. Everything after it is episode metadata.
