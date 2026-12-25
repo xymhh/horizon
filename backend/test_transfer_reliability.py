@@ -406,3 +406,17 @@ class TitleSeasonHintTest(unittest.TestCase):
                 self.assertTrue(all("S02E" in t["planned_name"] for t in main.CHANNEL_DB.list_media_tasks()))
             finally:
                 main.CHANNEL_DB = old_db
+
+
+class UnwrapArchiveTests(unittest.TestCase):
+    def test_zip_video_unwrapped_and_zip_removed(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as folder:
+            archive_path = Path(folder) / "沧元图 S01E82 [horizon-x].zip"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr("S01E82.mp4", b"video-bytes")
+                archive.writestr("readme.txt", b"x")
+            result = main.unwrap_download_archive(archive_path)
+            self.assertEqual(result.name, "沧元图 S01E82 [horizon-x].mp4")
+            self.assertEqual(result.read_bytes(), b"video-bytes")
+            self.assertFalse(archive_path.exists())

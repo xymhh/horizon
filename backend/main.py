@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import unicodedata
 import time
+import zipfile
 import tempfile
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -1376,6 +1377,36 @@ def locate_gopeed_download(task: dict[str, Any], local_task: dict[str, Any]) -> 
     return None
 
 
+VIDEO_SUFFIXES = {".mkv", ".mp4", ".mov", ".m4v", ".ts", ".avi", ".webm", ".wmv", ".flv"}
+
+
+def unwrap_download_archive(path: Path) -> Path:
+    """频道分享常把视频打成 zip，ffprobe 认不了会卡命名堆满磁盘。
+    解出包内最大视频（保留 horizon 标签名），成功后删 zip。"""
+    if path.suffix.lower() != ".zip" or not zipfile.is_zipfile(path):
+        return path
+    with zipfile.ZipFile(path) as archive:
+        members = [i for i in archive.infolist() if not i.is_dir() and Path(i.filename).suffix.lower() in VIDEO_SUFFIXES]
+        if not members:
+            raise RuntimeError("下载的是 zip 包，包内没有视频文件")
+        member = max(members, key=lambda i: i.file_size)
+        target = path.with_suffix(Path(member.filename).suffix.lower())
+        if target.exists():
+            raise FileExistsError("解压目标已存在，保留 zip 等待确认")
+        tmp = path.with_name(path.name + ".extracting")
+        try:
+            with archive.open(member) as source, tmp.open("xb") as output:
+                shutil.copyfileobj(source, output, length=1024 * 1024)
+            if tmp.stat().st_size != member.file_size:
+                raise RuntimeError("zip 解压大小不一致，保留 zip")
+            os.replace(tmp, target)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    path.unlink()
+    return target
+
+
 async def ffprobe_metadata(path: Path) -> dict[str, Any]:
     try:
         process = await asyncio.create_subprocess_exec(
@@ -1628,6 +1659,7 @@ async def _owned_download_step(row: dict[str, Any], task: dict[str, Any] | None,
             await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), **update)
             return None
         try:
+            path = await asyncio.to_thread(unwrap_download_archive, path)
             metadata = await ffprobe_metadata(path)
             extension = media_extension(metadata, path.suffix)
             final_name = format_media_filename(row.get("title") or "", row.get("year"), row.get("tmdb_id"), int(row.get("season") or 0), int(row.get("episode") or 0), extension, metadata)
@@ -1706,6 +1738,7 @@ async def _owned_upload_step(
                 # the [horizon-...] tag never reaches the upload.
                 if not row.get("media_metadata") or "[horizon-" in path.name:
                     try:
+                        path = await asyncio.to_thread(unwrap_download_archive, path)
                         metadata = await ffprobe_metadata(path)
                         final_name = format_media_filename(row.get("title") or "", row.get("year"), row.get("tmdb_id"), int(row.get("season") or 0), int(row.get("episode") or 0), media_extension(metadata, path.suffix), metadata)
                         target = path.with_name(final_name)
