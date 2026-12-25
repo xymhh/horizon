@@ -168,6 +168,8 @@ function App() {
   const [expandedTaskGroup, setExpandedTaskGroup] = useState("");
   const [allPaused, setAllPaused] = useState(false);
   const taskRequestSequence = useRef(0);
+  const taskCache = useRef<Record<string, Row>>({});
+  const [taskLoading, setTaskLoading] = useState(false);
   const [settings, setSettings] = useState<Row>(EMPTY_SETTINGS);
   const [tokenSet, setTokenSet] = useState(false);
   const [tokenDraft, setTokenDraft] = useState("");
@@ -222,8 +224,10 @@ function App() {
         });
         return { ...next, items };
       });
+      taskCache.current[`${group}:${page}`] = next;
       setTaskError("");
     } catch (e) { if (requestSequence === taskRequestSequence.current) setTaskError((e as Error).message); }
+    finally { if (requestSequence === taskRequestSequence.current) setTaskLoading(false); }
   }, [taskGroup, taskPage]);
   const loadSettings = useCallback(async () => {
     try {
@@ -623,10 +627,10 @@ function App() {
           <div className="task-ov"><div className="task-ov-lab">磁盘剩余</div><div className={`task-ov-val${low?" low":""}`}>{fv} <small>{fu}</small></div></div>
         </div>{total>0&&<><div className="task-disk-bar"><i className={low?"low":""} style={{width:`${Math.min(100,Math.round(free/total*100))}%`}}/></div><div className="task-disk-note"><span>下载目录</span><span className={low?"low":""}>{low?`低于 ${reserve} GB，已暂停下载`:`低于 ${reserve} GB 自动暂停下载`}</span></div></>}</section>;})()}
         <div className="task-tabrow">
-          <div className="task-center-tabs" role="tablist" aria-label="任务分组">{taskGroups.map(group=>{return <button type="button" role="tab" aria-selected={taskGroup===group.id} aria-controls="task-center-panel" className={taskGroup===group.id?"active":""} key={group.id} onClick={()=>{setTaskGroup(group.id);setTaskPage(1);}}><span>{group.label}</span><b>{Number(taskData.counts?.[group.id] || 0)}</b></button>;})}</div>
+          <div className="task-center-tabs" role="tablist" aria-label="任务分组">{taskGroups.map(group=>{return <button type="button" role="tab" aria-selected={taskGroup===group.id} aria-controls="task-center-panel" className={taskGroup===group.id?"active":""} key={group.id} onClick={()=>{if(group.id===taskGroup)return;setTaskGroup(group.id);setTaskPage(1);setTaskLoading(true);setTaskData(prev=>taskCache.current[`${group.id}:1`]||{...prev,items:[],pages:0,total:0});}}><span>{group.label}</span><b>{Number(taskData.counts?.[group.id] || 0)}</b></button>;})}</div>
           <button type="button" className={`task-pause-all${allPaused?" on":""}`} disabled={taskActionBusy} aria-label={allPaused?"全部启动":"全部暂停"} title={allPaused?"全部启动":"全部暂停"} onClick={()=>{void runTaskAction(allPaused?"continue_all":"pause_all");setAllPaused(x=>!x);}}>{allPaused?<Play/>:<Pause/>}</button>
         </div>
-        {taskRows.length ? <div className="task-center-list" id="task-center-panel" role="tabpanel" aria-label={taskGroups.find(x=>x.id===taskGroup)?.label}>{renderTaskRows(taskRows, expandedTaskGroup, setExpandedTaskGroup, taskActionBusy, runTaskAction, taskGroup, Number(settings.max_downloads||5), Number(settings.max_uploads||5))}</div> : <div id="task-center-panel" role="tabpanel"><EmptyState title={`暂无${taskGroups.find(x=>x.id===taskGroup)?.label || ""}任务`} detail="任务状态变化后会自动出现在这里。" /></div>}
+        {taskRows.length ? <div className="task-center-list" id="task-center-panel" role="tabpanel" aria-label={taskGroups.find(x=>x.id===taskGroup)?.label}>{renderTaskRows(taskRows, expandedTaskGroup, setExpandedTaskGroup, taskActionBusy, runTaskAction, taskGroup, Number(settings.max_downloads||5), Number(settings.max_uploads||5))}</div> : <div id="task-center-panel" role="tabpanel"><EmptyState title={taskLoading?"正在读取任务…":`暂无${taskGroups.find(x=>x.id===taskGroup)?.label || ""}任务`} detail="任务状态变化后会自动出现在这里。" /></div>}
         {Number(taskData.pages || 0) > 1 && <div className="task-pagination"><Button variant="outline" size="sm" disabled={Number(taskData.page || taskPage) <= 1} onClick={()=>setTaskPage(x=>Math.max(1,x-1))}><ChevronLeft />上一页</Button><span>第 {Number(taskData.page || taskPage)} / {Number(taskData.pages)} 页</span><Button variant="outline" size="sm" disabled={Number(taskData.page || taskPage) >= Number(taskData.pages)} onClick={()=>setTaskPage(x=>x+1)}>下一页<ChevronRight /></Button></div>}
       </section>}
       {!detail && screen === "settings" && <form className="settings-screen" onSubmit={saveSettings}>
