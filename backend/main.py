@@ -311,6 +311,8 @@ async def qrcode_115_status(request: Request, uid: str, time: str, sign: str):
 @app.put("/api/115/cookie")
 async def save_115_cookie(request: Request):
     require_auth(request)
+    if load_ttd_connection().get("connected"):
+        raise HTTPException(status_code=409, detail="已连接 TTD，115 Cookie 由 TTD 自动同步，断开后可改")
     body = await request.json()
     cookie = str(body.get("cookie") or "").strip()
     pairs = dict(part.split("=", 1) for part in cookie.split(";") if "=" in part)
@@ -2008,7 +2010,9 @@ async def media_task_worker() -> None:
 
 @app.on_event("startup")
 async def start_media_task_worker() -> None:
-    global _TASK_WORKER, _CHANNEL_AUTO_WORKER
+    global _TASK_WORKER, _CHANNEL_AUTO_WORKER, _TTD_SYNC_WORKER
+    if _TTD_SYNC_WORKER is None or _TTD_SYNC_WORKER.done():
+        _TTD_SYNC_WORKER = asyncio.create_task(ttd_sync_worker())
     startup_session = CONFIG_DIR / "tg_session.session"
     if startup_session.exists():
         try:
@@ -3576,6 +3580,14 @@ async def update_connections(request: Request):
     body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(status_code=422, detail="连接设置格式不正确")
+    if load_ttd_connection().get("connected"):
+        # 已连接 TTD 时同步字段锁定：与当前值不同的修改直接拒绝，断开后可改。
+        current = connections_public(await read_horizon_env())
+        for field in ("emby_host", "emby_user_id", "tmdb_api_base_url", "tmdb_image_base_url"):
+            if field in body and str(body.get(field) or "").strip().rstrip("/") != str(current.get(field) or "").strip().rstrip("/"):
+                raise HTTPException(status_code=409, detail="已连接 TTD，该项由 TTD 自动同步，断开后可改")
+        if str(body.get("emby_api_key") or "").strip() or str(body.get("tmdb_api_key") or "").strip():
+            raise HTTPException(status_code=409, detail="已连接 TTD，密钥由 TTD 自动同步，断开后可改")
     updates: dict[str, str] = {}
     for field, env_key in (("emby_host", "EMBY_HOST"), ("emby_user_id", "ENV_EMBY_USER_ID"),
                            ("tmdb_api_base_url", "ENV_TMDB_API_BASE_URL"),
@@ -3624,6 +3636,172 @@ async def test_connection(request: Request):
     if resp.status_code >= 400:
         raise HTTPException(status_code=422, detail=f"连接失败（HTTP {resp.status_code}），检查地址和密钥")
     return {"ok": True, "connected": True}
+
+
+# ---- 可选连接 TTD：连上后 TMDB/Emby/115 Cookie/TG API 自动同步 ----
+# 不连不影响视界独立运行；断开保留已同步的本地副本。
+TTD_CONNECTION_FILE = CONFIG_DIR / "ttd_connection.json"
+_TTD_SYNC_WORKER: asyncio.Task | None = None
+
+
+def load_ttd_connection() -> dict[str, Any]:
+    try:
+        data = json.loads(TTD_CONNECTION_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_ttd_connection(data: dict[str, Any]) -> None:
+    TTD_CONNECTION_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = TTD_CONNECTION_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    tmp.chmod(0o600)
+    tmp.replace(TTD_CONNECTION_FILE)
+
+
+def ttd_public(conn: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "connected": bool(conn.get("connected")),
+        "base_url": str(conn.get("base_url") or ""),
+        "username": str(conn.get("username") or ""),
+        "last_sync_at": conn.get("last_sync_at") or "",
+        "synced": conn.get("synced") or [],
+        "last_error": str(conn.get("last_error") or ""),
+    }
+
+
+def ttd_sync_updates(env_items: dict[str, str], tmdb_cfg: dict[str, Any],
+                     emby_users: list[dict[str, Any]], current_env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """把 TTD 的配置映射到视界 horizon.env；只同步有值的项。"""
+    updates: dict[str, str] = {}
+    synced: list[str] = []
+
+    def put(env_key: str, value: Any, label: str) -> None:
+        text = str(value or "").strip()
+        if text:
+            updates[env_key] = text
+            if label not in synced:
+                synced.append(label)
+
+    cfg = tmdb_cfg.get("config") if isinstance(tmdb_cfg.get("config"), dict) else {}
+    put("ENV_TMDB_API_KEY", cfg.get("api_key") or env_items.get("ENV_TMDB_API_KEY"), "TMDB")
+    put("ENV_TMDB_API_BASE_URL", cfg.get("api_base_url") or env_items.get("ENV_TMDB_API_BASE_URL"), "TMDB")
+    put("ENV_TMDB_IMAGE_BASE_URL", cfg.get("image_base_url") or env_items.get("ENV_TMDB_IMAGE_BASE_URL"), "TMDB")
+    put("EMBY_HOST", env_items.get("EMBY_HOST") or env_items.get("ENV_115_ORGANIZE_STRM_EMBY_HOST")
+        or env_items.get("DASHBOARD_EMBY_HOST"), "Emby")
+    put("EMBY_API_KEY", env_items.get("EMBY_API_KEY") or env_items.get("ENV_115_ORGANIZE_STRM_EMBY_API_KEY")
+        or env_items.get("DASHBOARD_EMBY_API_KEY"), "Emby")
+    user_ids = [str(u.get("UserId") or "") for u in emby_users if isinstance(u, dict) and u.get("UserId")]
+    if user_ids:
+        current = str(current_env.get("ENV_EMBY_USER_ID") or "").strip()
+        put("ENV_EMBY_USER_ID", current if current in user_ids else user_ids[0], "Emby")
+    put("ENV_115_COOKIES", env_items.get("ENV_115_COOKIES"), "115 Cookie")
+    put("ENV_TG_API_ID", env_items.get("ENV_TG_API_ID"), "TG API")
+    put("ENV_TG_API_HASH", env_items.get("ENV_TG_API_HASH"), "TG API")
+    return updates, synced
+
+
+async def ttd_fetch_and_sync(conn: dict[str, Any]) -> dict[str, Any]:
+    base = str(conn.get("base_url") or "").strip().rstrip("/")
+    username = str(conn.get("username") or "").strip()
+    password = str(conn.get("password") or "")
+    if not base.startswith(("http://", "https://")) or not username or not password:
+        raise HTTPException(status_code=422, detail="填 TTD 地址、用户名和密码")
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
+            login = await client.post(f"{base}/api/login", json={"username": username, "password": password})
+            if login.status_code in (401, 403):
+                raise HTTPException(status_code=422, detail="TTD 用户名或密码不正确")
+            if login.status_code >= 400:
+                raise HTTPException(status_code=502, detail=f"TTD 登录失败（HTTP {login.status_code}）")
+            env_resp = await client.get(f"{base}/api/env")
+            if env_resp.status_code >= 400:
+                raise HTTPException(status_code=502, detail="TTD 配置读取失败，检查账号权限")
+            env_items: dict[str, str] = {}
+            sections = (env_resp.json() or {}).get("sections") or {}
+            for items in sections.values():
+                for item in items or []:
+                    if isinstance(item, dict) and item.get("key"):
+                        env_items[str(item["key"])] = str(item.get("value") or "")
+            tmdb_cfg: dict[str, Any] = {}
+            tmdb_resp = await client.get(f"{base}/api/toolbox/tmdb/config")
+            if tmdb_resp.status_code < 400:
+                tmdb_cfg = tmdb_resp.json() or {}
+            emby_users: list[dict[str, Any]] = []
+            users_resp = await client.get(f"{base}/api/emby/users")
+            if users_resp.status_code < 400:
+                emby_users = (users_resp.json() or {}).get("data") or []
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="连不上 TTD，检查地址和网络") from None
+    current_env = await read_horizon_env()
+    updates, synced = ttd_sync_updates(env_items, tmdb_cfg, emby_users, current_env)
+    if not updates:
+        raise HTTPException(status_code=422, detail="TTD 里没读到可同步的配置")
+    await asyncio.to_thread(update_horizon_env, updates)
+    conn = {**conn, "base_url": base, "username": username, "connected": True,
+            "last_sync_at": datetime.now(timezone.utc).isoformat(), "synced": synced, "last_error": ""}
+    await asyncio.to_thread(save_ttd_connection, conn)
+    logging.info("TTD 同步完成 synced=%s", ",".join(synced))
+    return ttd_public(conn)
+
+
+@app.get("/api/ttd")
+async def ttd_status(request: Request):
+    require_auth(request)
+    return ttd_public(load_ttd_connection())
+
+
+@app.post("/api/ttd/connect")
+async def ttd_connect(request: Request):
+    require_auth(request)
+    body = await request.json()
+    conn = {"base_url": str(body.get("base_url") or "").strip(),
+            "username": str(body.get("username") or "").strip(),
+            "password": str(body.get("password") or "")}
+    if not conn["password"]:
+        saved = load_ttd_connection()
+        if saved.get("username") == conn["username"] and saved.get("base_url") == conn["base_url"].rstrip("/"):
+            conn["password"] = str(saved.get("password") or "")
+    return await ttd_fetch_and_sync(conn)
+
+
+@app.post("/api/ttd/sync")
+async def ttd_resync(request: Request):
+    require_auth(request)
+    conn = load_ttd_connection()
+    if not conn.get("connected"):
+        raise HTTPException(status_code=409, detail="还没连接 TTD")
+    return await ttd_fetch_and_sync(conn)
+
+
+@app.delete("/api/ttd")
+async def ttd_disconnect(request: Request):
+    require_auth(request)
+    # 断开只删连接信息，已同步到视界的配置保留，字段恢复可改。
+    try:
+        TTD_CONNECTION_FILE.unlink()
+    except OSError:
+        pass
+    return ttd_public({})
+
+
+async def ttd_sync_worker() -> None:
+    await asyncio.sleep(30)
+    while True:
+        conn = load_ttd_connection()
+        if conn.get("connected"):
+            try:
+                await ttd_fetch_and_sync(conn)
+            except Exception as exc:  # 自动同步失败不影响视界运行
+                detail = exc.detail if isinstance(exc, HTTPException) else type(exc).__name__
+                logging.warning("TTD 自动同步失败: %s", detail)
+                conn["last_error"] = str(detail)
+                try:
+                    save_ttd_connection(conn)
+                except OSError:
+                    pass
+        await asyncio.sleep(6 * 3600)
 
 
 @app.get("/api/cd2/token")

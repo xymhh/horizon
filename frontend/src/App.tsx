@@ -196,7 +196,7 @@ function App() {
   const [channelLoginError, setChannelLoginError] = useState("");
   const [channelAccounts, setChannelAccounts] = useState<Row>({});
   const [channelStatus, setChannelStatus] = useState<Row>({});
-  const [settingsGroup, setSettingsGroup] = useState("channel");
+  const [settingsGroup, setSettingsGroup] = useState("ttd");
   const [settingsQuery, setSettingsQuery] = useState("");
   const [savedSnapshot, setSavedSnapshot] = useState<Row>({});
   const [tgModal, setTgModal] = useState(false);
@@ -209,6 +209,9 @@ function App() {
   const [conn, setConn] = useState<Row>({});
   const [connSaved, setConnSaved] = useState<Row>({});
   const [connTesting, setConnTesting] = useState("");
+  const [ttd, setTtd] = useState<Row>({});
+  const [ttdDraft, setTtdDraft] = useState<Row>({ base_url: "http://ttd:12366" });
+  const [ttdBusy, setTtdBusy] = useState(false);
   const [calendarError, setCalendarError] = useState("");
   const [channelError, setChannelError] = useState("");
   const [matchedMessages, setMatchedMessages] = useState<Row[]>([]);
@@ -260,7 +263,7 @@ function App() {
   }, [taskGroup, taskPage]);
   const loadSettings = useCallback(async () => {
     try {
-      const [data, token, integrationState, credentialState, authState, connState] = await Promise.all([api("/settings"), api("/cd2/token"), api("/integrations"), api("/channels/credentials"), api("/admin-auth"), api("/connections").catch(() => ({}))]); setConn(connState || {}); setConnSaved(connState || {}); setAuthDraft({ username: authState?.username || "" });
+      const [data, token, integrationState, credentialState, authState, connState] = await Promise.all([api("/settings"), api("/cd2/token"), api("/integrations"), api("/channels/credentials"), api("/admin-auth"), api("/connections").catch(() => ({}))]); void api("/ttd").then((t: Row) => { setTtd(t || {}); if (t?.base_url) setTtdDraft({ base_url: t.base_url, username: t.username || "" }); }).catch(() => {}); setConn(connState || {}); setConnSaved(connState || {}); setAuthDraft({ username: authState?.username || "" });
       setSettings({ ...EMPTY_SETTINGS, ...data }); setSavedSnapshot({ ...EMPTY_SETTINGS, ...data, max_unlock_points: credentialState?.max_unlock_points ?? 0 }); setSettingsLoaded(true); setTokenSet(!!token.configured); setCd2State(token.configured ? "saved" : "empty"); setIntegrations(integrationState || {}); setCredentials(credentialState || {}); setSettingsError("");
       void api("/channels/status").then(status => setChannelStatus(status || {})).catch(() => {});
     } catch (e) { setSettingsError((e as Error).message); }
@@ -452,6 +455,9 @@ function App() {
     catch (e) { notify((e as Error).message); }
     finally { setBusy(false); }
   }
+  async function connectTtd() { setTtdBusy(true); try { const r = await api("/ttd/connect", { method: "POST", body: JSON.stringify(ttdDraft) }); setTtd(r || {}); setTtdDraft({ base_url: r.base_url, username: r.username }); void loadSettings(); notify(`已连接 TTD，${(r.synced || []).join("/")} 已同步`); } catch (e) { notify((e as Error).message); } finally { setTtdBusy(false); } }
+  async function resyncTtd() { setTtdBusy(true); try { const r = await api("/ttd/sync", { method: "POST" }); setTtd(r || {}); void loadSettings(); notify("TTD 已重新同步"); } catch (e) { notify((e as Error).message); } finally { setTtdBusy(false); } }
+  async function disconnectTtd() { setTtdBusy(true); try { const r = await api("/ttd", { method: "DELETE" }); setTtd(r || {}); void loadSettings(); notify("已断开 TTD，本地配置保留"); } catch (e) { notify((e as Error).message); } finally { setTtdBusy(false); } }
   async function testConnection(target: string) { setConnTesting(target); try { await api("/connections/test", { method: "POST", body: JSON.stringify({ target, ...conn }) }); notify(target === "emby" ? "Emby 连接正常" : "TMDB 连接正常"); } catch (e) { notify((e as Error).message); } finally { setConnTesting(""); } }
   async function submitChannelLogin() {
     if (!loginSite) return;
@@ -707,11 +713,13 @@ function App() {
         const pan115Logged = !!integrations.transfer_115_configured;
         const sitesLogged = ["re0","dian115","hdhaven"].filter(x => channelStatus[x]?.logged).length;
         const cd2Label = cd2State === "connected" ? "已连接" : cd2State === "saved" ? "待测试" : "待填令牌";
+        const ttdOn = !!ttd.connected;
         const groups = [
+          { id: "ttd", label: "TTD", icon: Globe, title: "连接 TTD（可选）", status: ttdOn ? "已连接 · 自动同步" : "未连接 · 可选", ok: true, keywords: "ttd 连接 同步 自动 配置", fields: [] as string[] },
           { id: "channel", label: "频道", icon: Send, title: "频道登录与监控", status: tgLogged ? (settings.enable_channel_monitor ? "已登录 · 监控中" : "已登录 · 监控已暂停") : "未登录 · 监控暂停", ok: tgLogged && !!settings.enable_channel_monitor, keywords: "频道 telegram tg 登录 监控 自动转存 订阅", fields: ["enable_channel_monitor","auto_transfer_enabled","monitor_channels"] },
           { id: "sites", label: "三渠道", icon: Globe, title: "三渠道登录与积分解锁", status: `${sitesLogged}/3 已登录`, ok: sitesLogged === 3, keywords: "re0 dian115 hdhaven 渠道 登录 积分 解锁", fields: [] as string[] },
-          { id: "emby", label: "Emby", icon: MonitorPlay, title: "Emby 连接", status: integrations.emby_configured ? "已配置 · 缺集检测" : "未配置", ok: !!integrations.emby_configured, keywords: "emby 缺集 媒体库 入库 地址 密钥 用户", fields: [] as string[] },
-          { id: "tmdb", label: "TMDB", icon: Film, title: "TMDB 连接", status: integrations.tmdb_configured ? "已配置 · 探索/匹配" : "未配置", ok: !!integrations.tmdb_configured, keywords: "tmdb 密钥 api 地址 图片 语言 地区 自动匹配", fields: ["tmdb_auto_match_enabled"] },
+          { id: "emby", label: "Emby", icon: MonitorPlay, title: "Emby 连接", status: ttdOn ? "来自 TTD · 自动同步" : integrations.emby_configured ? "已配置 · 缺集检测" : "未配置", ok: !!integrations.emby_configured, keywords: "emby 缺集 媒体库 入库 地址 密钥 用户", fields: [] as string[] },
+          { id: "tmdb", label: "TMDB", icon: Film, title: "TMDB 连接", status: ttdOn ? "来自 TTD · 自动同步" : integrations.tmdb_configured ? "已配置 · 探索/匹配" : "未配置", ok: !!integrations.tmdb_configured, keywords: "tmdb 密钥 api 地址 图片 语言 地区 自动匹配", fields: ["tmdb_auto_match_enabled"] },
           { id: "pan115", label: "115 网盘", icon: HardDrive, title: "115 网盘", status: !pan115Logged ? "未登录 · 同盘转存停用" : cd2State === "connected" ? "同盘转存 + 本地上传" : `115 已登录 · CD2 ${cd2Label}`, ok: pan115Logged && cd2State === "connected", keywords: "115 网盘 cookie 扫码 同盘转存 cd2 令牌 上传 目录", fields: ["cd2_upload_dir"] },
           { id: "gopeed", label: "Gopeed", icon: Download, title: "Gopeed 连接和设置", status: integrations.gopeed_configured ? "已配置" : "未配置", ok: !!integrations.gopeed_configured, keywords: "gopeed 下载 上传 并发 夸克", fields: ["max_downloads","max_uploads"] },
           { id: "general", label: "通用", icon: Wrench, title: "通用", status: `磁盘预留 ${settings.disk_reserve_gb ?? 20} GB`, ok: true, keywords: "通用 磁盘 预留 ai 识别 账号 密码 视界登录", fields: ["disk_reserve_gb","ai_identification_enabled","ai_api_base_url","ai_api_key","ai_model"] },
@@ -737,38 +745,47 @@ function App() {
             {!visible.length && <p className="settings-help">没有匹配的设置分组。</p>}
           </nav>
           <div className="settings-panel">
-          {active?.id === "channel" && <SettingsSection n="01" title="频道登录与监控" note="Telegram 账号登录后同步频道消息；只转已订阅的 TMDB 编号。">
+          {active?.id === "ttd" && <SettingsSection n="01" title="连接 TTD（可选）" note="连上后 TMDB、Emby、115 Cookie、TG API 自动同步到视界；不连照常本地填，视界独立运行。三渠道、CD2、Gopeed 不同步。TG 登录态不能同步，频道登录仍在视界完成一次。">
+            {ttdOn && <div className="route-badges"><span className="route-badge on">已连接 TTD</span>{(ttd.synced || []).map((x: string) => <span key={x} className="route-badge on">{x} 已同步</span>)}</div>}
+            {ttdOn && <p className="settings-help">上次同步：{ttd.last_sync_at ? new Date(ttd.last_sync_at).toLocaleString("zh-CN") : "—"}{ttd.last_error ? ` · 上次自动同步失败：${ttd.last_error}` : ""}。每 6 小时自动同步一次。</p>}
+            <label className="setting-label">TTD 地址<Input value={ttdDraft.base_url || ""} onChange={e=>setTtdDraft({...ttdDraft,base_url:e.target.value})} placeholder="http://ttd:12366" disabled={ttdOn} /></label>
+            <div className="setting-grid"><label className="setting-label">用户名<Input autoComplete="username" value={ttdDraft.username || ""} onChange={e=>setTtdDraft({...ttdDraft,username:e.target.value})} disabled={ttdOn} /></label>
+            <label className="setting-label">密码<Input type={"pass"+"word"} autoComplete={"current-"+"pass"+"word"} value={ttdDraft.password || ""} onChange={e=>setTtdDraft({...ttdDraft,password:e.target.value})} placeholder={ttdOn ? "已保存 · 不回显" : ""} disabled={ttdOn} /></label></div>
+            <div className="inline-actions">{!ttdOn && <Button type="button" disabled={ttdBusy || !ttdDraft.base_url || !ttdDraft.username || !ttdDraft.password} onClick={()=>void connectTtd()}>{ttdBusy&&<LoaderCircle className="animate-spin" />}连接并同步</Button>}{ttdOn && <><Button type="button" disabled={ttdBusy} onClick={()=>void resyncTtd()}>{ttdBusy&&<LoaderCircle className="animate-spin" />}立即重新同步</Button><Button type="button" variant="outline" disabled={ttdBusy} onClick={()=>void disconnectTtd()}>断开连接</Button></>}</div>
+            <p className="settings-help">断开后保留已同步的本地副本，各组字段恢复可改。</p>
+          </SettingsSection>}
+          {active?.id === "channel" && <SettingsSection n="02" title="频道登录与监控" note="Telegram 账号登录后同步频道消息；只转已订阅的 TMDB 编号。">
             <button type="button" className="channel-login-row" onClick={()=>{setTgModal(true); if(tgStep===0) setTgStep(3);}}><span><b>Telegram 账号</b><small>{tgLogged ? "已登录，点这里管理登录" : "未登录，点这里登录（手机号 → 验证码）"}</small></span><span className={tgLogged?"login-state on":"login-state"}>{tgLogged?"已登录":"去登录"}</span></button>
             <div className="setting-line"><div><b>启用频道监控</b><small>{tgLogged ? "按视界自己的 TG 登录同步" : "未登录 Telegram，监控暂停"}</small></div><Switch checked={!!settings.enable_channel_monitor} onCheckedChange={v=>setSettings({...settings,enable_channel_monitor:v})} /></div>
             <div className="setting-line"><div><b>视界自动转存</b><small>命中订阅且 Emby 标记缺集后进入 Horizon 转存队列</small></div><Switch checked={settings.auto_transfer_enabled !== false} onCheckedChange={v=>setSettings({...settings,auto_transfer_enabled:v})} /></div>
             <label className="setting-label">监控频道（每行一个）<Textarea rows={4} value={settings.monitor_channels || ""} onChange={e=>setSettings({...settings,monitor_channels:e.target.value})} /></label>
             <div className="setting-line"><div><b>自动转存规则</b><small>只转已订阅的 TMDB 编号，没订阅、没匹配上编号的一律不转。</small></div><Button type="button" variant="outline" onClick={()=>{setScreen("explore");setExploreTab("subscribed");}}>去已订阅</Button></div>
           </SettingsSection>}
-          {active?.id === "sites" && <SettingsSection n="02" title="三渠道登录与积分解锁" note="点渠道弹窗登录验证，登录态保存在视界，默认不花积分。">{([[ "re0","Re0","re0_username"],["dian115","dian115","dian115_email"],["hdhaven","hdhaven","hdhaven_username"]] as [string,string,string][]).map(([site,label,acctKey])=>{const st=channelStatus[site]||{};const logged=!!st.logged;const account=st.account||channelAccounts[site]||credentials[acctKey]||"";const parts=[account, st.points!=null?`积分 ${st.points}`:"", st.level||"", logged?"已登录":""].filter(Boolean);const sub=logged?parts.join(" · "):(st.error||"未登录，点这里登录");return <button type="button" key={site} className="channel-login-row" onClick={()=>{setLoginSite(site);setLoginDraft({});setChannelLoginError("");}}><span><b>{label}</b><small>{sub}</small></span><span className={logged?"login-state on":"login-state"}>{logged?"已登录":"去登录"}</span></button>;})}<label className="setting-label">单条付费解锁积分上限<Input type="number" min="0" value={credentials.max_unlock_points ?? 0} onChange={e=>setCredentials({...credentials,max_unlock_points:Math.max(0,Number(e.target.value))})} /><small>默认 0；手动点转存并确认积分时不受此上限限制，自动转存受限。</small></label></SettingsSection>}
-          {active?.id === "emby" && <SettingsSection n="03" title="Emby 连接" note="从 TTD 复制过来的值在这里就能改，不用回 TTD。缺集检测靠它。">
-            <div className="setting-grid"><label className="setting-label">Emby 地址<Input value={conn.emby_host || ""} onChange={e=>setConn({...conn,emby_host:e.target.value})} placeholder="http://embyserver:8096" /></label>
-            <label className="setting-label">Emby 用户 ID<Input value={conn.emby_user_id || ""} onChange={e=>setConn({...conn,emby_user_id:e.target.value})} placeholder="缺集按这个用户算" /></label></div>
-            <label className="setting-label">API Key<Input type={"pass"+"word"} autoComplete={"new-"+"pass"+"word"} value={conn.emby_api_key || ""} onChange={e=>setConn({...conn,emby_api_key:e.target.value})} placeholder={conn.emby_api_key_configured ? "已设置 · 留空不修改" : "尚未设置"} /><small>明文不会回显，留空保存不会冲掉已设置的密钥。</small></label>
+          {active?.id === "sites" && <SettingsSection n="03" title="三渠道登录与积分解锁" note="点渠道弹窗登录验证，登录态保存在视界，默认不花积分。">{([[ "re0","Re0","re0_username"],["dian115","dian115","dian115_email"],["hdhaven","hdhaven","hdhaven_username"]] as [string,string,string][]).map(([site,label,acctKey])=>{const st=channelStatus[site]||{};const logged=!!st.logged;const account=st.account||channelAccounts[site]||credentials[acctKey]||"";const parts=[account, st.points!=null?`积分 ${st.points}`:"", st.level||"", logged?"已登录":""].filter(Boolean);const sub=logged?parts.join(" · "):(st.error||"未登录，点这里登录");return <button type="button" key={site} className="channel-login-row" onClick={()=>{setLoginSite(site);setLoginDraft({});setChannelLoginError("");}}><span><b>{label}</b><small>{sub}</small></span><span className={logged?"login-state on":"login-state"}>{logged?"已登录":"去登录"}</span></button>;})}<label className="setting-label">单条付费解锁积分上限<Input type="number" min="0" value={credentials.max_unlock_points ?? 0} onChange={e=>setCredentials({...credentials,max_unlock_points:Math.max(0,Number(e.target.value))})} /><small>默认 0；手动点转存并确认积分时不受此上限限制，自动转存受限。</small></label></SettingsSection>}
+          {active?.id === "emby" && <SettingsSection n="04" title="Emby 连接" note={ttdOn ? "来自 TTD · 自动同步，字段已锁定，断开 TTD 后可改。缺集检测靠它。" : "在这里就能改，不用回 TTD。缺集检测靠它。"}>
+            <div className="setting-grid"><label className="setting-label">Emby 地址<Input value={conn.emby_host || ""} onChange={e=>setConn({...conn,emby_host:e.target.value})} disabled={ttdOn} placeholder="http://embyserver:8096" /></label>
+            <label className="setting-label">Emby 用户 ID<Input value={conn.emby_user_id || ""} onChange={e=>setConn({...conn,emby_user_id:e.target.value})} disabled={ttdOn} placeholder="缺集按这个用户算" /></label></div>
+            <label className="setting-label">API Key<Input type={"pass"+"word"} autoComplete={"new-"+"pass"+"word"} value={conn.emby_api_key || ""} onChange={e=>setConn({...conn,emby_api_key:e.target.value})} disabled={ttdOn} placeholder={conn.emby_api_key_configured ? "已设置 · 留空不修改" : "尚未设置"} /><small>明文不会回显，留空保存不会冲掉已设置的密钥。</small></label>
             <div className="inline-actions"><Button type="button" variant="outline" disabled={!!connTesting} onClick={()=>void testConnection("emby")}>{connTesting==="emby"&&<LoaderCircle className="animate-spin" />}测试连接</Button></div>
           </SettingsSection>}
-          {active?.id === "tmdb" && <SettingsSection n="04" title="TMDB 连接" note="从 TTD 复制过来的值在这里就能改，不用回 TTD。探索、详情、频道匹配靠它。">
-            <label className="setting-label">API Key<Input type={"pass"+"word"} autoComplete={"new-"+"pass"+"word"} value={conn.tmdb_api_key || ""} onChange={e=>setConn({...conn,tmdb_api_key:e.target.value})} placeholder={conn.tmdb_api_key_configured ? "已设置 · 留空不修改" : "尚未设置"} /><small>明文不会回显，留空保存不会冲掉已设置的密钥。</small></label>
-            <div className="setting-grid"><label className="setting-label">API 地址<Input value={conn.tmdb_api_base_url || ""} onChange={e=>setConn({...conn,tmdb_api_base_url:e.target.value})} placeholder="https://api.themoviedb.org/3" /></label>
-            <label className="setting-label">图片地址<Input value={conn.tmdb_image_base_url || ""} onChange={e=>setConn({...conn,tmdb_image_base_url:e.target.value})} placeholder="https://image.tmdb.org/t/p" /></label>
+          {active?.id === "tmdb" && <SettingsSection n="05" title="TMDB 连接" note={ttdOn ? "来自 TTD · 自动同步，密钥和地址已锁定，语言/地区可改。探索、详情、频道匹配靠它。" : "在这里就能改，不用回 TTD。探索、详情、频道匹配靠它。"}>
+            <label className="setting-label">API Key<Input type={"pass"+"word"} autoComplete={"new-"+"pass"+"word"} value={conn.tmdb_api_key || ""} onChange={e=>setConn({...conn,tmdb_api_key:e.target.value})} disabled={ttdOn} placeholder={conn.tmdb_api_key_configured ? "已设置 · 留空不修改" : "尚未设置"} /><small>明文不会回显，留空保存不会冲掉已设置的密钥。</small></label>
+            <div className="setting-grid"><label className="setting-label">API 地址<Input value={conn.tmdb_api_base_url || ""} onChange={e=>setConn({...conn,tmdb_api_base_url:e.target.value})} disabled={ttdOn} placeholder="https://api.themoviedb.org/3" /></label>
+            <label className="setting-label">图片地址<Input value={conn.tmdb_image_base_url || ""} onChange={e=>setConn({...conn,tmdb_image_base_url:e.target.value})} disabled={ttdOn} placeholder="https://image.tmdb.org/t/p" /></label>
             <label className="setting-label">语言<Input value={conn.tmdb_language || ""} onChange={e=>setConn({...conn,tmdb_language:e.target.value})} placeholder="zh-CN" /></label>
             <label className="setting-label">地区<Input value={conn.tmdb_region || ""} onChange={e=>setConn({...conn,tmdb_region:e.target.value})} placeholder="CN" /></label></div>
             <div className="setting-line"><div><b>频道消息自动匹配</b><small>新频道消息自动匹配 TMDB 编号；关掉后只手动绑定</small></div><Switch checked={settings.tmdb_auto_match_enabled !== false} onCheckedChange={v=>setSettings({...settings,tmdb_auto_match_enabled:v})} /></div>
             <div className="inline-actions"><Button type="button" variant="outline" disabled={!!connTesting} onClick={()=>void testConnection("tmdb")}>{connTesting==="tmdb"&&<LoaderCircle className="animate-spin" />}测试连接</Button></div>
           </SettingsSection>}
-          {active?.id === "pan115" && <SettingsSection n="05" title="115 网盘" note="两条路共用一个目标目录：115 登录管同盘转存，CD2 只管本地上传。">
-            <button type="button" className="channel-login-row" onClick={()=>{setPan115Modal(true);setCookie115Error("");}}><span><b>115 账号登录</b><small>{pan115Logged ? "已登录，115 分享可同盘转存" : "未登录，115 分享没法同盘转存"}</small></span><span className={pan115Logged?"login-state on":"login-state"}>{pan115Logged?"已登录":"去登录"}</span></button>
+          {active?.id === "pan115" && <SettingsSection n="06" title="115 网盘" note="两条路共用一个目标目录：115 登录管同盘转存，CD2 只管本地上传。">
+            <button type="button" className="channel-login-row" onClick={()=>{setPan115Modal(true);setCookie115Error("");}}><span><b>115 账号登录</b><small>{pan115Logged ? (ttdOn ? "已登录（Cookie 来自 TTD 自动同步），115 分享可同盘转存" : "已登录，115 分享可同盘转存") : "未登录，115 分享没法同盘转存"}</small></span><span className={pan115Logged?"login-state on":"login-state"}>{pan115Logged?"已登录":"去登录"}</span></button>
             <div className="route-badges"><span className={pan115Logged?"route-badge on":"route-badge"}>同盘转存 · {pan115Logged?"已启用":"待登录"}</span><span className={cd2State==="connected"?"route-badge on":"route-badge"}>CD2 本地上传 · {cd2Label}</span></div>
             <label className="setting-label">CD2 API 令牌<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={tokenDraft} onChange={e=>setTokenDraft(e.target.value)} placeholder={tokenSet?"已设置 · 输入新令牌可替换":"尚未设置"} /><small>{tokenSet?"已设置，明文不会回显。令牌只用于读取 CD2 上传进度。":"令牌只用于读取 CD2 上传进度，保存在服务器文件中。"}</small></label>
             <div className="inline-actions"><Button type="button" onClick={()=>void saveToken()} disabled={!tokenDraft.trim()}>保存令牌</Button><Button type="button" variant="outline" onClick={()=>void testCd2()} disabled={!tokenSet}>测试连接</Button>{tokenSet&&<Button type="button" variant="outline" onClick={()=>void clearToken()}>清除令牌</Button>}</div>
             <label className="setting-label">目标目录（两条路共用）<Input value={settings.cd2_upload_dir || ""} onChange={e=>setSettings({...settings,cd2_upload_dir:e.target.value})} placeholder="输入目标目录" /><small>同盘转存和 CD2 本地上传都进这个目录。</small></label>
           </SettingsSection>}
-          {active?.id === "gopeed" && <SettingsSection n="06" title="Gopeed 连接和设置"><StatusLine label="连接状态" value={integrations.gopeed_configured ? "已配置" : "未配置"} /><div className="setting-grid"><NumberSetting label="最大下载数" value={settings.max_downloads} set={v=>setSettings({...settings,max_downloads:v})} /><NumberSetting label="最大上传数" value={settings.max_uploads} set={v=>setSettings({...settings,max_uploads:v})} /></div></SettingsSection>}
-          {active?.id === "general" && <SettingsSection n="07" title="通用">
+          {active?.id === "gopeed" && <SettingsSection n="07" title="Gopeed 连接和设置"><StatusLine label="连接状态" value={integrations.gopeed_configured ? "已配置" : "未配置"} /><div className="setting-grid"><NumberSetting label="最大下载数" value={settings.max_downloads} set={v=>setSettings({...settings,max_downloads:v})} /><NumberSetting label="最大上传数" value={settings.max_uploads} set={v=>setSettings({...settings,max_uploads:v})} /></div></SettingsSection>}
+          {active?.id === "general" && <SettingsSection n="08" title="通用">
             <NumberSetting label="磁盘预留空间（GB）" value={settings.disk_reserve_gb} set={v=>setSettings({...settings,disk_reserve_gb:v})} />
             <div className="setting-line"><div><b>启用 AI 辅助识别</b><small>规则和 TMDB 匹配失败时才调用，默认关闭</small></div><Switch checked={!!settings.ai_identification_enabled} onCheckedChange={v=>setSettings({...settings,ai_identification_enabled:v})} /></div>
             <div className="setting-grid"><label className="setting-label">AI 接口地址<Input value={settings.ai_api_base_url || ""} onChange={e=>setSettings({...settings,ai_api_base_url:e.target.value})} placeholder="https://api.example.com/v1" /></label><label className="setting-label">AI 模型名<Input value={settings.ai_model || ""} onChange={e=>setSettings({...settings,ai_model:e.target.value})} placeholder="模型名称" /></label></div>
