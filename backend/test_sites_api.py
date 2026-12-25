@@ -42,11 +42,22 @@ class SitesApiTests(unittest.TestCase):
             received.append((url,password)); return {"ok":True}
         row={"title":"凡人修仙传","url":"https://115.com/s/demo","password":"ab",
              "remark":"需10积分 · 已解锁 · horizon-ref=632665:286"}
-        with patch.object(main.site_channels,"unlock_site",return_value=row), patch.object(main,"receive_to_115",fake_receive):
+        seen={}
+        def fake_unlock(site,ref,points,media_type,tmdb_id,params):
+            seen.update(params); return row
+        with patch.object(main.site_channels,"unlock_site",side_effect=fake_unlock), patch.object(main,"receive_to_115",fake_receive):
             r=self.client.post("/api/sites/resources/transfer",json={"site":"dian115","confirm_paid":True,"tmdb_id":106449,"media_type":"tv",
                 "resource":{"points":10,"unlocked":False,"ref":"632665:286","share_url":"","remark":"需10积分 · 未解锁 · horizon-ref=632665:286"}})
         self.assertEqual(r.status_code,200,r.text)
         self.assertEqual(received,[("https://115.com/s/demo","ab")])
+        # 手动确认即授权该条积分，上限默认 0 也不能拦
+        self.assertGreaterEqual(seen.get("max_unlock_points") or 0,10)
+    def test_transfer_error_is_422_with_detail(self):
+        with patch.object(main.site_channels,"unlock_site",side_effect=RuntimeError("dian115 解锁失败原因")):
+            r=self.client.post("/api/sites/resources/transfer",json={"site":"dian115","confirm_paid":True,"tmdb_id":106449,"media_type":"tv",
+                "resource":{"points":10,"unlocked":False,"ref":"632665:286","share_url":"","remark":"需10积分 · 未解锁 · horizon-ref=632665:286"}})
+        self.assertEqual(r.status_code,422)
+        self.assertIn("解锁失败原因",r.json()["detail"])
     def test_credentials_masked_roundtrip(self):
         r=self.client.put("/api/channels/credentials",json={"dian115_email":"a@b.c","dian115_password":"secret","max_unlock_points":20})
         self.assertEqual(r.status_code,200,r.text)

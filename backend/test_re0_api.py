@@ -77,11 +77,15 @@ class Re0ApiTests(unittest.TestCase):
             self.assertEqual(free.status_code, 200, free.text)
         self.assertEqual(received, [("https://115.com/s/free?password=ab", "")])
 
-    def test_confirmed_paid_transfer_respects_point_cap(self):
-        with patch.object(main.site_channels, "load_credentials", return_value={"re0_cookie": "x=1", "max_unlock_points": 0}):
+    def test_confirmed_paid_transfer_not_blocked_by_point_cap(self):
+        # 手动确认即授权该条积分，上限默认 0 不能拦
+        async def fake_receive(url, password=""):
+            return {"ok": True}
+        with patch.object(main.site_channels, "load_credentials", return_value={"re0_cookie": "x=1", "max_unlock_points": 0}), \
+             patch.object(main.site_channels, "re0_unlock", return_value={"share_url": "https://115.com/s/demo", "password": "ab"}), \
+             patch.object(main, "receive_to_115", fake_receive):
             response = self.client.post("/api/re0/resources/transfer", json={"resource": {"slug": "paid-1", "points": 4}, "confirm_paid": True})
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("上限", response.json()["detail"])
+        self.assertEqual(response.status_code, 200, response.text)
 
     def test_signal_and_zhetian_searches_return_resources_or_explicit_empty(self):
         responses = {64840: [{"slug": "signal-ep8", "title": "信号 E01-E08", "episodes": "E01-E08", "size": 3_000_000_000, "points": 0, "pan_type": "115"}], 224839: []}

@@ -3045,19 +3045,19 @@ async def re0_resource_transfer(request: Request):
         if not slug:
             raise HTTPException(status_code=400, detail="资源缺少 Re0 slug，无法解锁")
         params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
-        cap = int(params.get("max_unlock_points") or 0)
-        if paid_required and points > cap:
-            raise HTTPException(status_code=400, detail=f"该资源需 {points} 积分，超过视界单条解锁上限 {cap}，请在设置里调高")
+        # 手动确认即授权花费该条积分，单条上限只拦未确认/自动解锁
         try:
             unlocked = await asyncio.to_thread(site_channels.re0_unlock, params, slug)
         except RuntimeError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+            print(f"Re0 转存失败：{exc}", flush=True)
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         share_url = unlocked["share_url"]
         password = unlocked["password"] or password
     try:
         result = await receive_to_115(share_url, password)
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        print(f"115 转存失败：{exc}", flush=True)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ok": True, "result": result}
 
 
@@ -3146,22 +3146,27 @@ async def site_resource_transfer(request: Request):
             tmdb_id = 0
         media_type = str(body.get("media_type") or item.get("media_type") or "tv")
         params = await channel_params(site)
+        if body.get("confirm_paid") is True:
+            # 手动确认即授权花费该条积分；实际积分高于确认数仍在渠道层拦截
+            params = {**params, "max_unlock_points": max(int(params.get("max_unlock_points") or 0), points)}
         try:
             row = await asyncio.to_thread(
                 site_channels.unlock_site, site, ref, points,
                 media_type if media_type in {"movie", "tv"} else "tv", tmdb_id, params,
             )
         except RuntimeError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+            print(f"{site} 转存解锁失败：{exc}", flush=True)
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         target = normalize_site_resource(row, site)
         share_url = target["share_url"]
         password = str(target.get("password") or password)
         if not share_url:
-            raise HTTPException(status_code=502, detail="解锁失败，未拿到 115 链接")
+            raise HTTPException(status_code=422, detail="解锁失败，未拿到 115 链接")
     try:
         result = await receive_to_115(share_url, password)
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        print(f"115 转存失败：{exc}", flush=True)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ok": True, "result": result}
 
 

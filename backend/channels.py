@@ -390,7 +390,7 @@ def _unlock_dian115(ref, declared_points, query, params):
         cap = _max_points(params)
         if cost > 0 and cost > cap:
             raise RuntimeError(
-                f"该资源需 {cost} 积分，超过插件单条解锁上限 {cap}，"
+                f"该资源需 {cost} 积分，超过视界单条解锁上限 {cap}，"
                 "请在视界设置里调高上限后再转存"
             )
         if cost > declared_points:
@@ -543,7 +543,7 @@ def _unlock_hdhaven(ref, declared_points, query, params):
         cap = _max_points(params)
         if cost > 0 and cost > cap:
             raise RuntimeError(
-                f"该资源需 {cost} 积分，超过插件单条解锁上限 {cap}，"
+                f"该资源需 {cost} 积分，超过视界单条解锁上限 {cap}，"
                 "请在视界设置里调高上限后再转存"
             )
         if cost > declared_points:
