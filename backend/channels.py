@@ -405,7 +405,7 @@ def _hdhaven_cookie(params, force=False):
     cookie = _cookie(params, "hdhaven_cookie")
     if cookie:
         return cookie
-    raise RuntimeError("未填 hdhaven Cookie 或账号密码，请在视界设置里填写")
+    raise RuntimeError("hdhaven 未拿到登录态，请在视界设置里点 hdhaven 登录或改填 Cookie")
 
 
 def _hdhaven_call(params, method, path, body=None):
