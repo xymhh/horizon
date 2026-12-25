@@ -3521,18 +3521,72 @@ async def media_detail(request: Request, media_type: str, media_id: int):
     require_auth(request)
     if media_type not in {"movie", "tv"}:
         raise HTTPException(status_code=400, detail="媒体类型无效")
-    payload, image_base = await tmdb_request(f"{media_type}/{media_id}", {"language": "zh-CN"})
+    payload, image_base = await tmdb_request(
+        f"{media_type}/{media_id}",
+        {"language": "zh-CN", "append_to_response": "credits,recommendations"},
+    )
     title = payload.get("title") if media_type == "movie" else payload.get("name")
+    original_title = payload.get("original_title") if media_type == "movie" else payload.get("original_name")
     release_date = payload.get("release_date") if media_type == "movie" else payload.get("first_air_date")
+    credits = payload.get("credits") if isinstance(payload.get("credits"), dict) else {}
+    cast = [
+        {
+            "name": str(person.get("name") or "").strip(),
+            "character": str(person.get("character") or "").strip(),
+            "profile_url": tmdb_image_url(person.get("profile_path"), image_base),
+        }
+        for person in (credits.get("cast") or [])[:12]
+        if isinstance(person, dict) and str(person.get("name") or "").strip()
+    ]
+    crew = [
+        {
+            "name": str(person.get("name") or "").strip(),
+            "job": str(person.get("job") or "").strip(),
+            "profile_url": tmdb_image_url(person.get("profile_path"), image_base),
+        }
+        for person in (credits.get("crew") or [])
+        if isinstance(person, dict) and person.get("job") in {"Director", "Creator"}
+        and str(person.get("name") or "").strip()
+    ][:4]
+    creators = [
+        {"name": str(person.get("name") or "").strip(), "job": "主创",
+         "profile_url": tmdb_image_url(person.get("profile_path"), image_base)}
+        for person in (payload.get("created_by") or [])
+        if isinstance(person, dict) and str(person.get("name") or "").strip()
+    ]
+    recommendations_payload = payload.get("recommendations") if isinstance(payload.get("recommendations"), dict) else {}
+    recommendations = normalize_tmdb_results(
+        {**recommendations_payload,
+         "results": [dict(x, media_type=media_type) for x in recommendations_payload.get("results", []) if isinstance(x, dict)]},
+        image_base,
+    )[:12]
+    countries = [
+        str(item.get("name") or "").strip()
+        for item in (payload.get("production_countries") or [])
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
+    ]
+    runtime = payload.get("runtime")
+    if not runtime and isinstance(payload.get("episode_run_time"), list) and payload["episode_run_time"]:
+        runtime = payload["episode_run_time"][0]
     return {
         "tmdb_id": payload.get("id"), "media_type": media_type,
-        "title": title or "", "year": str(release_date or "")[:4],
-        "rating": payload.get("vote_average"), "overview": payload.get("overview") or "",
+        "media_label": "电影" if media_type == "movie" else "剧集",
+        "title": title or "", "original_title": str(original_title or "").strip(),
+        "year": str(release_date or "")[:4], "release_date": str(release_date or ""),
+        "rating": payload.get("vote_average"), "vote_count": payload.get("vote_count"),
+        "overview": payload.get("overview") or "", "tagline": str(payload.get("tagline") or "").strip(),
         "poster_url": tmdb_image_url(payload.get("poster_path"), image_base),
         "backdrop_url": tmdb_image_url(payload.get("backdrop_path"), image_base),
         "genres": payload.get("genres", []), "seasons": payload.get("seasons", []),
         "next_episode_to_air": payload.get("next_episode_to_air"),
+        "last_episode_to_air": payload.get("last_episode_to_air"),
         "number_of_episodes": payload.get("number_of_episodes"),
+        "number_of_seasons": payload.get("number_of_seasons"),
+        "status": str(payload.get("status") or "").strip(),
+        "runtime": runtime, "countries": countries,
+        "original_language": str(payload.get("original_language") or "").strip(),
+        "cast": cast, "crew": creators + crew,
+        "recommendations": recommendations,
     }
 
 
@@ -3568,8 +3622,22 @@ async def calendar(request: Request):
     return {"start": start.isoformat(), "end": end.isoformat(), "items": sorted(gathered, key=lambda x: (x["air_date"], x["title"]))}
 
 
+def emby_web_url(env: dict[str, Any], item_id: Any) -> str:
+    """Public Emby web link for an item; empty unless EMBY_WEB_URL is set.
+
+    The API base is usually an internal container address, so it must never
+    be handed to the browser as an "open in Emby" link.
+    """
+    web = next((str(env.get(key) or "").strip().rstrip("/") for key in (
+        "EMBY_WEB_URL", "ENV_EMBY_WEB_URL",
+    ) if str(env.get(key) or "").strip()), "")
+    if not web or not str(item_id or "").strip():
+        return ""
+    return f"{web}/web/index.html#!/item?id={item_id}"
+
+
 async def get_emby_missing_data(media_type: str, media_id: int) -> dict[str, Any]:
-    if media_type != "tv":
+    if media_type not in {"tv", "movie"}:
         return {"configured": False, "missing": [], "count": 0}
     # Horizon deployments commonly inject Emby credentials into the container
     # environment. Keep user.env compatibility while allowing runtime env vars
@@ -3581,12 +3649,17 @@ async def get_emby_missing_data(media_type: str, media_id: int) -> dict[str, Any
     headers = {"X-Emby-Token": api_key}
     try:
         async with httpx.AsyncClient(timeout=15, headers=headers) as client:
+            item_type = "Series" if media_type == "tv" else "Movie"
             series_response = await client.get(
-                f"{base}/Items", params={"IncludeItemTypes": "Series", "Recursive": "true", "Fields": "ProviderIds", "Limit": 10000},
+                f"{base}/Items", params={"IncludeItemTypes": item_type, "Recursive": "true", "Fields": "ProviderIds", "Limit": 10000},
             )
             series_response.raise_for_status()
             series_items = series_response.json().get("Items", [])
             series = next((x for x in series_items if str((x.get("ProviderIds") or {}).get("Tmdb", "")) == str(media_id)), None)
+            if media_type == "movie":
+                return {"configured": True, "matched": bool(series), "missing": [], "count": 0,
+                        "present": [], "emby_item_id": (series or {}).get("Id") or "",
+                        "emby_url": emby_web_url(env, (series or {}).get("Id"))}
             if series:
                 episode_response = await client.get(
                     f"{base}/Shows/{series['Id']}/Episodes", params={"Fields": "ParentIndexNumber,IndexNumber", "UserId": user_id},
@@ -3613,8 +3686,12 @@ async def get_emby_missing_data(media_type: str, media_id: int) -> dict[str, Any
                 if aired_season and (season_number, episode_number) > (aired_season, aired_episode):
                     continue
                 missing.append({"season": season_number, "episode": episode_number})
+        present = [{"season": season_number, "episode": episode_number}
+                   for season_number, episode_number in sorted(existing) if season_number > 0]
         return {"configured": True, "matched": bool(series), "missing": missing, "count": len(missing),
-                "transferable_missing": transferable_missing}
+                "transferable_missing": transferable_missing, "present": present,
+                "emby_item_id": (series or {}).get("Id") or "",
+                "emby_url": emby_web_url(env, (series or {}).get("Id"))}
     except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
         logging.warning("Emby missing-episode lookup failed (%s)", type(exc).__name__)
         return {"configured": True, "missing": [], "count": 0, "error": "Emby 暂时不可用"}

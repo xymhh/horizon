@@ -23,6 +23,7 @@ services:
       CHANNEL_DB_FILE: ${CHANNEL_DB_FILE:-/secrets/channel_messages.db}
       DOWNLOADS_DIR: ${DOWNLOADS_DIR:-/app/Downloads}
       CD2_DOWNLOADS_PATH: ${CD2_DOWNLOADS_PATH:-/app/Downloads}
+      EMBY_WEB_URL: ${EMBY_WEB_URL:-}
     volumes:
       - ${PLUGIN_DATA_HOST_PATH:-./mock-data}:/data
       - ${TTD_DB_HOST_PATH:-./mock-data}:/ttd-db:ro

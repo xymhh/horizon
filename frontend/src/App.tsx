@@ -12,6 +12,7 @@ import { Input } from "./components/ui/input";
 import { Progress } from "./components/ui/progress";
 import { Switch } from "./components/ui/switch";
 import { Textarea } from "./components/ui/textarea";
+import DetailPage from "./DetailPage";
 
 type Row = Record<string, any>;
 type Screen = "explore" | "channels" | "tasks" | "settings";
@@ -164,6 +165,8 @@ function App() {
   const [bindMediaType, setBindMediaType] = useState<"tv" | "movie">("tv");
   const [taskError, setTaskError] = useState("");
   const [transferStates, setTransferStates] = useState<Record<string, string>>({});
+  const [detailRefresh, setDetailRefresh] = useState(0);
+  const [detailResourcesLoading, setDetailResourcesLoading] = useState(false);
 
   const notify = useCallback((text: string) => { setNotice(text); window.setTimeout(() => setNotice(""), 3200); }, []);
   const loadSubscriptions = useCallback(async () => {
@@ -275,14 +278,15 @@ function App() {
   useEffect(() => {
     if (!detail) return;
     setMissing(null); setResources([]); setRe0Resources([]); setRe0ResourceError("");
+    setDetailResourcesLoading(true);
     api(`/emby/missing/${detail.media_type}/${detail.tmdb_id}`).then(setMissing).catch(() => setMissing(null));
-    api(`/media-resources/${detail.tmdb_id}?title=${encodeURIComponent(detail.title || "")}&media_type=${encodeURIComponent(detail.media_type || "")}`).then(data => setResources(data.items || [])).catch(() => setResources([]));
+    api(`/media-resources/${detail.tmdb_id}?title=${encodeURIComponent(detail.title || "")}&media_type=${encodeURIComponent(detail.media_type || "")}`).then(data => setResources(data.items || [])).catch(() => setResources([])).finally(() => setDetailResourcesLoading(false));
     setRe0ResourceLoading(true);
     api("/re0/resources/search", { method: "POST", body: JSON.stringify({ tmdb_id: detail.tmdb_id, title: detail.title, year: detail.year, media_type: detail.media_type }) })
       .then(data => { setRe0Resources(data.items || []); setRe0ResourceError(data.error || ""); })
       .catch(error => { setRe0Resources([]); setRe0ResourceError((error as Error).message); })
       .finally(() => setRe0ResourceLoading(false));
-  }, [detail?.tmdb_id, detail?.media_type]);
+  }, [detail?.tmdb_id, detail?.media_type, detailRefresh]);
   useEffect(() => { const key = (event: KeyboardEvent) => { if (event.key === "Escape") { setDetail(null); setMessage(null); } }; window.addEventListener("keydown", key); return () => window.removeEventListener("keydown", key); }, []);
   useEffect(() => {
     const showToast = (event: Event) => notify(String((event as CustomEvent).detail || ""));
@@ -299,6 +303,7 @@ function App() {
   }
   async function logout() { await api("/logout", { method: "POST" }); setLogged(false); }
   async function openDetail(item: Row) {
+    window.scrollTo({ top: 0 });
     setBusy(true); setError(""); setDetail({ ...item, media_type: item.media_type || (item.media_label === "剧集" || exploreTab === "tv" ? "tv" : "movie"), tmdb_id: item.tmdb_id || item.id });
     try { const data = await api(`/media/${item.media_type || (item.media_label === "剧集" || exploreTab === "tv" ? "tv" : "movie")}/${item.tmdb_id || item.id}`); setDetail(data); }
     catch (e) { setError((e as Error).message); }
@@ -482,9 +487,20 @@ function App() {
 
   return <div className="horizon-shell">
     {notice && <div className="toast" role="status">{notice}</div>}
-    <header className="topbar"><button className="top-brand" onClick={() => setScreen("explore")}><Logo /><span>视界 Horizon</span></button><div className="top-actions"><span className="online-dot">在线</span><button className="icon-button" aria-label="刷新数据" onClick={() => { void loadQueues(); void loadChannels(); if (exploreTab === "movie" || exploreTab === "tv") void loadExplore(); }}><RefreshCw /></button><button className="icon-button" aria-label="退出登录" onClick={() => void logout()}><LogOut /></button></div></header>
+    <header className="topbar"><button className="top-brand" onClick={() => { setDetail(null); setScreen("explore"); }}><Logo /><span>视界 Horizon</span></button><div className="top-actions"><span className="online-dot">在线</span><button className="icon-button" aria-label="刷新数据" onClick={() => { void loadQueues(); void loadChannels(); if (exploreTab === "movie" || exploreTab === "tv") void loadExplore(); }}><RefreshCw /></button><button className="icon-button" aria-label="退出登录" onClick={() => void logout()}><LogOut /></button></div></header>
     <main className="main-content">
-      {screen === "explore" && <section className="explore-screen">
+      {detail && <DetailPage detail={detail} missing={missing} resources={[...resources, ...re0Resources]}
+        subscribed={isSubscribed(detail)} busy={busy}
+        resourcesLoading={detailResourcesLoading || re0ResourceLoading}
+        re0Connected={!!integrations.cloud_logins?.Re0} re0Error={re0ResourceError}
+        transferStates={transferStates} isSubscribedItem={isSubscribed}
+        onBack={() => setDetail(null)}
+        onToggleSubscription={() => void toggleSubscription(detail)}
+        onRefreshResources={() => setDetailRefresh(x => x + 1)}
+        onTransfer={resource => void transferResource(resource)}
+        onOpenRelated={item => void openDetail(item)}
+        onGoTasks={() => { setDetail(null); setScreen("tasks"); }} />}
+      {!detail && screen === "explore" && <section className="explore-screen">
         <div className="search-wrap"><Search /><Input aria-label="搜索电影或剧集" placeholder="搜索电影、剧集…" value={search} onChange={e => setSearch(e.target.value)} /><button aria-label="清除搜索" onClick={() => setSearch("")}><X /></button></div>
         <div className="explore-tabs" role="tablist" aria-label="探索分类">{([['movie','电影'],['tv','剧集'],['calendar','追剧日历'],['rankings','榜单'],['subscribed','已订阅']] as [ExploreTab,string][]).map(([id,label]) => <button role="tab" aria-selected={exploreTab===id} className={exploreTab===id?'active':''} key={id} onClick={() => { setExploreTab(id); setSearch(""); }}>{label}</button>)}</div>
         {(exploreTab === "movie" || exploreTab === "tv") && <>
@@ -506,7 +522,7 @@ function App() {
           {([["缺集待补", subscribed.filter(x=>Number(missingById[String(x.tmdb_id)]||0)>0)],["暂无缺集", subscribed.filter(x=>!(Number(missingById[String(x.tmdb_id)]||0)>0))]] as [string,Row[]][]).map(([label,group])=>group.length>0&&<section key={label} className="channel-search-results"><h2>{label} <span>{group.length} 部</span></h2><div className="poster-grid">{group.map(item=><Poster key={item.tmdb_id} item={{...item, media_label:item.media_label||(item.media_type==="tv"?"剧集":"电影")}} subscribed missing={missingById[String(item.tmdb_id)]} onClick={()=>void openDetail(item)} />)}</div></section>)}
         </> : <EmptyState title="还没有已订阅" detail="在电影、剧集或榜单详情里点订阅，按 TMDB 编号加入。" />}</>}
       </section>}
-      {screen === "channels" && <section className="channel-screen">
+      {!detail && screen === "channels" && <section className="channel-screen">
         {(()=>{const today=channelOverview.today||{};const monitoring=channelOverview.monitoring ?? settings.enable_channel_monitor;const stats:[string,string,typeof channelTab][]=[["今日已匹配",String(today.matched??"—"),"matched"],["可手动转存",String(today.transferable??"—"),"transferable"],["未匹配",String(today.unmatched??"—"),"unmatched"],["已自动进队列",String(today.auto_queued??"—"),"processed"]];return <section className="channel-overview" aria-label="监控总览">
           <div className="channel-ov-head"><span className={`channel-ov-dot${monitoring?" on":""}`}/><b>{monitoring?"监控中":"已暂停"}</b><span className="channel-ov-meta">每 {Math.round(Number(channelOverview.interval_seconds||300)/60)} 分钟检查{channelOverview.last_check_at?` · 上次 ${formatMessageTime(channelOverview.last_check_at)}`:""}</span>
             <button type="button" className="channel-ov-btn" onClick={()=>void checkChannelsNow()}><RefreshCw/>立即检查</button>
@@ -531,7 +547,7 @@ function App() {
         </div>;})}</div>)}</div> : !channelError && <EmptyState title={channelLoading?"正在读取频道消息":channelTab==="unmatched"?"暂无未匹配消息":channelTab==="processed"?"暂无已处理消息":channelTab==="transferable"?"暂无可转存消息":"暂无匹配消息"} detail={channelTab==="matched"?"默认只展示已匹配 TMDB 的消息，未匹配在未匹配页签里。":"换个页签或频道看看。"} />}
         {channelPage < channelPages && <Button className="channel-load-more" variant="outline" disabled={channelLoading} onClick={()=>void loadChannelMessages(channelPage+1,true)}>{channelLoading?"读取中…":`加载更多（共 ${channelTotal} 条）`}</Button>}
       </section>}
-      {screen === "tasks" && <section className="tasks-screen">
+      {!detail && screen === "tasks" && <section className="tasks-screen">
         {taskError && <InlineMessage text={taskError} retry={()=>void loadQueues()} />}
         {(()=>{const sum=taskData.summary||{};const free=Number(sum.disk_free||0);const total=Number(sum.disk_total||0);const reserve=Number(settings.disk_reserve_gb||20);const low=free>0&&free<reserve*1024**3;const [dv,du]=sizeParts(sum.download_speed||0);const [uv,uu]=sizeParts(sum.upload_speed||0);const [fv,fu]=sizeParts(free);return <section className="task-overview" aria-label="总览"><div className="task-ov-row">
           <div className="task-ov"><div className="task-ov-lab"><span className="down">↓</span>下载中 {Number(sum.downloading||0)}</div><div className="task-ov-val">{dv} <small>{du}/s</small></div></div>
@@ -545,7 +561,7 @@ function App() {
         {taskRows.length ? <div className="task-center-list" id="task-center-panel" role="tabpanel" aria-label={taskGroups.find(x=>x.id===taskGroup)?.label}>{renderTaskRows(taskRows, expandedTaskGroup, setExpandedTaskGroup, taskActionBusy, runTaskAction, taskGroup, Number(settings.max_downloads||5), Number(settings.max_uploads||5))}</div> : <div id="task-center-panel" role="tabpanel"><EmptyState title={`暂无${taskGroups.find(x=>x.id===taskGroup)?.label || ""}任务`} detail="任务状态变化后会自动出现在这里。" /></div>}
         {Number(taskData.pages || 0) > 1 && <div className="task-pagination"><Button variant="outline" size="sm" disabled={Number(taskData.page || taskPage) <= 1} onClick={()=>setTaskPage(x=>Math.max(1,x-1))}><ChevronLeft />上一页</Button><span>第 {Number(taskData.page || taskPage)} / {Number(taskData.pages)} 页</span><Button variant="outline" size="sm" disabled={Number(taskData.page || taskPage) >= Number(taskData.pages)} onClick={()=>setTaskPage(x=>x+1)}>下一页<ChevronRight /></Button></div>}
       </section>}
-      {screen === "settings" && <form className="settings-screen" onSubmit={saveSettings}>
+      {!detail && screen === "settings" && <form className="settings-screen" onSubmit={saveSettings}>
         {settingsError && <InlineMessage text={settingsError} retry={()=>void loadSettings()} />}
         <SettingsSection n="01" title="TTD 连接" note="TMDB 与频道配置沿用 TTD 中的现有凭据。"><StatusLine label="连接状态" value={settingsError ? "未连接" : "已读取设置"} /><StatusLine label="TMDB 密钥" value={integrations.tmdb_configured ? "已配置" : "未配置"} /><p className="settings-help">API 凭据继续由服务端从 TTD 配置读取，浏览器不会接触密钥。</p></SettingsSection>
         <SettingsSection n="02" title="渠道登录与积分解锁" note="Re0 沿用 TTD 已授权账号，默认只转免费或已解锁资源。"><div className="provider-grid">{["Re0", "dian115", "hdhaven"].map(x=><StatusLine key={x} label={x} value={integrations.cloud_logins?.[x] ? (x === "Re0" ? "已连接" : "已登录") : "未接入"} />)}</div><label className="setting-label">每日积分预算<Input type="number" min="0" value={settings.unlock_budget ?? 0} onChange={e=>setSettings({...settings,unlock_budget:Math.max(0,Number(e.target.value))})} /><small>默认 0，不自动执行付费解锁。</small></label></SettingsSection>
@@ -558,11 +574,7 @@ function App() {
         <div className="settings-save"><Button disabled={busy}>{busy&&<LoaderCircle className="animate-spin" />}保存设置</Button></div>
       </form>}
     </main>
-    <nav className="bottom-nav" aria-label="主导航">{NAV.map(item=>{const Icon=item.icon;return <button key={item.id} aria-current={screen===item.id?"page":undefined} className={screen===item.id?"active":""} onClick={()=>setScreen(item.id)}><Icon /><span>{item.label}</span></button>;})}</nav>
-    {detail && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setDetail(null);}}><section className="detail-modal" role="dialog" aria-modal="true" aria-label={`${detail.title}详情`}><button className="modal-close" aria-label="关闭详情" onClick={()=>setDetail(null)}><X /></button><div className="detail-top"><div className="detail-poster">{detail.poster_url&&<img src={detail.poster_url} alt={`${detail.title}海报`} />}</div><div className="detail-info"><h2>{detail.title || "影视详情"}</h2><p className="detail-meta">{detail.year}{Number(detail.rating)>0&&<> <Star /> {Number(detail.rating).toFixed(1)}</>}</p><p className="detail-overview">{detail.overview || (busy?"正在读取详情…":"暂无简介")}</p><Button variant={isSubscribed(detail)?"outline":"default"} onClick={()=>void toggleSubscription(detail)}><Heart fill={isSubscribed(detail)?"currentColor":"none"}/>{isSubscribed(detail)?"已订阅":"订阅"}</Button></div></div>
-      {!!missing?.count&&<p className="missing-detail"><CircleAlert />缺少 {missing.count} 集</p>}
-      <ResourceList resources={[...resources, ...re0Resources]} transferStates={transferStates} onTransfer={transferResource} re0Connected={!!integrations.cloud_logins?.Re0} re0Loading={re0ResourceLoading} re0Error={re0ResourceError} />
-    </section></div>}
+    <nav className="bottom-nav" aria-label="主导航">{NAV.map(item=>{const Icon=item.icon;return <button key={item.id} aria-current={screen===item.id?"page":undefined} className={screen===item.id?"active":""} onClick={()=>{setDetail(null);setScreen(item.id);}}><Icon /><span>{item.label}</span></button>;})}</nav>
     {message && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setMessage(null);}}><section className="message-modal" role="dialog" aria-modal="true" aria-label="处理频道消息"><button className="modal-close" aria-label="关闭" onClick={()=>setMessage(null)}><X /></button><h2>{message.title || "频道消息"}</h2><p className="message-time">{formatMessageTime(message.date)} · {message.match_status === "needs_confirmation" ? `TMDB 版本待确认${message.match_reason?` · ${message.match_reason}`:""}` : message.tmdb_id ? `TMDB 已匹配 · ${formatMatchedLabel(message)}` : `未匹配 TMDB${message.match_reason?` · ${message.match_reason}`:" · 标题没对上 TMDB 条目"}`}</p><div className="message-actions"><Button disabled={["processing", "queued", "invalid"].includes(transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`])} onClick={()=>void channelAction("transfer", { title: message.matched_title || message.title })}>{message.match_status === "needs_confirmation" ? (transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`] === "queued" ? "待确认" : "选择版本后转存") : transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`] === "processing" ? "处理中" : transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`] === "queued" ? "已入队" : transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`] === "invalid" ? "已失效" : "转存到 115"}</Button><Button variant={isSubscribed(message)?"default":"outline"} disabled={!message.tmdb_id} onClick={()=>void toggleSubscription(message)}><Heart fill={isSubscribed(message)?"currentColor":"none"}/>{!message.tmdb_id ? "绑定后订阅" : isSubscribed(message)?"取消订阅":"订阅"}</Button><Button variant="outline" onClick={()=>void channelAction("ignore")}>忽略此消息</Button></div>{message.match_status === "needs_confirmation" && Array.isArray(message.match_candidates) && message.match_candidates.length > 0 && <div className="match-candidates"><b>请选择正确版本</b>{message.match_candidates.map((candidate:Row)=><button type="button" key={candidate.tmdb_id} onClick={()=>void channelAction("rematch", {title:candidate.title,tmdb_id:candidate.tmdb_id,media_type:candidate.media_type,year:candidate.year,poster_url:candidate.poster_url,rating:candidate.rating})}><span>{candidate.poster_url && <img src={candidate.poster_url} alt="" />}</span><strong>{candidate.title}</strong><small>{candidate.year || "年份未知"} · {candidate.media_label || (candidate.media_type === "tv" ? "电视剧" : "电影")}{candidate.episode_count ? ` · ${candidate.episode_count} 集` : ""}</small></button>)}</div>}<div className="bind-tmdb"><label className="setting-label">手动绑定 TMDB 编号</label><div className="bind-row"><div className="bind-type">{([["tv","剧集"],["movie","电影"]] as ["tv"|"movie",string][]).map(([id,label])=><button type="button" key={id} className={bindMediaType===id?"active":""} onClick={()=>setBindMediaType(id)}>{label}</button>)}</div><Input inputMode="numeric" aria-label="TMDB 编号" value={bindTmdbId} onChange={e=>setBindTmdbId(e.target.value.replace(/\D/g,""))} placeholder="如 106449" /><Button variant="outline" disabled={!bindTmdbId} onClick={()=>void channelAction("rematch",{tmdb_id:Number(bindTmdbId),media_type:bindMediaType})}>绑定</Button></div></div><label className="setting-label">重新匹配片名<Input value={messageSearch} onChange={e=>setMessageSearch(e.target.value)} placeholder={message.title} /></label><Button variant="outline" disabled={!messageSearch.trim()||rematching} onClick={()=>void searchRematch()}>{rematching&&<LoaderCircle className="animate-spin"/>}搜索 TMDB 匹配</Button>{rematchResults.length>0&&<div className="rematch-results">{rematchResults.map((item,i)=><button key={`${item.tmdb_id}-${i}`} onClick={()=>void channelAction("rematch",{title:item.title,tmdb_id:item.tmdb_id,media_type:item.media_type,year:item.year,poster_url:item.poster_url,rating:item.rating})}><span>{item.title}</span><small>{item.year} · {item.media_label} · TMDB</small></button>)}</div>}{message.link&&<a className="share-link" href={message.link} target="_blank" rel="noreferrer">打开分享链接 <ChevronRight /></a>}</section></div>}
   </div>;
 }
