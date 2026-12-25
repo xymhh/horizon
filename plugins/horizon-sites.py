@@ -1,10 +1,12 @@
 # 视界双站点：dian115（癫影 m.dian115.com）+ hdhaven（栖影 hdhaven.com）
 #
-# 两个站都走网页接口 + 登录 Cookie（在「我的插件」设置里填，不写进代码）：
+# 两个站都走网页接口（凭据在「我的插件」设置里填，不写进代码）：
 # - dian115：资源列表按 TMDB 编号读，不登录也能看；站点要求浏览器证明签名
-#   （ECDSA P-256），这里用 cryptography 现场生成密钥签名。免费/已解锁的
-#   直接返回 115 分享链接。
-# - hdhaven：资源列表必须登录（Cookie），免费/已解锁的直接返回 115 链接。
+#   （ECDSA P-256），这里用 cryptography 现场生成密钥签名。登录填邮箱+密码
+#   即可（站点未开人机验证，2026-12-25 实测），插件自动登录换会话；
+#   也可改填 Cookie。免费/已解锁的直接返回 115 分享链接。
+# - hdhaven：资源列表必须登录。登录强制 Cloudflare 人机验证（Turnstile），
+#   账号密码无法程序登录，只能填浏览器登录后的 Cookie。
 # - 付费资源默认不解锁（max_unlock_points 默认 0）：列表里只给站点页链接
 #   并标注积分。视界里点转存并确认积分后，会用 horizon-unlock: 标记标题
 #   再调一次检索，插件核对积分不超过上限才真正解锁。
@@ -22,8 +24,8 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "horizon-sites",
     "name": "视界双站点 dian115+hdhaven",
-    "version": "1.0.0",
-    "description": "dian115（癫影）与 hdhaven（栖影）115 资源检索，Cookie 在设置里填，默认不花积分",
+    "version": "1.1.0",
+    "description": "dian115（癫影）与 hdhaven（栖影）115 资源检索，dian115 填邮箱密码、hdhaven 填 Cookie，默认不花积分",
     "author": "Howard",
     "timeout": 60,
     "media_sources": [
@@ -32,18 +34,32 @@ PLUGIN_MANIFEST = {
     ],
     "inputs": [
         {
-            "name": "dian115_cookie",
-            "label": "dian115 Cookie",
+            "name": "dian115_email",
+            "label": "dian115 邮箱",
+            "type": "email",
+            "required": False,
+            "help": "m.dian115.com 登录邮箱，与密码一起填，插件自动登录。不填也能看资源列表。",
+        },
+        {
+            "name": "dian115_password",
+            "label": "dian115 密码",
             "type": "password",
             "required": False,
-            "help": "登录 m.dian115.com 后复制整段 Cookie。不填也能看资源列表，免费/已解锁转存需要填。",
+            "help": "m.dian115.com 登录密码。注意：插件设置在服务器本地明文保存。",
+        },
+        {
+            "name": "dian115_cookie",
+            "label": "dian115 Cookie（可选）",
+            "type": "password",
+            "required": False,
+            "help": "填了邮箱密码就不用填这个；只填 Cookie 也能登录。",
         },
         {
             "name": "hdhaven_cookie",
             "label": "hdhaven Cookie",
             "type": "password",
             "required": False,
-            "help": "登录 hdhaven.com 后复制整段 Cookie。不填 hdhaven 无法检索。",
+            "help": "hdhaven 登录有人机验证，账号密码无法程序登录。登录 hdhaven.com 后复制整段 Cookie 填这里，不填无法检索。",
         },
         {
             "name": "max_unlock_points",
@@ -135,8 +151,11 @@ def _remark(points, unlocked, ref, extra=""):
 class DianClient:
     """带浏览器证明签名的 dian115 网页接口客户端。"""
 
-    def __init__(self, cookie):
+    def __init__(self, cookie="", email="", password=""):
         self.cookie = cookie
+        self.email = email
+        self.password = password
+        self._logged_in = False
         self.proof = None
         self.skew = 0
         self.key = None
@@ -205,8 +224,29 @@ class DianClient:
         if server_ms:
             self.skew = int(server_ms) - int(time.time() * 1000)
 
+    @property
+    def has_auth(self):
+        return bool(self.cookie or (self.email and self.password))
+
+    def _login(self):
+        # 邮箱+密码登录换会话 Cookie（站点未开人机验证）；失败抛出人话错误
+        if self._logged_in or self.cookie or not (self.email and self.password):
+            return
+        self._logged_in = True
+        try:
+            self.call("POST", "/api/portal/auth/login", body={
+                "email": self.email, "password": self.password,
+                "turnstile_token": "",
+            })
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"dian115 邮箱密码登录失败，请检查插件设置：{exc}"
+            ) from exc
+
     def call(self, method, path, body=None):
         self._ensure_session()
+        if not path.endswith("/auth/login"):
+            self._login()
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
@@ -353,9 +393,16 @@ def _dian_unlock(client, share):
     return url, password
 
 
+def _dian_client(params):
+    return DianClient(
+        cookie=_cookie(params, "dian115_cookie"),
+        email=str(params.get("dian115_email") or "").strip(),
+        password=str(params.get("dian115_password") or ""),
+    )
+
+
 def _search_dian115(query, params):
-    cookie = _cookie(params, "dian115_cookie")
-    client = DianClient(cookie)
+    client = _dian_client(params)
     media_type = query.get("media_type") or "tv"
     tmdb_id = query.get("tmdb_id")
     if not tmdb_id:
@@ -373,7 +420,7 @@ def _search_dian115(query, params):
         cost = _dian_cost(share)
         url, password = _dian_owned_link(share)
         unlocked = bool(url) or bool(share.get("is_unlocked"))
-        if not url and cost == 0 and cookie and free_unlocked < FREE_UNLOCK_CAP \
+        if not url and cost == 0 and client.has_auth and free_unlocked < FREE_UNLOCK_CAP \
                 and time.time() < deadline:
             try:
                 url, password = _dian_unlock(client, share)
@@ -388,11 +435,10 @@ def _search_dian115(query, params):
 
 
 def _unlock_dian115(ref, declared_points, query, params):
-    cookie = _cookie(params, "dian115_cookie")
-    if not cookie:
-        raise RuntimeError("未填 dian115 Cookie，无法解锁，请在 TTD 我的插件里填写")
+    client = _dian_client(params)
+    if not client.has_auth:
+        raise RuntimeError("未填 dian115 邮箱密码，无法解锁，请在 TTD 我的插件里填写")
     share_id = ref.split(":", 1)[0]
-    client = DianClient(cookie)
     shares = _dian_shares(client, query.get("media_type") or "tv", int(query.get("tmdb_id") or 0))
     share = next((s for s in shares if str(s.get("id")) == share_id), None)
     if share is None:
@@ -580,18 +626,18 @@ def search_resources(query, params, context):
 
 def run(params, context):
     lines = ["视界双站点：dian115 + hdhaven，默认不花积分。"]
-    dian_cookie = _cookie(params, "dian115_cookie")
-    if dian_cookie:
+    dian_client = _dian_client(params)
+    if dian_client.has_auth:
         try:
-            payload = DianClient(dian_cookie).call("GET", "/api/portal/me")
+            payload = dian_client.call("GET", "/api/portal/me")
             user = payload.get("user") or {}
             lines.append(
                 f"dian115 登录有效：{user.get('nickname') or ''}，积分 {user.get('points')}"
             )
         except Exception as exc:
-            lines.append(f"dian115 Cookie 检查失败：{exc}")
+            lines.append(f"dian115 登录检查失败：{exc}")
     else:
-        lines.append("dian115 未填 Cookie：能看列表，免费/已解锁转存需填。")
+        lines.append("dian115 未填邮箱密码：能看列表，免费/已解锁转存需填。")
     hdhaven_cookie = _cookie(params, "hdhaven_cookie")
     if hdhaven_cookie:
         try:
