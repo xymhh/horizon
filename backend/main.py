@@ -307,6 +307,36 @@ async def qrcode_115_status(request: Request, uid: str, time: str, sign: str):
     return {"status": 2, "logged": True, "username": result.get("user_name") or ""}
 
 
+@app.put("/api/115/cookie")
+async def save_115_cookie(request: Request):
+    require_auth(request)
+    body = await request.json()
+    cookie = str(body.get("cookie") or "").strip()
+    pairs = dict(part.split("=", 1) for part in cookie.split(";") if "=" in part)
+    pairs = {k.strip().upper(): v.strip() for k, v in pairs.items()}
+    if not pairs.get("UID") or not (pairs.get("CID") or pairs.get("SEID")):
+        raise HTTPException(status_code=422, detail="Cookie 不完整：要有 UID 和 CID/SEID")
+    await asyncio.to_thread(update_horizon_env, {"ENV_115_COOKIES": cookie})
+    return {"ok": True, "configured": True}
+
+
+@app.delete("/api/115/cookie")
+async def clear_115_cookie(request: Request):
+    require_auth(request)
+    await asyncio.to_thread(update_horizon_env, {"ENV_115_COOKIES": ""})
+    return {"ok": True, "configured": False}
+
+
+@app.delete("/api/tg/login")
+async def tg_logout(request: Request):
+    require_auth(request)
+    for name in ("tg_session.session", "tg_login_pending.session"):
+        f = CONFIG_DIR / name
+        if f.exists():
+            f.unlink()
+    return {"ok": True}
+
+
 _tg_pending: dict[str, Any] = {}
 
 
@@ -3504,6 +3534,7 @@ async def integrations(request: Request):
     return {
         "tmdb_configured": bool(str(env.get("ENV_TMDB_API_KEY") or "").strip()),
         "telegram_configured": bool(str(env.get("ENV_TG_API_ID") or "").strip() and str(env.get("ENV_TG_API_HASH") or "").strip()),
+        "tg_logged": (CONFIG_DIR / "tg_session.session").exists() and (CONFIG_DIR / "tg_session.session").stat().st_size > 0,
         "emby_configured": all(emby_settings_from_env(env)[:2]),
         "gopeed_configured": bool(GOPEED_BASE_URL and GOPEED_TOKEN),
         "transfer_115_configured": bool(str(env.get("ENV_115_COOKIES") or "").strip()),
@@ -3535,6 +3566,22 @@ async def delete_cd2_token(request: Request):
     require_auth(request)
     await asyncio.to_thread(cd2_client.clear_token, CD2_TOKEN_FILE)
     return {"configured": False}
+
+
+@app.post("/api/cd2/test")
+async def cd2_test(request: Request):
+    require_auth(request)
+    token = await asyncio.to_thread(cd2_client.read_token, CD2_TOKEN_FILE)
+    if not token:
+        raise HTTPException(status_code=422, detail="先填 CD2 令牌并保存")
+    try:
+        await asyncio.to_thread(cd2_client.get_upload_tasks, token)
+    except grpc.RpcError as exc:
+        status, reason = cd2_client.grpc_error_reason(exc)
+        raise HTTPException(status_code=status, detail=reason) from None
+    except (OSError, ValueError):
+        raise HTTPException(status_code=502, detail="CD2 连接失败") from None
+    return {"ok": True, "connected": True}
 
 
 @app.get("/api/cd2/uploads")
