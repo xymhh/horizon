@@ -215,10 +215,10 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .tasks-screen .task-section-head span{color:var(--t-faint);font-size:12px}
 .task-sec-spacer{flex:1}
 .task-sec-act{color:var(--t-muted);font-size:12.5px;padding:6px 2px;min-height:32px;border:0;background:none;cursor:pointer}
-.tasks-screen .task-center-row{display:flex;gap:10px;align-items:flex-start;background:var(--t-card);border:1px solid var(--t-line);border-radius:14px;padding:9px 11px;margin-bottom:8px}
+.tasks-screen .task-center-row{display:flex;gap:10px;align-items:stretch;background:var(--t-card);border:1px solid var(--t-line);border-radius:14px;padding:9px 11px;margin-bottom:8px}
 .tasks-screen .task-center-row.failed{background:var(--t-card)}
-.task-row-head{display:flex;gap:6px;align-items:center;min-width:0}.tasks-screen .task-center-main{flex:1;min-width:0}
-.tasks-screen .task-center-poster{width:40px;height:56px;border-radius:7px;flex:none}
+.task-row-head{display:flex;gap:6px;align-items:center;min-width:0}.tasks-screen .task-center-main{flex:1;min-width:0;display:flex;flex-direction:column}.tasks-screen .task-center-main .task-bar-meta{margin-top:auto;padding-top:4px}
+.tasks-screen .task-center-poster{width:40px;height:auto;min-height:56px;align-self:stretch;border-radius:7px;flex:none}
 .tasks-screen .task-center-poster.group-poster{width:40px;height:56px}
 .task-center-title{flex:1;min-width:0;font-size:13.5px;font-weight:700;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .task-ep{color:var(--t-amber);font-weight:900}
@@ -253,7 +253,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .task-fail-actions{display:flex;gap:6px;margin-top:6px}
 .task-fail-retry{flex:1;height:32px;border-radius:9px;border:0;background:var(--t-amber);color:#1a1205;font-size:12.5px;font-weight:900;cursor:pointer}
 .task-fail-del{width:72px;height:32px;border-radius:9px;border:0;background:rgba(255,255,255,.06);color:var(--t-muted);font-size:12.5px;font-weight:700;cursor:pointer}
-@media(max-width:520px){.tasks-screen .task-center-row{padding:9px 11px}.tasks-screen .task-center-poster{width:40px;height:56px}}
+@media(max-width:520px){.tasks-screen .task-center-row{padding:9px 11px}.tasks-screen .task-center-poster{width:40px;height:auto}}
 /* 频道监控页(设计稿:总览+页签+按日分组) */
 .channel-overview{background:linear-gradient(160deg,#171e29,#121722);border:1px solid var(--line);border-radius:18px;padding:14px 16px 12px;margin-bottom:14px}
 .channel-ov-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
