@@ -2584,7 +2584,10 @@ async def task_center(request: Request, group: str = "download", page: int = 1, 
         })
     summary = {
         "download_speed": sum(int(x.get("speed") or 0) for x in active_items if str(x.get("status")) == "downloading"),
-        "upload_speed": sum(int(x.get("speed") or 0) for x in active_items if str(x.get("status")) == "uploading"),
+        # CD2's own globalBytesPerSecond is the real upload speed; per-task
+        # speeds are derived from transferredBytes deltas and only sum to
+        # roughly this. Fall back to the sum if CD2 reported no global.
+        "upload_speed": int(cd2_client.last_global_speed()) or sum(int(x.get("speed") or 0) for x in active_items if str(x.get("status")) == "uploading"),
         "downloading": sum(1 for x in active_items if str(x.get("status")) == "downloading"),
         "uploading": sum(1 for x in active_items if str(x.get("status")) == "uploading"),
     }
@@ -3239,7 +3242,7 @@ async def cd2_uploads(request: Request):
         raise HTTPException(status_code=status, detail=reason) from None
     except (OSError, ValueError):
         raise HTTPException(status_code=502, detail="读取 CD2 上传任务失败") from None
-    return {"configured": True, "tasks": tasks}
+    return {"configured": True, "tasks": tasks, "global_speed": cd2_client.last_global_speed()}
 
 
 def canonical_subscription_entries(state: dict[str, Any]) -> list[dict[str, Any]]:

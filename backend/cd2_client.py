@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +80,59 @@ def _task_dict(task: Any) -> dict[str, Any]:
     }
 
 
+# CD2 only reports a global bytes/second plus each task's transferredBytes;
+# there is no per-task speed field. Derive per-task speed from the change in
+# transferredBytes between polls (smoothed, since CD2 advances in chunks),
+# and keep the global figure for the summary so it matches CD2 itself.
+_speed_lock = threading.Lock()
+_speed_samples: dict[str, tuple[float, int, float]] = {}
+_last_global_speed = 0.0
+
+
+def last_global_speed() -> float:
+    with _speed_lock:
+        return _last_global_speed
+
+
+def _apply_upload_speeds(tasks: list[dict[str, Any]], global_speed: float, now: float | None = None) -> list[dict[str, Any]]:
+    global _last_global_speed
+    stamp = time.monotonic() if now is None else now
+    uploading = [task for task in tasks if task.get("status") == "uploading"]
+    with _speed_lock:
+        _last_global_speed = max(0.0, float(global_speed or 0))
+        seen: set[str] = set()
+        for task in tasks:
+            task_id = str(task.get("id") or "")
+            seen.add(task_id)
+            if task.get("status") != "uploading":
+                task["speed"] = 0.0
+                _speed_samples.pop(task_id, None)
+                continue
+            transferred = int(task.get("transferred") or 0)
+            previous = _speed_samples.get(task_id)
+            if previous is None:
+                # First sighting: seed with an equal share of CD2's global
+                # speed; the next poll replaces it with a measured delta.
+                speed = _last_global_speed / len(uploading) if uploading else 0.0
+                _speed_samples[task_id] = (stamp, transferred, speed)
+            else:
+                prev_at, prev_bytes, prev_speed = previous
+                elapsed = stamp - prev_at
+                if elapsed < 1.0:
+                    speed = prev_speed
+                elif transferred < prev_bytes:
+                    speed = 0.0
+                    _speed_samples[task_id] = (stamp, transferred, speed)
+                else:
+                    instant = (transferred - prev_bytes) / elapsed
+                    speed = instant if prev_speed <= 0 else 0.5 * prev_speed + 0.5 * instant
+                    _speed_samples[task_id] = (stamp, transferred, speed)
+            task["speed"] = speed
+        for task_id in [key for key, (at, _, _) in _speed_samples.items() if key not in seen and stamp - at > 300]:
+            del _speed_samples[task_id]
+    return tasks
+
+
 def get_upload_tasks(token: str) -> list[dict[str, Any]]:
     """Read all upload tasks using CD2's documented Bearer metadata auth."""
     channel = grpc.insecure_channel(CD2_GRPC_TARGET)
@@ -88,7 +143,8 @@ def get_upload_tasks(token: str) -> list[dict[str, Any]]:
             metadata=(("authorization", f"Bearer {token}"),),
             timeout=10,
         )
-        return [_task_dict(task) for task in response.uploadFiles]
+        tasks = [_task_dict(task) for task in response.uploadFiles]
+        return _apply_upload_speeds(tasks, float(response.globalBytesPerSecond or 0))
     finally:
         channel.close()
 

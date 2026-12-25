@@ -903,6 +903,24 @@ class Cd2UploadPipelineTests(unittest.TestCase):
             task = clouddrive_pb2.UploadFileInfo(statusEnum=clouddrive_pb2.UploadFileInfo.Status.Value(enum_name), key=f"/{enum_name}.mkv")
             self.assertEqual(cd2_client._task_status(task), expected)
 
+    def test_cd2_upload_speed_from_transferred_delta_and_global(self):
+        from backend import cd2_client
+        cd2_client._speed_samples.clear()
+        first = [{"id": "a", "status": "uploading", "transferred": 1000},
+                 {"id": "b", "status": "uploading", "transferred": 0},
+                 {"id": "c", "status": "pending_upload", "transferred": 0}]
+        cd2_client._apply_upload_speeds(first, 4000.0, now=100.0)
+        self.assertEqual(first[0]["speed"], 2000.0)  # seeded: global / uploading
+        self.assertEqual(first[2]["speed"], 0.0)
+        self.assertEqual(cd2_client.last_global_speed(), 4000.0)
+        second = [{"id": "a", "status": "uploading", "transferred": 5000},
+                  {"id": "b", "status": "uploading", "transferred": 2000}]
+        cd2_client._apply_upload_speeds(second, 3000.0, now=102.0)
+        self.assertEqual(second[0]["speed"], 2000.0)  # 0.5*2000 + 0.5*(4000/2)
+        self.assertEqual(second[1]["speed"], 1500.0)  # 0.5*2000 + 0.5*(2000/2)
+        self.assertEqual(cd2_client.last_global_speed(), 3000.0)
+        cd2_client._speed_samples.clear()
+
     def test_cd2_stage_is_done_only_after_115_file_stops_uploading(self):
         import asyncio
         import backend.main as main
