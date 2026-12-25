@@ -179,7 +179,8 @@ def _hash_password(password: str, salt: str) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 200_000).hex()
 
 
-def load_admin_auth(path: Path = ADMIN_AUTH_FILE) -> dict[str, str]:
+def load_admin_auth(path: Path | None = None) -> dict[str, str]:
+    path = path or ADMIN_AUTH_FILE
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if data.get("username") and data.get("salt") and data.get("password_hash"):
@@ -193,7 +194,8 @@ def load_admin_auth(path: Path = ADMIN_AUTH_FILE) -> dict[str, str]:
     return auth
 
 
-def save_admin_auth(auth: dict[str, str], path: Path = ADMIN_AUTH_FILE) -> None:
+def save_admin_auth(auth: dict[str, str], path: Path | None = None) -> None:
+    path = path or ADMIN_AUTH_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(auth, ensure_ascii=False), encoding="utf-8")

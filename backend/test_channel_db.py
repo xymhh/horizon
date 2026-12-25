@@ -111,7 +111,7 @@ class ChannelDatabaseTests(unittest.TestCase):
                 main.CHANNEL_DB.upsert_message("channel", {"id": message_id, "title": f"雪中悍刀行 ({year})", "matched_title": "雪中悍刀行", "matched_year": year, "tmdb_id": tmdb_id, "media_type": "tv", "link": f"https://example.test/{message_id}"})
             try:
                 client = TestClient(main.app)
-                self.assertEqual(client.post("/api/login", json={"credential": "unit-test-password"}).status_code, 200)
+                self.assertEqual(client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
                 with patch.object(main, "get_settings_data", get_settings):
                     # A legacy title is ambiguous across two channel-confirmed TMDB IDs.
                     legacy = client.get("/api/subscriptions").json()["items"]
@@ -222,7 +222,7 @@ class ChannelDatabaseTests(unittest.TestCase):
             main.CHANNEL_DB.upsert_message("channel", {"id":4,"title":"现在就出发 第2季 第4期 2026-12-23","link":"https://example.test/share","link_type":"quark","link_status":"ok"})
             main.ADMIN_PASSWORD="unit-test-password";main.MOCK_DATA=False
             try:
-                client=TestClient(main.app);self.assertEqual(client.post("/api/login",json={"credential":"unit-test-password"}).status_code,200)
+                client=TestClient(main.app);self.assertEqual(client.post("/api/login",json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code,200)
                 with patch.object(main,"get_channels_data",channels):
                     response=client.get("/api/media-resources/777?title=%E7%8E%B0%E5%9C%A8%E5%B0%B1%E5%87%BA%E5%8F%91&media_type=tv")
                 self.assertEqual(response.status_code,200,response.text)
@@ -245,7 +245,7 @@ class ChannelDatabaseTests(unittest.TestCase):
             main.CHANNEL_DB.upsert_message("removed-channel", {"id":100,"title":"现在就出发 第2季 第1期 2026-12-23","link":"https://example.test/variety","link_type":"quark","link_status":"ok"})
             main.ADMIN_PASSWORD="unit-test-password";main.MOCK_DATA=False
             try:
-                client=TestClient(main.app);self.assertEqual(client.post("/api/login",json={"credential":"unit-test-password"}).status_code,200)
+                client=TestClient(main.app);self.assertEqual(client.post("/api/login",json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code,200)
                 with patch.object(main,"get_channels_data",channels):
                     covered=client.get("/api/media-resources/224839")
                     variety=client.get("/api/media-resources/330000?title=%E7%8E%B0%E5%9C%A8%E5%B0%B1%E5%87%BA%E5%8F%91&media_type=tv")

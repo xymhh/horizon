@@ -103,7 +103,7 @@ class TransferRecoveryTests(unittest.TestCase):
         self.assertEqual(row['status'], 'failed')
         self.assertEqual(row['stage'], 'download')
         submit = AsyncMock(return_value='remote-waiting')
-        with patch.object(main, 'get_settings_data', AsyncMock(return_value={'max_downloads': 1})), patch.object(main, 'submit_gopeed_resolved_file', submit), patch.object(main, 'DOWNLOADS_DIR', Path.home()):
+        with patch.object(main, 'get_settings_data', AsyncMock(return_value={'max_downloads': 1})), patch.object(main, 'submit_gopeed_resolved_file', submit), patch.object(main.shutil, 'disk_usage', return_value=type('Usage', (), {'free': 100 * 1024**3})()):
             self.assertEqual(asyncio.run(main.start_pending_episode_downloads()), 1)
         submit.assert_awaited_once()
         self.assertEqual(self.database.get_media_task('waiting')['status'], 'downloading')
@@ -203,7 +203,7 @@ class TransferRecoveryTests(unittest.TestCase):
         self.create_task(stage='cd2_copy', download_path=str(source))
         with patch.object(main, 'DOWNLOADS_DIR', downloads), patch.object(main, 'ADMIN_PASSWORD', 'test-password'), patch.object(main, '_task_action_gopeed_map', AsyncMock(return_value={})), patch.object(main, 'copy_media_task_to_cd2', AsyncMock()) as copy:
             client = TestClient(main.app)
-            client.post('/api/login', json={'credential': 'test-password'})
+            client.post('/api/login', json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD})
             response = client.post('/api/task-actions', json={'action': 'retry', 'ids': ['local']})
         self.assertTrue(response.json()['ok'])
         self.assertEqual(self.database.get_media_task('local')['stage'], 'upload_recovery')
@@ -214,7 +214,7 @@ class TransferRecoveryTests(unittest.TestCase):
         self.create_task(stage='submit', status='pending_reconciliation', gopeed_req='{"url":"file"}')
         with patch.object(main, 'ADMIN_PASSWORD', 'test-password'), patch.object(main, '_task_action_gopeed_map', AsyncMock(return_value={})), patch.object(main, 'start_pending_episode_downloads', AsyncMock()) as start:
             client = TestClient(main.app)
-            client.post('/api/login', json={'credential': 'test-password'})
+            client.post('/api/login', json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD})
             response = client.post('/api/task-actions', json={'action': 'retry', 'ids': ['local']})
         self.assertFalse(response.json()['ok'])
         self.assertEqual(self.database.get_media_task('local')['stage'], 'submit')

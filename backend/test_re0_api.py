@@ -20,7 +20,7 @@ class Re0ApiTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         main.PHASE1_STATE_FILE = Path(self.temp.name) / "phase1.json"
         self.client = TestClient(main.app)
-        self.assertEqual(self.client.post("/api/login", json={"credential": main.ADMIN_PASSWORD}).status_code, 200)
+        self.assertEqual(self.client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
 
     def tearDown(self):
         main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE = self.old
@@ -256,7 +256,7 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual(submit.await_args.args[0], {"url": "https://file/8"})
         self.assertTrue(submit.await_args.args[1].startswith("信号 (2024) {tmdb-64840} S01E08 [horizon-"))
         self.assertTrue(submit.await_args.args[1].endswith("].mkv"))
-        self.assertTrue(submit.await_args.args[2].endswith("/horizon"))
+        self.assertEqual(submit.await_args.args[2], "/app/Downloads")
         self.assertIn("[horizon-", submit.await_args.args[1])
 
     def test_manual_version_confirmation_persists_mapping_and_updates_pending_row(self):
@@ -513,7 +513,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
             })
             try:
                 client = TestClient(main.app)
-                client.post("/api/login", json={"credential": main.ADMIN_PASSWORD})
+                client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD})
                 api_result = client.get("/api/media-tasks")
                 queue_items = asyncio.run(main.get_queues_data())
                 self.assertEqual(api_result.status_code, 200, api_result.text)
@@ -562,7 +562,7 @@ class TaskCenterApiTests(unittest.TestCase):
         from backend.channel_db import ChannelDatabase
         main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "tasks.sqlite")
         self.client = TestClient(main.app)
-        self.assertEqual(self.client.post("/api/login", json={"credential": "task-center-test"}).status_code, 200)
+        self.assertEqual(self.client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
 
     def tearDown(self):
         main.ADMIN_PASSWORD, main.MOCK_DATA, main.CHANNEL_DB = self.old
@@ -1083,7 +1083,7 @@ class TaskActionApiTests(unittest.TestCase):
         main.ADMIN_PASSWORD = "task-action-test"
         main.MOCK_DATA = False
         self.client = TestClient(main.app)
-        self.assertEqual(self.client.post("/api/login", json={"credential":"task-action-test"}).status_code, 200)
+        self.assertEqual(self.client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
 
     def tearDown(self):
         main.ADMIN_PASSWORD, main.MOCK_DATA = self.old
@@ -1146,7 +1146,7 @@ class HorizonSettingsOwnershipTests(unittest.TestCase):
         main.CHANNEL_DB=ChannelDatabase(Path(self.temp.name)/"tasks.sqlite")
         main.write_phase1_state({"settings_migrated_from_ttd":True,"settings":{"monitor_channels":"c1","max_downloads":3,"subscription_whitelist":"云初令"},"subscriptions":[{"title":"云初令","tmdb_id":310818,"media_type":"tv"}],"subscriptions_migrated_v2":True})
         self.client=TestClient(main.app)
-        self.assertEqual(self.client.post("/api/login",json={"credential":"local-settings-test"}).status_code,200)
+        self.assertEqual(self.client.post("/api/login",json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code,200)
 
     def tearDown(self):
         main.ADMIN_PASSWORD,main.MOCK_DATA,main.PHASE1_STATE_FILE,main.CHANNEL_DB=self.old
@@ -1199,7 +1199,7 @@ class EmbyAliasAndAiSettingsTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         main.PHASE1_STATE_FILE = Path(self.temp.name) / "phase.json"
         self.client = TestClient(main.app)
-        self.assertEqual(self.client.post("/api/login", json={"credential": main.ADMIN_PASSWORD}).status_code, 200)
+        self.assertEqual(self.client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
 
     def tearDown(self):
         main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE = self.old
@@ -1326,7 +1326,7 @@ class Re0AccountLoginTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         main.CREDENTIALS_FILE = Path(self.temp.name) / "channel_credentials.json"
         self.client = TestClient(main.app)
-        self.assertEqual(self.client.post("/api/login", json={"credential": main.ADMIN_PASSWORD}).status_code, 200)
+        self.assertEqual(self.client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
 
     def tearDown(self):
         main.ADMIN_PASSWORD, main.MOCK_DATA, main.CREDENTIALS_FILE = self.old

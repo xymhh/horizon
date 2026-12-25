@@ -281,7 +281,7 @@ class ManualInboxTests(unittest.TestCase):
             main.CHANNEL_DB.upsert_message("channel-1", {"id": 19, "title": "星际变种 (2025) 4K S01E01", "matched_title": "星际变种", "link": "https://pan.quark.cn/s/abc", "text": "原始频道消息全文", "tmdb_id": 77, "media_type": "movie", "link_status": "ok"})
             try:
                 client = TestClient(main.app)
-                self.assertEqual(client.post("/api/login", json={"credential": "unit-test-password"}).status_code, 200)
+                self.assertEqual(client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
                 with patch.object(main, "submit_gopeed_task", fake_submit):
                     response = client.post("/api/channel-actions", json={"channel_id": "channel-1", "message_id": 19, "action": "transfer", "title": "星际变种 (2025) 4K S01E01"})
                 self.assertEqual(response.status_code, 200, response.text)
@@ -311,7 +311,7 @@ class ManualInboxTests(unittest.TestCase):
             main.CHANNEL_DB.upsert_message("c", {"id": 9, "title": "大鼻子情圣", "link": "https://pan.quark.cn/s/share", "match_status": "needs_confirmation", "match_reason": "版本待确认", "match_candidates": [{"tmdb_id": 1, "title": "候选", "year": "2021", "media_type": "movie"}]})
             try:
                 client = TestClient(main.app)
-                self.assertEqual(client.post("/api/login", json={"credential": "unit-test-password"}).status_code, 200)
+                self.assertEqual(client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
                 with patch.object(main, "get_settings_data", return_value={"monitor_channels": "c"}):
                     response = client.post("/api/channel-actions", json={"channel_id": "c", "message_id": 9, "action": "transfer"})
                     queues = client.get("/api/queues")

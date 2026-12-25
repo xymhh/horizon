@@ -13,7 +13,7 @@ class SitesApiTests(unittest.TestCase):
         main.PHASE1_STATE_FILE=Path(self.temp.name)/"phase1.json"
         main.CREDENTIALS_FILE=Path(self.temp.name)/"creds.json"
         self.client=TestClient(main.app)
-        self.assertEqual(self.client.post("/api/login",json={"credential":main.ADMIN_PASSWORD}).status_code,200)
+        self.assertEqual(self.client.post("/api/login",json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code,200)
     def tearDown(self):
         main.ADMIN_PASSWORD,main.MOCK_DATA,main.PHASE1_STATE_FILE,main.CREDENTIALS_FILE=self.old
         self.temp.cleanup()
@@ -125,7 +125,7 @@ class ChannelStatusTests(unittest.TestCase):
         main.ADMIN_PASSWORD = "test-admin"; main.MOCK_DATA = False
         try:
             client = _TC(main.app)
-            client.post("/api/login", json={"credential": "test-admin"})
+            client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD})
             creds = {"re0_cookie": "x=1", "dian115_email": "a@b.c",
                      "hdhaven_username": "u", "hdhaven_password": "p"}
             def fake_profile(site, params):

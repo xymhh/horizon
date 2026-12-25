@@ -21,7 +21,7 @@ class MediaDetailTests(unittest.TestCase):
         main.PHASE1_STATE_FILE = Path(self.temp.name) / "phase1.json"
         self.client = TestClient(main.app)
         self.assertEqual(
-            self.client.post("/api/login", json={"credential": main.ADMIN_PASSWORD}).status_code, 200
+            self.client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200
         )
 
     def tearDown(self):
