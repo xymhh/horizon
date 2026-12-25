@@ -2855,6 +2855,18 @@ def normalize_re0_resource(item: dict[str, Any]) -> dict[str, Any]:
         "candidate_item_id": item.get("candidate_item_id") or item.get("item_id") or item.get("id"),
     }
 
+def hdhaven_login_error(result: dict[str, Any]) -> str:
+    """登录失败说人话；502 会被隧道换成通用错误页，调用方改用 422/409。"""
+    if result.get("pending"):
+        return "hdhaven 登录验证超时，还在后台处理，等一会儿再点，或改填 Cookie"
+    error = str(result.get("error") or "")
+    if "session limit" in error:
+        return "hdhaven 登录浏览器会话被占用，等几分钟再试，或改填 Cookie"
+    if "600010" in error or "人机验证" in error:
+        return "hdhaven 人机验证没通过，改填 Cookie 登录"
+    return error or "hdhaven 登录验证失败，请改用 Cookie 登录"
+
+
 async def channel_params() -> dict[str, Any]:
     """视界自己的渠道凭据；hdhaven 账号密码经内嵌浏览器换 Cookie 注入。"""
     params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
@@ -2866,9 +2878,9 @@ async def channel_params() -> dict[str, Any]:
             if result.get("ok") and result.get("cookie"):
                 params["hdhaven_cookie"] = result["cookie"]
             elif result.get("pending"):
-                raise HTTPException(status_code=502, detail="hdhaven 正在自动登录，请稍后再试")
+                raise HTTPException(status_code=409, detail=hdhaven_login_error(result))
             else:
-                raise HTTPException(status_code=502, detail=result.get("error") or "hdhaven 自动登录失败")
+                raise HTTPException(status_code=422, detail=hdhaven_login_error(result))
     return params
 
 
@@ -2912,16 +2924,18 @@ async def channel_login(site: str, request: Request):
         username = str(params.get("hdhaven_username") or "").strip()
         password = str(params.get("hdhaven_password") or "")
         if username and password:
-            result = await hdhaven_login.get_cookie(username, password, wait_seconds=60)
+            result = await hdhaven_login.get_cookie(username, password, wait_seconds=45)
             if result.get("ok") and result.get("cookie"):
                 await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"hdhaven_cookie": result["cookie"]})
                 params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+            elif result.get("pending"):
+                raise HTTPException(status_code=409, detail=hdhaven_login_error(result))
             else:
-                raise HTTPException(status_code=502, detail=result.get("error") or "hdhaven 登录验证失败，请改用 Cookie 登录")
+                raise HTTPException(status_code=422, detail=hdhaven_login_error(result))
     try:
         info = await asyncio.to_thread(site_channels.verify_channel, site, params)
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ok": True, "site": site, **info}
 
 
