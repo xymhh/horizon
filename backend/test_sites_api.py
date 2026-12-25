@@ -95,6 +95,29 @@ class ChannelIsolationTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["slug"], rows[0]["sharer"], rows[0]["resolution_tags"]), ("abc", "花满楼", ["4K"]))
 
+class Receive115ShareTests(unittest.TestCase):
+    def test_receive_uses_real_top_level_file_ids(self):
+        import io, json as _json, urllib.parse
+        from backend import channels
+        bodies = []
+        class Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *args): self.close()
+        def fake_urlopen(request, timeout=0):
+            if "/share/snap" in request.full_url:
+                payload = {"state": True, "data": {"count": 2, "list": [
+                    {"fid": "111", "cid": 0}, {"fid": "", "cid": "222"}]}}
+            else:
+                bodies.append(urllib.parse.parse_qs(request.data.decode()))
+                payload = {"state": True, "data": {"recv_file_count": 1}}
+            return Resp(_json.dumps(payload).encode())
+        with patch.object(channels.urllib.request, "urlopen", side_effect=fake_urlopen):
+            result = channels.receive_115_share(
+                "UID=x", "https://115cdn.com/s/abc123?password=xy12", "", "999")
+        self.assertTrue(result["ok"])
+        self.assertEqual(bodies[0]["file_id"], ["111,222"])
+        self.assertEqual(bodies[0]["receive_code"], ["xy12"])
+
 class ChannelStatusTests(unittest.TestCase):
     def test_status_isolates_channel_errors(self):
         from fastapi.testclient import TestClient as _TC

@@ -828,16 +828,58 @@ def parse_115_share(url: str, password: str = "") -> tuple[str, str]:
     return code, str(receive or "")
 
 
+def _115_share_top_ids(cookie: str, code: str, receive: str, timeout: float) -> list[str]:
+    """115 share/receive 不接受 file_id=0，必须传分享顶层真实文件/目录 ID。"""
+    ids: list[str] = []
+    offset = 0
+    while True:
+        query = urllib.parse.urlencode({
+            "share_code": code, "receive_code": receive,
+            "cid": "0", "limit": "1000", "offset": str(offset),
+        })
+        request = urllib.request.Request(
+            "https://webapi.115.com/share/snap?" + query,
+            headers={"Cookie": cookie, "User-Agent": UA, "Referer": "https://115.com/"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as resp:
+                payload = json.loads(resp.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"115 分享读取失败（HTTP {exc.code}）") from exc
+        if not payload.get("state"):
+            error = str(payload.get("error") or payload.get("errno") or "未知错误")
+            raise RuntimeError(f"115 分享读取失败：{error}"[:200])
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        rows = data.get("list") if isinstance(data.get("list"), list) else []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            item_id = str(row.get("fid") or row.get("cid") or "").strip()
+            if item_id and item_id != "0":
+                ids.append(item_id)
+        offset += len(rows)
+        try:
+            total = int(data.get("count") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if not rows or (total and offset >= total) or len(rows) < 1000:
+            break
+    return ids
+
+
 def receive_115_share(cookie: str, share_url: str, password: str, folder_id: str, timeout: float = 60) -> dict:
-    """把 115 分享保存到目标目录（file_id=0 全部）。重复接收视为已存在。"""
+    """把 115 分享顶层全部文件/目录保存到目标目录。重复接收视为已存在。"""
     code, receive = parse_115_share(share_url, password)
     if not code:
         raise RuntimeError("不是有效的 115 分享链接")
     if not cookie or not folder_id:
         raise RuntimeError("视界未配置 115 Cookie 或转存目录")
+    file_ids = _115_share_top_ids(cookie, code, receive, timeout)
+    if not file_ids:
+        raise RuntimeError("115 分享里没有可转存的文件")
     body = urllib.parse.urlencode({
         "share_code": code, "receive_code": receive,
-        "file_id": "0", "cid": str(folder_id), "is_check": "0",
+        "file_id": ",".join(file_ids), "cid": str(folder_id),
     }).encode("utf-8")
     request = urllib.request.Request(
         "https://webapi.115.com/share/receive", data=body, method="POST",
