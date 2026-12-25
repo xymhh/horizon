@@ -11,6 +11,11 @@ hdhaven.com/login，渲染官方组件求一次性 token，再 POST /api/auth/lo
 稍后重试即命中缓存。
 
 只供内网（TTD 插件）调用，接口层做来源限制，见 main.py。
+
+实测（2026-12-25，bero 直连与 WARP 出口都试过）：cloakbrowser 免费版
+旧二进制（Chromium 146/148）已被 hdhaven 的 Turnstile 识别，验证一律
+600010；新版二进制需要免费 license key（CLOAKBROWSER_LICENSE_KEY），
+没 key 时登录会报人话提示，Cookie 方式不受影响。
 """
 
 from __future__ import annotations
@@ -159,9 +164,17 @@ class _BrowserSession:
             raise HdhavenLoginError(
                 "horizon 镜像未安装 cloakbrowser，无法自动登录 hdhaven"
             ) from exc
-        self._context = launch_context(
-            headless=True, humanize=True, human_preset="careful"
-        )
+        try:
+            self._context = launch_context(
+                headless=True, humanize=True, human_preset="careful"
+            )
+        except Exception as exc:
+            if "license" in str(exc).lower():
+                raise HdhavenLoginError(
+                    "hdhaven 自动登录还差一步：cloakbrowser 需要免费 license key，"
+                    "领取后填到 horizon 的 .env（CLOAKBROWSER_LICENSE_KEY）并重启 horizon"
+                ) from exc
+            raise
         self._page = self._context.new_page()
         try:
             self._page.set_default_timeout(30000)
