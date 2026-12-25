@@ -36,6 +36,8 @@ def isolated_state(tmp_path, monkeypatch):
         "DOWNLOADS_DIR": tmp_path / "downloads",
         "CD2_TOKEN_FILE": tmp_path / "cd2.token",
         "CHANNEL_DB_FILE": tmp_path / "channels.db",
+        "WORKERS": {key: main.Operation() for key in main.WORKERS},
+        "DEPENDENCIES": {key: main.Operation() for key in main.DEPENDENCIES},
         "_login_fails": {}, "ADMIN_USERNAME": "test-admin",
         "ADMIN_PASSWORD": main.secrets.token_urlsafe(20),
     }.items():

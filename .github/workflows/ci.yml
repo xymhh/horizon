@@ -28,3 +28,18 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run build
+  image:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/build-horizon.sh
+      - name: Verify embedded application revision
+        run: |
+          actual=$(docker run --rm --network none "horizon-horizon:$GITHUB_SHA" python -c 'from backend.main import APP_REVISION; print(APP_REVISION)')
+          test "$actual" = "$GITHUB_SHA"
+          cp .git/horizon-builds/images.tsv "$RUNNER_TEMP/images.tsv"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horizon-image-record
+          path: ${{ runner.temp }}/images.tsv

@@ -562,6 +562,18 @@ class ChannelDatabase:
             rows = db.execute("SELECT * FROM media_transfer_tasks WHERE status NOT IN ('done','failed') ORDER BY created_at DESC").fetchall()
         return [dict(row) for row in rows]
 
+    def active_task_summary(self) -> list[dict[str, Any]]:
+        """Aggregate only on demand. Age since creation differs from idle time."""
+        with self._lock, self.connect() as db:
+            rows = db.execute("""
+                SELECT status, stage, COUNT(*) AS count,
+                    MAX(MAX(0, strftime('%s','now') - strftime('%s',created_at))) AS oldest_age_seconds,
+                    MAX(MAX(0, strftime('%s','now') - strftime('%s',updated_at))) AS longest_idle_seconds
+                FROM media_transfer_tasks WHERE status NOT IN ('done','failed')
+                GROUP BY status, stage ORDER BY status, stage
+            """).fetchall()
+        return [dict(row) for row in rows]
+
     def list_download_scheduler_tasks(self) -> list[dict[str, Any]]:
         """Read candidates and occupied slots in one snapshot, newest first."""
         with self._lock, self.connect() as db:

@@ -1,6 +1,9 @@
 services:
   horizon:
-    build: .
+    build:
+      context: .
+      args:
+        HORIZON_GIT_SHA: ${HORIZON_GIT_SHA:-unknown}
     container_name: horizon
     restart: unless-stopped
     env_file: .env

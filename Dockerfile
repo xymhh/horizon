@@ -25,5 +25,8 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && rm -rf /var/lib/apt/lists/*
 COPY backend/ ./backend/
 COPY --from=frontend-build /app/frontend/dist ./frontend/dist
+ARG HORIZON_GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=$HORIZON_GIT_SHA
+ENV HORIZON_GIT_SHA=$HORIZON_GIT_SHA
 EXPOSE 8000
 CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]

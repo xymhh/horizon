@@ -33,6 +33,7 @@ from . import channels as site_channels
 from . import hdhaven_login
 from . import re0_login
 from .channel_db import ChannelDatabase
+from .runtime_stats import Operation
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.getenv("HORIZON_DATA_DIR", "/data"))
@@ -54,6 +55,9 @@ CD2_DOWNLOADS_PATH = os.getenv("CD2_DOWNLOADS_PATH", "/mnt/media/downloads").rst
 PHASE1_STATE_FILE = Path(os.getenv("PHASE1_STATE_FILE", "/secrets/phase1_state.json"))
 CHANNEL_DB_FILE = Path(os.getenv("CHANNEL_DB_FILE", "/secrets/channel_messages.db"))
 CHANNEL_DB = ChannelDatabase(CHANNEL_DB_FILE)
+APP_REVISION = os.getenv("HORIZON_GIT_SHA", "unknown")
+WORKERS = {key: Operation() for key in ("media", "channels", "ttd")}
+DEPENDENCIES = {key: Operation() for key in ("gopeed_tasks", "cd2_uploads", "115_uploads")}
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "enable_channel_monitor": True,
@@ -1628,6 +1632,11 @@ async def resolve_115_upload_folder_id(env: dict[str, str], client: httpx.AsyncC
 
 async def get_115_upload_states(expected_sizes: dict[str, int] | None = None) -> dict[str, str]:
     """Read the configured 115 upload folder and confirm async CloudFS uploads."""
+    with DEPENDENCIES["115_uploads"].measure():
+        return await _read_115_upload_states(expected_sizes)
+
+
+async def _read_115_upload_states(expected_sizes: dict[str, int] | None) -> dict[str, str]:
     env = await read_horizon_env()
     cookie = str(env.get("ENV_115_COOKIES") or "").strip()
     if not cookie:
@@ -1856,6 +1865,11 @@ async def _owned_upload_step(
                 await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error="等待 115 云端上传完成")
 
 
+async def measured_cd2_uploads(token: str) -> list[dict[str, Any]]:
+    with DEPENDENCIES["cd2_uploads"].measure():
+        return await asyncio.to_thread(cd2_client.get_upload_tasks, token)
+
+
 async def sync_media_transfer_tasks() -> None:
     if MOCK_DATA:
         return
@@ -1902,7 +1916,7 @@ async def sync_media_transfer_tasks() -> None:
     cd2_token = await asyncio.to_thread(cd2_client.read_token, CD2_TOKEN_FILE)
     if cd2_token:
         try:
-            cd2_rows = await asyncio.to_thread(cd2_client.get_upload_tasks, cd2_token)
+            cd2_rows = await measured_cd2_uploads(cd2_token)
             for row in cd2_rows:
                 name = str(row.get("name") or "")
                 if name in cd2_by_name:
@@ -2033,27 +2047,29 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
 _CHANNEL_AUTO_WORKER: asyncio.Task | None = None
 
 
+async def _channel_auto_transfer_cycle() -> None:
+    state = await asyncio.to_thread(read_phase1_state)
+    settings = await get_settings_data()
+    channel_ids = parse_channel_list(settings.get("monitor_channels"))
+    if channel_ids and settings.get("enable_channel_monitor", True):
+        await sync_channel_database(channel_ids)
+        # Retry older unmatched rows too, not only the newest 50 the
+        # sync just re-checked (throttled inside).
+        ensure_unmatched_tmdb_backfill()
+        if auto_transfer_enabled(state):
+            # 未处理扫描而非游标差集：重启/暂停/失败漏掉的近7天订阅消息下轮补转，
+            # Emby缺集门和任务去重保证不重复下载。
+            _, subscriptions = await load_canonical_subscriptions(settings)
+            subscribed_ids = [int(e.get("tmdb_id") or 0) for e in subscriptions if int(e.get("tmdb_id") or 0) > 0]
+            rows = await asyncio.to_thread(CHANNEL_DB.list_recent_subscribed_unprocessed, subscribed_ids, 7, 200)
+            await auto_transfer_channel_rows(rows)
+
+
 async def channel_auto_transfer_worker() -> None:
-    initialized = False
     while True:
         try:
-            state = await asyncio.to_thread(read_phase1_state)
-            settings = await get_settings_data()
-            channel_ids = parse_channel_list(settings.get("monitor_channels"))
-            if channel_ids and settings.get("enable_channel_monitor", True):
-                cursors = {channel_id: int(CHANNEL_DB.get_sync(channel_id).get("newest_message_id") or 0) for channel_id in channel_ids}
-                await sync_channel_database(channel_ids)
-                # Retry older unmatched rows too, not only the newest 50 the
-                # sync just re-checked (throttled inside).
-                ensure_unmatched_tmdb_backfill()
-                if auto_transfer_enabled(state):
-                    # 未处理扫描而非游标差集：重启/暂停/失败漏掉的近7天订阅消息下轮补转，
-                    # Emby缺集门和任务去重保证不重复下载。
-                    _, subscriptions = await load_canonical_subscriptions(settings)
-                    subscribed_ids = [int(e.get("tmdb_id") or 0) for e in subscriptions if int(e.get("tmdb_id") or 0) > 0]
-                    rows = await asyncio.to_thread(CHANNEL_DB.list_recent_subscribed_unprocessed, subscribed_ids, 7, 200)
-                    await auto_transfer_channel_rows(rows)
-                initialized = True
+            with WORKERS["channels"].measure():
+                await _channel_auto_transfer_cycle()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -2064,7 +2080,8 @@ async def channel_auto_transfer_worker() -> None:
 async def media_task_worker() -> None:
     while True:
         try:
-            await sync_media_transfer_tasks()
+            with WORKERS["media"].measure():
+                await sync_media_transfer_tasks()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -2094,21 +2111,12 @@ async def start_media_task_worker() -> None:
 
 @app.on_event("shutdown")
 async def stop_media_task_worker() -> None:
-    global _TASK_WORKER, _CHANNEL_AUTO_WORKER
-    if _CHANNEL_AUTO_WORKER:
-        _CHANNEL_AUTO_WORKER.cancel()
-        try:
-            await _CHANNEL_AUTO_WORKER
-        except asyncio.CancelledError:
-            pass
-        _CHANNEL_AUTO_WORKER = None
-    if _TASK_WORKER:
-        _TASK_WORKER.cancel()
-        try:
-            await _TASK_WORKER
-        except asyncio.CancelledError:
-            pass
-        _TASK_WORKER = None
+    global _TASK_WORKER, _CHANNEL_AUTO_WORKER, _TTD_SYNC_WORKER
+    workers = [task for task in (_TASK_WORKER, _CHANNEL_AUTO_WORKER, _TTD_SYNC_WORKER) if task]
+    for task in workers:
+        task.cancel()
+    await asyncio.gather(*workers, return_exceptions=True)
+    _TASK_WORKER = _CHANNEL_AUTO_WORKER = _TTD_SYNC_WORKER = None
 
 
 @app.get("/api/media-tasks")
@@ -2669,7 +2677,7 @@ async def get_cd2_task_center_items() -> list[dict[str, Any]]:
     if not token:
         return []
     try:
-        raw_tasks = await asyncio.to_thread(cd2_client.get_upload_tasks, token)
+        raw_tasks = await measured_cd2_uploads(token)
     except (grpc.RpcError, OSError, ValueError) as exc:
         logging.warning("task center CD2 poll failed (%s)", type(exc).__name__)
         return []
@@ -2985,8 +2993,9 @@ def parse_gopeed_snapshot(payload: Any) -> dict[str, dict[str, Any]]:
 
 async def _current_gopeed_tasks(timeout: float = 10) -> dict[str, dict[str, Any]]:
     try:
-        payload = await gopeed_request("GET", "/api/v1/tasks", timeout=timeout)
-        return parse_gopeed_snapshot(payload)
+        with DEPENDENCIES["gopeed_tasks"].measure():
+            payload = await gopeed_request("GET", "/api/v1/tasks", timeout=timeout)
+            return parse_gopeed_snapshot(payload)
     except (ValueError, TypeError, httpx.HTTPError) as exc:
         raise HTTPException(status_code=503, detail="Gopeed 任务列表不完整，暂缓对账") from exc
 
@@ -3891,7 +3900,8 @@ async def ttd_sync_worker() -> None:
         conn = load_ttd_connection()
         if conn.get("connected"):
             try:
-                await ttd_fetch_and_sync(conn)
+                with WORKERS["ttd"].measure():
+                    await ttd_fetch_and_sync(conn)
             except Exception as exc:  # 自动同步失败不影响视界运行
                 detail = exc.detail if isinstance(exc, HTTPException) else type(exc).__name__
                 logging.warning("TTD 自动同步失败: %s", detail)
@@ -3935,7 +3945,7 @@ async def cd2_test(request: Request):
     if not token:
         raise HTTPException(status_code=422, detail="先填 CD2 令牌并保存")
     try:
-        await asyncio.to_thread(cd2_client.get_upload_tasks, token)
+        await measured_cd2_uploads(token)
     except grpc.RpcError as exc:
         status, reason = cd2_client.grpc_error_reason(exc)
         raise HTTPException(status_code=status, detail=reason) from None
@@ -3951,7 +3961,7 @@ async def cd2_uploads(request: Request):
     if not token:
         return {"configured": False, "tasks": [], "reason": "CD2 进度令牌未保存，请在设置中填写并保存"}
     try:
-        tasks = await asyncio.to_thread(cd2_client.get_upload_tasks, token)
+        tasks = await measured_cd2_uploads(token)
     except grpc.RpcError as exc:
         status, reason = cd2_client.grpc_error_reason(exc)
         raise HTTPException(status_code=status, detail=reason) from None
@@ -5265,6 +5275,22 @@ async def rankings(request: Request):
             out_views.append({"id": view_id, "label": label, "total": len(items), "items": items})
     sources = [{"id": "tmdb", "label": "TMDB 趋势", "views": out_views}] if out_views else []
     return {"sources": sources, "error": None if sources else "TMDB 榜单暂时不可用"}
+
+
+@app.get("/api/diagnostics")
+async def diagnostics(request: Request):
+    require_auth(request)
+    handles = {"media": _TASK_WORKER, "channels": _CHANNEL_AUTO_WORKER, "ttd": _TTD_SYNC_WORKER}
+    return {
+        "revision": APP_REVISION,
+        "sampled_at": datetime.now(timezone.utc).isoformat(),
+        "workers": {
+            key: {**operation.snapshot(), "running": handles[key] is not None and not handles[key].done()}
+            for key, operation in WORKERS.items()
+        },
+        "dependencies": {key: operation.snapshot() for key, operation in DEPENDENCIES.items()},
+        "tasks": await asyncio.to_thread(CHANNEL_DB.active_task_summary),
+    }
 
 
 @app.get("/api/health")
