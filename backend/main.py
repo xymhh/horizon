@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import cd2_client
+from . import hdhaven_login
 from .channel_db import ChannelDatabase
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -1759,6 +1760,8 @@ async def start_media_task_worker() -> None:
         _TASK_WORKER = asyncio.create_task(media_task_worker())
     if _CHANNEL_AUTO_WORKER is None or _CHANNEL_AUTO_WORKER.done():
         _CHANNEL_AUTO_WORKER = asyncio.create_task(channel_auto_transfer_worker())
+    # 预热 hdhaven 人机验证浏览器，首次自动登录少等冷启动（后台线程，不阻塞启动）
+    hdhaven_login.prewarm()
 
 
 @app.on_event("shutdown")
@@ -4833,6 +4836,35 @@ async def rankings(request: Request):
 @app.get("/api/health")
 async def health():
     return {"ok": True}
+
+
+@app.post("/api/internal/hdhaven/login")
+async def internal_hdhaven_login(request: Request):
+    """hdhaven 账号密码自动登录，只供内网 TTD 插件调用，返回缓存的登录 Cookie。
+
+    来源限制：horizon 对外只经 Cloudflare 隧道暴露，隧道转发的请求带
+    cf-connecting-ip / x-forwarded-for 头；TTD 插件在同一 Docker 网络内
+    直连，没有这些头且来源是内网地址。两者都满足才放行，避免公网把
+    horizon 当人机验证求解/登录代理用。
+    """
+    import ipaddress
+
+    if request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for"):
+        raise HTTPException(status_code=403, detail="内部接口不对外开放")
+    client_host = request.client.host if request.client else ""
+    try:
+        client_ip = ipaddress.ip_address(client_host)
+    except ValueError:
+        client_ip = None
+    if client_ip is None or not (client_ip.is_private or client_ip.is_loopback):
+        raise HTTPException(status_code=403, detail="内部接口不对外开放")
+    body = await request.json()
+    return await hdhaven_login.get_cookie(
+        str(body.get("username") or ""),
+        str(body.get("password") or ""),
+        force=bool(body.get("force")),
+        wait_seconds=10,
+    )
 
 
 DIST = BASE_DIR / "frontend" / "dist"

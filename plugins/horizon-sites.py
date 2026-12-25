@@ -6,7 +6,10 @@
 #   即可（站点未开人机验证，2026-12-25 实测），插件自动登录换会话；
 #   也可改填 Cookie。免费/已解锁的直接返回 115 分享链接。
 # - hdhaven：资源列表必须登录。登录强制 Cloudflare 人机验证（Turnstile），
-#   账号密码无法程序登录，只能填浏览器登录后的 Cookie。
+#   填账号+密码即可：插件调 horizon 内部接口，由 horizon 用常驻浏览器
+#   求解人机验证并完成登录、缓存 Cookie（冷启动求解可能超过插件单站
+#   15 秒时限，所以登录放 horizon 侧，插件只取 Cookie；首次可能报
+#   「正在自动登录」，稍后重试命中缓存）。也可改填 Cookie，填了优先用。
 # - 付费资源默认不解锁（max_unlock_points 默认 0）：列表里只给站点页链接
 #   并标注积分。视界里点转存并确认积分后，会用 horizon-unlock: 标记标题
 #   再调一次检索，插件核对积分不超过上限才真正解锁。
@@ -14,6 +17,7 @@
 
 import base64
 import json
+import os
 import re
 import secrets
 import time
@@ -24,8 +28,8 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "horizon-sites",
     "name": "视界双站点 dian115+hdhaven",
-    "version": "1.1.0",
-    "description": "dian115（癫影）与 hdhaven（栖影）115 资源检索，dian115 填邮箱密码、hdhaven 填 Cookie，默认不花积分",
+    "version": "1.2.0",
+    "description": "dian115（癫影）与 hdhaven（栖影）115 资源检索，两站都填账号密码自动登录，默认不花积分",
     "author": "Howard",
     "timeout": 60,
     "media_sources": [
@@ -55,11 +59,25 @@ PLUGIN_MANIFEST = {
             "help": "填了邮箱密码就不用填这个；只填 Cookie 也能登录。",
         },
         {
-            "name": "hdhaven_cookie",
-            "label": "hdhaven Cookie",
+            "name": "hdhaven_username",
+            "label": "hdhaven 用户名",
+            "type": "text",
+            "required": False,
+            "help": "hdhaven.com 登录用户名，与密码一起填，插件经 horizon 自动过人机验证登录。",
+        },
+        {
+            "name": "hdhaven_password",
+            "label": "hdhaven 密码",
             "type": "password",
             "required": False,
-            "help": "hdhaven 登录有人机验证，账号密码无法程序登录。登录 hdhaven.com 后复制整段 Cookie 填这里，不填无法检索。",
+            "help": "hdhaven.com 登录密码。注意：插件设置在服务器本地明文保存。",
+        },
+        {
+            "name": "hdhaven_cookie",
+            "label": "hdhaven Cookie（可选）",
+            "type": "password",
+            "required": False,
+            "help": "填了用户名密码就不用填这个；只填 Cookie 也能登录，且优先于账号密码。",
         },
         {
             "name": "max_unlock_points",
@@ -460,27 +478,65 @@ def _unlock_dian115(ref, declared_points, query, params):
 
 # ==================== hdhaven（栖影） ====================
 
+# horizon 内部自动登录接口（同一 Docker 网络内直连，只供插件调用）
+HORIZON_BASE = os.environ.get("HORIZON_BASE_URL", "http://horizon:8000").rstrip("/")
+_hdhaven_cookie_cache = {}
 
-def _hdhaven_call(cookie, method, path, body=None):
-    if not cookie:
-        raise RuntimeError("未填 hdhaven Cookie，请在 TTD 我的插件里填写")
+
+def _hdhaven_cookie(params, force=False):
+    # 手填 Cookie 优先；否则用账号密码经 horizon 自动登录换 Cookie（horizon 侧缓存）
+    cookie = _cookie(params, "hdhaven_cookie")
+    if cookie:
+        return cookie
+    username = str(params.get("hdhaven_username") or "").strip()
+    password = str(params.get("hdhaven_password") or "")
+    if not username or not password:
+        raise RuntimeError("未填 hdhaven 用户名密码，请在 TTD 我的插件里填写")
+    if not force and username in _hdhaven_cookie_cache:
+        return _hdhaven_cookie_cache[username]
+    try:
+        status, text = _http(
+            "POST", HORIZON_BASE + "/api/internal/hdhaven/login",
+            body={"username": username, "password": password, "force": force},
+            timeout=11,
+        )
+    except Exception as exc:
+        raise RuntimeError(f"连不上 horizon 自动登录服务：{exc}") from exc
+    payload = _json(text) or {}
+    if payload.get("pending"):
+        raise RuntimeError("hdhaven 正在自动登录（过人机验证中），请稍后再试")
+    if not payload.get("ok") or not payload.get("cookie"):
+        raise RuntimeError(payload.get("error") or f"hdhaven 自动登录失败（HTTP {status}）")
+    _hdhaven_cookie_cache[username] = payload["cookie"]
+    return payload["cookie"]
+
+
+def _hdhaven_call(params, method, path, body=None):
+    cookie = _hdhaven_cookie(params)
     status, text = _http(
         method, HDHAVEN_BASE + path, cookie=cookie, body=body,
         extra_headers={"Referer": HDHAVEN_BASE + "/"},
     )
+    if status == 401 and not _cookie(params, "hdhaven_cookie"):
+        # 自动登录的 Cookie 失效：让 horizon 强制重新登录一次再重试
+        cookie = _hdhaven_cookie(params, force=True)
+        status, text = _http(
+            method, HDHAVEN_BASE + path, cookie=cookie, body=body,
+            extra_headers={"Referer": HDHAVEN_BASE + "/"},
+        )
     payload = _json(text)
     if payload is None:
         raise RuntimeError(f"hdhaven 返回非 JSON 内容（HTTP {status}）")
     if status == 401:
-        raise RuntimeError("hdhaven Cookie 已失效，请重新登录后更新插件设置里的 Cookie")
+        raise RuntimeError("hdhaven 登录已失效，请检查插件设置里的用户名密码（或更新 Cookie）")
     if status < 200 or status >= 300 or payload.get("success") is False:
         msg = payload.get("message") or payload.get("error") or payload.get("code") or ""
         raise RuntimeError(f"hdhaven 接口失败（HTTP {status}）：{msg}"[:200])
     return payload
 
 
-def _hdhaven_shares(cookie, media_type, tmdb_id):
-    payload = _hdhaven_call(cookie, "GET", f"/api/resources/{media_type}/{tmdb_id}")
+def _hdhaven_shares(params, media_type, tmdb_id):
+    payload = _hdhaven_call(params, "GET", f"/api/resources/{media_type}/{tmdb_id}")
     shares = []
     for share in payload.get("data") or []:
         if not isinstance(share, dict) or not share.get("slug"):
@@ -537,9 +593,9 @@ def _hdhaven_item(share, url, password, unlocked):
     return {k: v for k, v in item.items() if v not in ("", [], None)}
 
 
-def _hdhaven_unlock(cookie, share):
+def _hdhaven_unlock(params, share):
     payload = _hdhaven_call(
-        cookie, "POST", "/api/resources/unlock", body={"slug": share["slug"]}
+        params, "POST", "/api/resources/unlock", body={"slug": share["slug"]}
     )
     data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
     url = str(data.get("url") or "").strip()
@@ -549,12 +605,11 @@ def _hdhaven_unlock(cookie, share):
 
 
 def _search_hdhaven(query, params):
-    cookie = _cookie(params, "hdhaven_cookie")
     media_type = query.get("media_type") or "tv"
     tmdb_id = query.get("tmdb_id")
     if not tmdb_id:
         return {"items": []}
-    shares = _hdhaven_shares(cookie, media_type, int(tmdb_id))
+    shares = _hdhaven_shares(params, media_type, int(tmdb_id))
     shares.sort(key=lambda s: (
         0 if (_hdhaven_owned_link(s)[0] or _hdhaven_cost(s) == 0) else 1,
         -(s.get("file_count") or 0),
@@ -569,7 +624,7 @@ def _search_hdhaven(query, params):
         if not url and cost == 0 and free_unlocked < FREE_UNLOCK_CAP \
                 and time.time() < deadline:
             try:
-                url, password = _hdhaven_unlock(cookie, share)
+                url, password = _hdhaven_unlock(params, share)
                 unlocked = True
                 free_unlocked += 1
             except Exception:
@@ -581,8 +636,7 @@ def _search_hdhaven(query, params):
 
 
 def _unlock_hdhaven(ref, declared_points, query, params):
-    cookie = _cookie(params, "hdhaven_cookie")
-    shares = _hdhaven_shares(cookie, query.get("media_type") or "tv", int(query.get("tmdb_id") or 0))
+    shares = _hdhaven_shares(params, query.get("media_type") or "tv", int(query.get("tmdb_id") or 0))
     share = next((s for s in shares if str(s.get("slug")) == ref), None)
     if share is None:
         raise RuntimeError("hdhaven 资源已不存在或已下架")
@@ -597,7 +651,7 @@ def _unlock_hdhaven(ref, declared_points, query, params):
             )
         if cost > declared_points:
             raise RuntimeError(f"该资源实际需 {cost} 积分，与确认的 {declared_points} 不符，已停止解锁")
-        url, password = _hdhaven_unlock(cookie, share)
+        url, password = _hdhaven_unlock(params, share)
     return {"items": [_hdhaven_item(share, url, password, True)]}
 
 
@@ -638,17 +692,19 @@ def run(params, context):
             lines.append(f"dian115 登录检查失败：{exc}")
     else:
         lines.append("dian115 未填邮箱密码：能看列表，免费/已解锁转存需填。")
-    hdhaven_cookie = _cookie(params, "hdhaven_cookie")
-    if hdhaven_cookie:
+    if _cookie(params, "hdhaven_cookie") or (
+        str(params.get("hdhaven_username") or "").strip()
+        and str(params.get("hdhaven_password") or "")
+    ):
         try:
-            payload = _hdhaven_call(hdhaven_cookie, "GET", "/api/auth/me")
+            payload = _hdhaven_call(params, "GET", "/api/auth/me")
             data = payload.get("data") or {}
             user = data.get("user") if isinstance(data.get("user"), dict) else data
             name = user.get("nickname") or user.get("username") or ""
             lines.append(f"hdhaven 登录有效：{name}，积分 {user.get('points')}")
         except Exception as exc:
-            lines.append(f"hdhaven Cookie 检查失败：{exc}")
+            lines.append(f"hdhaven 登录检查失败：{exc}")
     else:
-        lines.append("hdhaven 未填 Cookie：无法检索。")
+        lines.append("hdhaven 未填用户名密码：无法检索。")
     lines.append(f"单条付费解锁上限：{_max_points(params)} 积分（0 = 不花积分）。")
     return "\n".join(lines)
