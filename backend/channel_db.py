@@ -306,7 +306,7 @@ class ChannelDatabase:
         ignored_keys: set[str] | None = None,
         today_start: str = "",
     ) -> dict[str, Any]:
-        """频道页:页签过滤 + 全部频道合并去重 + 总览计数。
+        """频道页:页签过滤 + 每条消息一行按发布时间倒序 + 总览计数。
 
         页签:matched 已匹配 / transferable 可手动转存(已匹配未订阅未处理)
         / processed 已处理(已有任务或已忽略) / unmatched 未匹配。
@@ -368,40 +368,43 @@ class ChannelDatabase:
                     f"JOIN media_transfer_tasks t ON t.channel_id=m.channel_id AND t.message_id=m.message_id "
                     f"WHERE {today_base} AND t.source='auto'", today_args).fetchone()[0])
             extra = sub_args if tab == "transferable" else []
+            # 同剧不合并:每条频道消息一行,严格按消息发布时间倒序分页。
+            # 处理状态按该消息关联任务聚合:有进行中 > 已完成 > 失败。
+            task_state_sql = (
+                "CASE WHEN EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id "
+                "AND t.message_id=m.message_id AND t.status NOT IN ('done','failed')) THEN 'queued' "
+                "WHEN EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id "
+                "AND t.message_id=m.message_id AND t.status='done') THEN 'done' "
+                "WHEN EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id "
+                "AND t.message_id=m.message_id AND t.status='failed') THEN 'failed' ELSE '' END"
+            )
             rows = db.execute(
-                f"SELECT m.*, s.title AS channel_title, {processed_sql} AS processed "
+                f"SELECT m.*, s.title AS channel_title, {processed_sql} AS processed, "
+                f"{task_state_sql} AS task_state "
                 f"FROM channel_messages m LEFT JOIN channel_sync_state s ON s.channel_id=m.channel_id "
                 f"WHERE {base} AND ({tab_sql[tab]}) "
-                f"ORDER BY COALESCE(m.date,'') DESC, m.message_id DESC LIMIT 3000",
-                [*args, *extra],
+                f"ORDER BY COALESCE(m.date,'') DESC, m.message_id DESC LIMIT ? OFFSET ?",
+                [*args, *extra, page_size * 3, (page - 1) * page_size],
             ).fetchall()
-        deduped: list[dict[str, Any]] = []
-        by_key: dict[str, dict[str, Any]] = {}
+        items: list[dict[str, Any]] = []
         for raw in rows:
             item = dict(raw)
             key = f"{item['channel_id']}:{item['message_id']}"
             if key in ignored_keys and tab != "processed":
                 continue
-            dedupe_key = self._dedupe_key(item)
-            existing = by_key.get(dedupe_key)
-            source = {"channel_id": item["channel_id"], "channel_title": item.get("channel_title") or item["channel_id"], "message_id": item["message_id"]}
-            if existing is not None:
-                if all(s["channel_id"] != source["channel_id"] for s in existing["sources"]):
-                    existing["sources"].append(source)
-                continue
             item["id"] = item["message_id"]
-            item["processed"] = bool(item.get("processed")) or key in ignored_keys
+            item["ignored"] = key in ignored_keys
+            item["processed"] = bool(item.get("processed")) or item["ignored"]
             item["subscribed"] = int(item.get("tmdb_id") or 0) in subscribed_ids
-            item["sources"] = [source]
+            item["sources"] = [{"channel_id": item["channel_id"], "channel_title": item.get("channel_title") or item["channel_id"], "message_id": item["message_id"]}]
             try:
                 item["match_candidates"] = json.loads(item.get("match_candidates") or "[]")
             except (TypeError, json.JSONDecodeError):
                 item["match_candidates"] = []
-            by_key[dedupe_key] = item
-            deduped.append(item)
-        total = len(deduped) if len(rows) < 3000 else counts.get(tab, len(deduped))
-        start = (page - 1) * page_size
-        return {"items": deduped[start:start + page_size], "total": total, "counts": counts, "today": today}
+            items.append(item)
+            if len(items) >= page_size:
+                break
+        return {"items": items, "total": counts.get(tab, len(items)), "counts": counts, "today": today}
 
     def get_title_tmdb_mapping(self, title: str) -> dict[str, Any] | None:
         with self._lock, self.connect() as db:
