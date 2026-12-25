@@ -1977,10 +1977,12 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
                             active_eps.add((int(item.get("season") or 1), int(item.get("episode") or 0)))
                     except (TypeError, ValueError, OverflowError):
                         pass
+            uncovered_by_tmdb[tid] = missing - active_eps
             if missing <= active_eps:
                 covered_tmdb[tid] = aired_max
     attempts: dict[int, int] = {}
     submitted_tmdb: set[int] = set()
+    uncovered_by_tmdb: dict[int, set[tuple[int, int]]] = {}
     for row in rows:
         try:
             tmdb_id = int(row.get("tmdb_id") or 0)
@@ -1990,7 +1992,7 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
             continue
         _s, _e = parse_media_episode(str(row.get("title") or ""))
         _covered = tmdb_id in covered_tmdb and not (_e and (_s or 1, _e) > covered_tmdb[tmdb_id])
-        if _covered or (tmdb_id in submitted_tmdb and attempts.get(tmdb_id, 0) >= 3):
+        if _covered or (tmdb_id in submitted_tmdb and (attempts.get(tmdb_id, 0) >= 3 or not uncovered_by_tmdb.get(tmdb_id))):
             await asyncio.to_thread(CHANNEL_DB.mark_auto_processed, str(row.get("channel_id") or ""), int(row.get("message_id") or 0))
             continue
         attempts[tmdb_id] = attempts.get(tmdb_id, 0) + 1
@@ -2013,6 +2015,8 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
             submitted.append(task)
             if int(task.get("created_count") or 0) > 0:
                 submitted_tmdb.add(tmdb_id)
+                for _ep in task.get("created_episodes") or []:
+                    uncovered_by_tmdb.get(tmdb_id, set()).discard((int(_ep.get("season") or 1), int(_ep.get("episode") or 0)))
             # 建了任务或判定集已齐/重复：标记已处理，不再每轮重扫重解析。
             # Emby 不可用(503)/解析失败走异常分支不标记，下轮重试。
             await asyncio.to_thread(CHANNEL_DB.mark_auto_processed, str(row.get("channel_id") or ""), int(row.get("message_id") or 0))
