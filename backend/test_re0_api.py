@@ -1247,3 +1247,30 @@ class EmbyAliasAndAiSettingsTests(unittest.TestCase):
                     http.AsyncClient.assert_not_called()
             finally:
                 main.PHASE1_STATE_FILE = old
+
+
+class Re0AccountLoginTests(unittest.TestCase):
+    def setUp(self):
+        self.old = (main.ADMIN_PASSWORD, main.MOCK_DATA, main.CREDENTIALS_FILE)
+        main.ADMIN_PASSWORD = "test-admin"
+        main.MOCK_DATA = False
+        self.temp = tempfile.TemporaryDirectory()
+        main.CREDENTIALS_FILE = Path(self.temp.name) / "channel_credentials.json"
+        self.client = TestClient(main.app)
+        self.assertEqual(self.client.post("/api/login", json={"credential": main.ADMIN_PASSWORD}).status_code, 200)
+
+    def tearDown(self):
+        main.ADMIN_PASSWORD, main.MOCK_DATA, main.CREDENTIALS_FILE = self.old
+        self.temp.cleanup()
+
+    def test_account_login_saves_cookie_and_verifies(self):
+        with patch.object(main.re0_login, "login_cookie", return_value="token=t; refresh_token=r") as login, \
+             patch.object(main.site_channels, "verify_channel", return_value={"account": "howard"}) as verify:
+            response = self.client.post("/api/channels/re0/login",
+                                        json={"re0_username": "howard", "re0_password": "secret"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["account"], "howard")
+        login.assert_called_once_with("howard", "secret")
+        saved = main.site_channels.load_credentials(main.CREDENTIALS_FILE)
+        self.assertEqual(saved["re0_cookie"], "token=t; refresh_token=r")
+        self.assertEqual(verify.call_args[0][1]["re0_cookie"], "token=t; refresh_token=r")

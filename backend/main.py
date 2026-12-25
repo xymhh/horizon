@@ -30,6 +30,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import cd2_client
 from . import channels as site_channels
 from . import hdhaven_login
+from . import re0_login
 from .channel_db import ChannelDatabase
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -2932,6 +2933,16 @@ async def channel_login(site: str, request: Request):
                 raise HTTPException(status_code=409, detail=hdhaven_login_error(result))
             else:
                 raise HTTPException(status_code=422, detail=hdhaven_login_error(result))
+    if site == "re0" and (str(body.get("re0_password") or "").strip() or not site_channels.re0_configured(params)):
+        username = str(params.get("re0_username") or "").strip()
+        password = str(params.get("re0_password") or "")
+        if username and password:
+            try:
+                cookie = await asyncio.to_thread(re0_login.login_cookie, username, password)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"re0_cookie": cookie})
+            params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
     try:
         info = await asyncio.to_thread(site_channels.verify_channel, site, params)
     except RuntimeError as exc:

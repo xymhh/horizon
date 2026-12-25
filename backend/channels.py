@@ -751,15 +751,20 @@ def verify_channel(site: str, params: dict) -> dict:
         return {"account": str(params.get("hdhaven_username") or "Cookie 登录")}
     if site == "re0":
         if not re0_configured(params):
-            raise RuntimeError("请填写 Re0 Cookie 或 OpenAPI Secret+Token")
-        me = re0_me(params)
+            raise RuntimeError("请填写 Re0 用户名和密码，或改填 Cookie")
+        try:
+            me = re0_me(params)
+        except RuntimeError:
+            # 账号登录换来的网页 Cookie 走网页当前用户接口验证
+            payload = _re0_call(params, "GET", "/api/customer/user/current")
+            me = payload.get("data") if isinstance(payload.get("data"), dict) else payload
         account = ""
         if isinstance(me, dict):
             account = str(me.get("username") or me.get("name") or me.get("email") or "")
             points = me.get("points") or me.get("balance") or me.get("score")
         else:
             points = None
-        out = {"account": account or "已登录"}
+        out = {"account": account or str(params.get("re0_username") or "已登录")}
         if points is not None:
             out["points"] = points
         return out
