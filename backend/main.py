@@ -1944,6 +1944,7 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
     # 按剧预检：缺集已齐、或缺集已被活跃/刚完成任务覆盖的，整批标记不解析分享。
     # 否则积压的几百条重复消息每条解析几十秒，一轮跑不完，新集一直等。
     covered_tmdb: dict[int, tuple[int, int]] = {}
+    uncovered_by_tmdb: dict[int, set[tuple[int, int]]] = {}
     tv_ids = {int(r.get("tmdb_id") or 0) for r in rows if str(r.get("media_type") or "") == "tv"} & subscribed_ids
     if tv_ids:
         try:
@@ -1982,7 +1983,6 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
                 covered_tmdb[tid] = aired_max
     attempts: dict[int, int] = {}
     submitted_tmdb: set[int] = set()
-    uncovered_by_tmdb: dict[int, set[tuple[int, int]]] = {}
     for row in rows:
         try:
             tmdb_id = int(row.get("tmdb_id") or 0)
