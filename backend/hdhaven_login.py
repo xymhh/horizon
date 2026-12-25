@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +33,10 @@ from urllib.parse import urlsplit
 import httpx
 
 HDHAVEN_BASE = "https://hdhaven.com"
+# 可选出口代理（.env 的 HDHAVEN_PROXY，如 http://mihomo:7890）：CSX 时期
+# 浏览器与登录请求同走 MP 代理；bero 直连出口被 Turnstile 判 600010 时，
+# 浏览器求解与登录 POST 必须同走代理（token 与出口 IP 绑定），不能只走一边。
+_PROXY = os.environ.get("HDHAVEN_PROXY", "").strip() or None
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
@@ -166,7 +171,7 @@ class _BrowserSession:
             ) from exc
         try:
             self._context = launch_context(
-                headless=True, humanize=True, human_preset="careful"
+                headless=True, proxy=_PROXY, geoip=bool(_PROXY), humanize=True
             )
         except Exception as exc:
             if "license" in str(exc).lower():
@@ -290,7 +295,7 @@ def _login_sync(username: str, password: str) -> str:
     """完整登录链路（同步，跑在线程里）：取 site key → 求 token → 登录换 cookie。"""
     global _site_key
     started = time.monotonic()
-    with httpx.Client(headers=_HEADERS, timeout=15) as client:
+    with httpx.Client(headers=_HEADERS, timeout=15, proxy=_PROXY) as client:
         if not _site_key:
             conf = client.get(f"{HDHAVEN_BASE}/api/auth/registration-config")
             if conf.status_code == 200:
