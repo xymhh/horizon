@@ -171,7 +171,7 @@ class _BrowserSession:
             ) from exc
         try:
             self._context = launch_context(
-                headless=True, proxy=_PROXY, geoip=bool(_PROXY), humanize=True
+                headless=True, proxy=_PROXY, humanize=True
             )
         except Exception as exc:
             if "license" in str(exc).lower():
