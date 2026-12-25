@@ -53,6 +53,7 @@ class SitesApiTests(unittest.TestCase):
         self.assertNotIn("provider", calls[0][2])
         item = response.json()["items"][0]
         self.assertEqual(item["source"], "dian115")
+        self.assertEqual(item["title"], "[S01E01-E204] 凡人修仙传")
         self.assertEqual(item["points"], 10)
         self.assertFalse(item["unlocked"])
         self.assertEqual(item["ref"], "632665:286")

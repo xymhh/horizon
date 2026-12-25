@@ -3200,6 +3200,7 @@ def normalize_site_resource(item: dict[str, Any], site: str) -> dict[str, Any]:
     episode = item.get("episode") if isinstance(item.get("episode"), dict) else {}
     normalized = normalize_re0_resource(item)
     normalized.update({
+        "title": str(item.get("title") or item.get("name") or "未命名资源"),
         "id": f"{site}:{ref}" if ref else str(item.get("item_key") or share_url),
         "source": site,
         "provider": "115",
