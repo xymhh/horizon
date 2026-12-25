@@ -61,7 +61,7 @@ class TransferRecoveryTests(unittest.TestCase):
         source.write_bytes(b'media')
         task = {'meta': {'opts': {'path': '/gopeed/downloads/horizon-local', 'name': 'Film.mp4'}}}
         with patch.object(main, 'DOWNLOADS_DIR', downloads), patch.object(main, 'GOPEED_DOWNLOAD_PATH', '/gopeed/downloads'):
-            self.assertEqual(main.horizon_download_path(), '/gopeed/downloads/horizon')
+            self.assertEqual(main.horizon_download_path(), '/gopeed/downloads')
             self.assertEqual(main.locate_gopeed_download(task, {'planned_name': 'Film.mp4'}), source)
             self.assertTrue(main.gopeed_reconciliation_matches(task, 'local'))
             legacy = downloads / 'Film [horizon-old].mkv'

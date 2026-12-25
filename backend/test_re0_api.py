@@ -473,7 +473,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
         with patch.object(main, "gopeed_request", fake_request):
             result = asyncio.run(main.submit_gopeed_resolved_file(req, "剧名 (2024) {tmdb-9} S01E01.mkv"))
         self.assertEqual(result, "file-task")
-        self.assertEqual(calls, [("POST", "/api/v1/tasks", {"req": req, "opts": {"name": "剧名 (2024) {tmdb-9} S01E01.mkv", "path": "/app/Downloads/horizon"}})])
+        self.assertEqual(calls, [("POST", "/api/v1/tasks", {"req": req, "opts": {"name": "剧名 (2024) {tmdb-9} S01E01.mkv", "path": "/app/Downloads"}})])
 
     def test_unavailable_emby_blocks_share_safely(self):
         import asyncio

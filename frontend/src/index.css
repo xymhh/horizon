@@ -435,3 +435,12 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .login-modal h2{margin:0;font-size:17px}
 .login-error{margin:0;color:var(--red);font-size:12px}
 .login-actions{justify-content:flex-end;flex-wrap:wrap}
+/* Desktop channel list: cap width so transfer button and subscription
+   tag stay near the title instead of stretching across the screen;
+   heart and button vertically centred with the row. */
+@media(min-width:700px){
+  .channel-screen{max-width:960px;margin:0 auto}
+  .message-row{align-items:center}
+  .message-heart{align-self:center}
+  .message-transfer{min-width:64px}
+}

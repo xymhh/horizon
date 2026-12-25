@@ -289,7 +289,7 @@ class ManualInboxTests(unittest.TestCase):
                 self.assertEqual(body["title"], "星际变种")
                 self.assertTrue(body["queued"])
                 self.assertEqual(body["status"], "queued")
-                self.assertEqual(body["task"]["gopeed_task_id"], "gopeed-owned-1")
+                self.assertEqual(main.CHANNEL_DB.list_media_tasks()[0]["gopeed_task_id"], "gopeed-owned-1")
                 self.assertEqual(main.CHANNEL_DB.list_media_tasks()[0]["tmdb_id"], 77)
                 self.assertFalse((main.DATA_DIR / "manual_inbox.json").exists())
             finally:

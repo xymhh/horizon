@@ -21,7 +21,7 @@ from typing import Any
 
 import httpx
 import grpc
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -488,9 +488,12 @@ def gopeed_reconciliation_name(task_id: str, planned_name: str) -> str:
 
 
 def horizon_download_path() -> str:
-    """All Horizon downloads share one directory; the unique filename tag
-    prevents collisions, so no per-task folder is needed."""
-    return str(Path(GOPEED_DOWNLOAD_PATH) / "horizon")
+    """Gopeed only allows its configured download directory (and category
+    dirs) — a horizon subfolder is rejected as "download directory is not
+    in white list", which is why manual Gopeed downloads worked while
+    Horizon submissions failed. Download into the default directory; the
+    unique [horizon-<task_id>] filename tag prevents collisions."""
+    return GOPEED_DOWNLOAD_PATH
 
 
 def gopeed_reconciliation_matches(task: dict[str, Any], task_id: str, planned_name: str = "") -> bool:
@@ -499,9 +502,11 @@ def gopeed_reconciliation_matches(task: dict[str, Any], task_id: str, planned_na
     opts = meta.get("opts") if isinstance(meta.get("opts"), dict) else {}
     path = str(opts.get("path") or "").replace("\\", "/").rstrip("/")
     name = str(opts.get("name") or "")
-    # Current layout: shared horizon directory, identity is the unique tag
-    # in the download filename (planned name kept as a fallback).
-    if path == horizon_download_path():
+    # Current layout: Gopeed default directory, identity is the unique tag
+    # in the download filename (planned name kept as a fallback). The old
+    # shared horizon subfolder is accepted for tasks submitted before the
+    # whitelist fix.
+    if path in {horizon_download_path(), str(Path(GOPEED_DOWNLOAD_PATH) / "horizon")}:
         marker = f"[horizon-{re.sub(r'[^A-Za-z0-9_-]', '', str(task_id))}]"
         return marker in name or (bool(planned_name) and name == planned_name)
     # Compatibility for tasks submitted by older Horizon versions, which
@@ -719,6 +724,9 @@ async def get_queues_data() -> dict[str, list[dict[str, Any]]]:
 
 _TASK_CREATE_LOCK = asyncio.Lock()
 _EPISODE_START_LOCK = asyncio.Lock()
+# Shares currently being resolved in the background; a second click (or the
+# auto worker) for the same share must not start a competing Gopeed resolve.
+_TRANSFER_INFLIGHT: set[str] = set()
 _TASK_WORKER: asyncio.Task | None = None
 EPISODE_COMPARE_WINDOW_SECONDS = 300
 _CN_NUMERALS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
@@ -978,6 +986,22 @@ async def ensure_gopeed_quark_file_limit(minimum: int = GOPEED_QUARK_FILE_LIMIT)
 
 
 async def resolve_gopeed_quark_share(source_url: str) -> tuple[str, list[dict[str, Any]]]:
+    try:
+        return await _resolve_gopeed_quark_share_once(source_url)
+    except HTTPException as exc:
+        # The extension holds a per-link lock for 120s; a resolve killed at
+        # Gopeed's 60s deadline leaves that lock behind, so an immediate
+        # retry just waits on the stale lock and deadlines again. Wait for
+        # the lock to expire, then retry once. Callers run this in the
+        # background, never inside an HTTP request.
+        if "context deadline" not in str(exc.detail):
+            raise
+        logging.info("Gopeed 解析超时，等扩展同链接锁过期后重试一次")
+        await asyncio.sleep(65)
+        return await _resolve_gopeed_quark_share_once(source_url)
+
+
+async def _resolve_gopeed_quark_share_once(source_url: str) -> tuple[str, list[dict[str, Any]]]:
     await ensure_gopeed_quark_file_limit()
     result = await gopeed_request("POST", "/api/v1/resolve", {"req": {"url": source_url}}, timeout=300)
     if not isinstance(result, dict):
@@ -4513,7 +4537,7 @@ async def channel_transfer_status(request: Request, request_id: str):
 
 
 @app.post("/api/channel-actions")
-async def channel_actions(request: Request):
+async def channel_actions(request: Request, background: BackgroundTasks):
     require_auth(request)
     body = await request.json()
     if not isinstance(body, dict):
@@ -4565,16 +4589,28 @@ async def channel_actions(request: Request):
             if not already_present:
                 entries.append({"title": title, "tmdb_id": tmdb_id or None, "media_type": message.get("media_type")})
             await save_canonical_subscriptions(subscription_state, entries, current)
-        task = await create_media_transfer_task(
-            source_url=url, title=title, tmdb_id=tmdb_id, media_type=str(message.get("media_type") or ""),
-            year=str(message.get("matched_year") or ""), season=parse_title_season(str(message.get("title") or "")),
-            channel_id=channel_id, message_id=int(message_id), source="telegram",
-        )
-        response = {"ok": True, "action": action, "title": title, "subscribed": True, "queued": True, "task": task, "status": "queued", "message": "已加入视界下载队列，正在处理"}
-        for field in ("created_count", "skipped_count", "created_episodes", "skipped_episodes"):
-            if field in task:
-                response[field] = task[field]
-        return response
+        # Gopeed share resolving routinely takes 30-60s (and longer on a
+        # deadline retry). Holding the HTTP request open for it is what made
+        # manual transfers die as "请求失败" while Gopeed itself was fine:
+        # resolve + enqueue in the background and answer immediately.
+        inflight_key = f"{url}|{tmdb_id}"
+        if inflight_key not in _TRANSFER_INFLIGHT:
+            _TRANSFER_INFLIGHT.add(inflight_key)
+
+            async def _run_transfer() -> None:
+                try:
+                    await create_media_transfer_task(
+                        source_url=url, title=title, tmdb_id=tmdb_id, media_type=str(message.get("media_type") or ""),
+                        year=str(message.get("matched_year") or ""), season=parse_title_season(str(message.get("title") or "")),
+                        channel_id=channel_id, message_id=int(message_id), source="telegram",
+                    )
+                except Exception as exc:
+                    logging.warning("频道转存后台处理失败 title=%s error=%s", title, getattr(exc, "detail", type(exc).__name__))
+                finally:
+                    _TRANSFER_INFLIGHT.discard(inflight_key)
+
+            background.add_task(_run_transfer)
+        return {"ok": True, "action": action, "title": title, "subscribed": True, "queued": True, "status": "queued", "message": "已加入转存队列，正在解析分享，稍后在任务页看进度"}
     if action not in {"ignore", "rematch"}:
         raise HTTPException(status_code=400, detail="不支持的频道消息操作")
     if action == "ignore":
