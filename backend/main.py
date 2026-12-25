@@ -1647,6 +1647,9 @@ async def channel_auto_transfer_worker() -> None:
             if channel_ids and settings.get("enable_channel_monitor", True):
                 cursors = {channel_id: int(CHANNEL_DB.get_sync(channel_id).get("newest_message_id") or 0) for channel_id in channel_ids}
                 await sync_channel_database(channel_ids)
+                # Retry older unmatched rows too, not only the newest 50 the
+                # sync just re-checked (throttled inside).
+                ensure_unmatched_tmdb_backfill()
                 if initialized and auto_transfer_enabled(state):
                     rows: list[dict[str, Any]] = []
                     for channel_id, cursor in cursors.items():
@@ -3582,7 +3585,9 @@ _SHORT_DRAMA_DIRECTORY_RE = re.compile(
     re.IGNORECASE,
 )
 _EPISODE_TAIL_RE = re.compile(
-    r"\s+(?:s\d{1,2}\s*)?e(?:p)?\d{1,4}(?:\s*[-~至到]\s*(?:e(?:p)?)?\d{1,4})?.*$",
+    r"\s+(?:s\d{1,2}\s*(?:e(?:p)?\d{1,4}(?:\s*[-~至到]\s*(?:e(?:p)?)?\d{1,4})?|全\d{1,4}集)"
+    r"|e(?:p)?\d{1,4}(?:\s*[-~至到]\s*(?:e(?:p)?)?\d{1,4})?"
+    r"|全\d{1,4}集|\d{1,4}集全|年番\d*).*$",
     re.IGNORECASE,
 )
 _QUALITY_TAIL_RE = re.compile(
@@ -3599,11 +3604,17 @@ def clean_channel_title(value: str) -> str:
     title = unicodedata.normalize("NFKC", str(value or "")).strip()
     if not title or _SHORT_DRAMA_DIRECTORY_RE.search(title):
         return ""
-    # Channel posts often put aliases in one slash-separated directory label.
-    title = re.split(r"\s*/\s*", title, maxsplit=1)[0].strip()
     # Remove the outer 《…》 marker when it is the title wrapper.
     if title.startswith("《") and "》" in title:
         title = title[1:title.find("》")]
+    # 【演员 / 演员】【4K SDR】tag groups are metadata, never the title.
+    # Strip them before the slash split, or the slash inside a cast tag
+    # truncates the title to "剧名 【演员" and the TMDB search misses.
+    unbracketed = re.sub(r"【[^】]*】|\[[^\]]*\]", " ", title).strip()
+    if unbracketed:
+        title = unbracketed
+    # Channel posts often put aliases in one slash-separated directory label.
+    title = re.split(r"\s*/\s*", title, maxsplit=1)[0].strip()
     # Remove year parentheses before stripping episode and quality suffixes.
     title = re.sub(r"\s*[（(]\s*(?:19|20)\d{2}\s*[）)]", " ", title)
     # 更至/更新至/更到 is a hard boundary. Everything after it is episode metadata.
@@ -3963,13 +3974,18 @@ async def backfill_unmatched_channel_messages() -> None:
     except HTTPException:
         image_base = "https://image.tmdb.org/t/p"
     groups = await asyncio.to_thread(CHANNEL_DB.unmatched_title_groups, 5000)
-    by_clean_title: dict[str, dict[str, Any]] = {}
+    by_clean_title: dict[tuple[str, str], dict[str, Any]] = {}
     for group in groups:
-        clean = clean_channel_title(str(group.get("title") or ""))
-        key = normalize_media_name(clean)
-        if not key:
+        raw_title = str(group.get("title") or "")
+        clean = clean_channel_title(raw_title)
+        # Keep the raw title (with its year) for matching: passing only the
+        # cleaned name drops the year, so same-name versions that the year
+        # would have resolved fall back to needs_confirmation. Group by
+        # cleaned name + year so different years never share one match.
+        key = (normalize_media_name(clean), explicit_title_year(raw_title))
+        if not key[0]:
             continue
-        entry = by_clean_title.setdefault(key, {"title": clean, "message_refs": []})
+        entry = by_clean_title.setdefault(key, {"title": raw_title, "message_refs": []})
         entry["message_refs"].extend(group.get("message_refs", []))
     for group in by_clean_title.values():
         match = await match_channel_title(str(group.get("title") or ""), image_base)
@@ -3977,9 +3993,14 @@ async def backfill_unmatched_channel_messages() -> None:
             await asyncio.to_thread(CHANNEL_DB.apply_tmdb_match, group["message_refs"], match)
 
 
+_unmatched_tmdb_last_started = 0.0
+
+
 def ensure_unmatched_tmdb_backfill() -> None:
-    global _unmatched_tmdb_task
-    if _unmatched_tmdb_task is None or _unmatched_tmdb_task.done():
+    global _unmatched_tmdb_task, _unmatched_tmdb_last_started
+    now = time.monotonic()
+    if (_unmatched_tmdb_task is None or _unmatched_tmdb_task.done()) and now - _unmatched_tmdb_last_started >= 3600:
+        _unmatched_tmdb_last_started = now
         _unmatched_tmdb_task = asyncio.create_task(backfill_unmatched_channel_messages())
 
 

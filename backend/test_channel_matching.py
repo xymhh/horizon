@@ -12,6 +12,14 @@ class ChannelTitleCleaningTests(unittest.TestCase):
             "新聊斋 (2026) 更至19集 [4K][志怪]": "新聊斋",
             "心诉 (2026) 更至12集": "心诉",
             "心诉/心的诉说 (2026) 1080p S01E01-E12": "心诉",
+            # Cast/genre tag groups must not truncate the title at their slash.
+            "明日乐园 (2026) 【钟楚曦 /尹昉 】【悬疑/奇幻】【4K SDR】【更新EP04】": "明日乐园",
+            "隐瞒之事 (2026)【陈晓 /杨子姗】【爱情 /悬疑】【4K SDR】【更EP13】": "隐瞒之事",
+            "隐瞒之事(2026)【4K.HDR.60fps】【内封简中】【更13集】【爱情/犯罪】【陈晓/杨子姗】": "隐瞒之事",
+            "冬季 (2026) S01全10集 1080P SDR 内封简繁字幕": "冬季",
+            "聊斋奇女子(2007)【38集全】【4K.SDR】【内嵌简中】【爱情/恐怖】": "聊斋奇女子",
+            "【原盘】国产零零柒 (1994) 1080P REMUX 国粤多音轨": "国产零零柒",
+            "凡人修仙传 年番4 (2026) 4K SDR 高码率 更 EP205": "凡人修仙传",
         }
         for raw, expected in samples.items():
             with self.subTest(raw=raw):
@@ -157,6 +165,37 @@ class ChannelMatchingTests(unittest.TestCase):
         self.assertEqual(result["year"], "1990")
         self.assertEqual(result["match_status"], "matched")
         self.assertIn("标题年份 1990", result["match_reason"])
+
+    def test_backfill_keeps_title_year_so_same_name_resolves(self):
+        import asyncio
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        async def fake_tmdb(path, params=None):
+            if path == "search/multi":
+                self.assertEqual(params["query"], "冬季")
+                return ({"results": [
+                    {"id": 322052, "name": "冬季", "first_air_date": "2026-01-01", "media_type": "tv", "genre_ids": [18]},
+                    {"id": 111, "name": "冬季", "first_air_date": "2020-01-01", "media_type": "tv", "genre_ids": [18]},
+                ]}, "https://image.tmdb.org/t/p")
+            ident = int(path.split("/")[-1])
+            return ({"id": ident, "name": "冬季", "first_air_date": "2026-01-01" if ident == 322052 else "2020-01-01", "number_of_episodes": 10}, "https://image.tmdb.org/t/p")
+        with tempfile.TemporaryDirectory() as folder:
+            old = main.CHANNEL_DB
+            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.db")
+            try:
+                main._CHANNEL_MATCH_CACHE.clear()
+                main.CHANNEL_DB.upsert_message("channel", {"id": 1, "title": "冬季 (2026) S01全10集 1080P SDR 内封简繁字幕", "link": "https://pan.quark.cn/s/winter", "link_status": "ok", "date": "2026-12-24T16:08:29+00:00"})
+                with patch.object(main, "read_phase1_state", return_value={}), patch.object(main, "tmdb_request", fake_tmdb):
+                    asyncio.run(main.backfill_unmatched_channel_messages())
+                row = main.CHANNEL_DB.get_message("channel", 1)
+                self.assertEqual(row["tmdb_id"], 322052)
+                self.assertEqual(row["match_status"], "matched")
+                self.assertIn("标题年份 2026", row["match_reason"])
+            finally:
+                main.CHANNEL_DB = old
 
     def test_title_year_is_part_of_match_cache_key(self):
         import asyncio

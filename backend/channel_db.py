@@ -667,7 +667,9 @@ class ChannelDatabase:
 
     def unmatched_title_groups(self, limit: int = 500) -> list[dict[str, Any]]:
         with self._lock, self.connect() as db:
-            rows = db.execute("SELECT channel_id,message_id,title,text,link,link_type,extract_code,date FROM channel_messages WHERE tmdb_id IS NULL AND link_status!='invalid' ORDER BY message_id DESC LIMIT ?", (max(1,min(limit,5000)),)).fetchall()
+            # Order by date, not message_id: ids are per-channel, so sorting
+            # by id alone starves the channel with smaller ids forever.
+            rows = db.execute("SELECT channel_id,message_id,title,text,link,link_type,extract_code,date FROM channel_messages WHERE tmdb_id IS NULL AND link_status!='invalid' ORDER BY COALESCE(date,'') DESC,message_id DESC LIMIT ?", (max(1,min(limit,5000)),)).fetchall()
         groups: dict[str,dict[str,Any]]={}
         for row in rows:
             item=dict(row)
@@ -686,7 +688,7 @@ class ChannelDatabase:
                     cursor=db.execute("UPDATE channel_messages SET matched_title='',matched_year='',tmdb_id=NULL,media_type=NULL,poster_url='',rating=NULL,match_status='needs_confirmation',match_reason=?,match_candidates=?,updated_at=? WHERE channel_id=? AND message_id=? AND tmdb_id IS NULL", (str(matched.get("match_reason") or "同名版本待确认"), json.dumps(matched.get("match_candidates") or [], ensure_ascii=False), self.now(), channel_id, message_id))
                 else:
                     if not matched.get("tmdb_id"): continue
-                    cursor=db.execute("UPDATE channel_messages SET matched_title=?,matched_year=?,tmdb_id=?,media_type=?,poster_url=?,rating=?,match_status='matched',match_reason='',match_candidates='[]',updated_at=? WHERE channel_id=? AND message_id=? AND tmdb_id IS NULL", (matched.get("title") or "", matched.get("year") or "", int(matched["tmdb_id"]), matched.get("media_type"), matched.get("poster_url") or "", matched.get("rating"), self.now(), channel_id, message_id))
+                    cursor=db.execute("UPDATE channel_messages SET matched_title=?,matched_year=?,tmdb_id=?,media_type=?,poster_url=?,rating=?,match_status='matched',match_reason=?,match_candidates='[]',updated_at=? WHERE channel_id=? AND message_id=? AND tmdb_id IS NULL", (matched.get("title") or "", matched.get("year") or "", int(matched["tmdb_id"]), matched.get("media_type"), matched.get("poster_url") or "", matched.get("rating"), str(matched.get("match_reason") or ""), self.now(), channel_id, message_id))
                 count+=cursor.rowcount
                 if cursor.rowcount and self._fts_available:
                     row=db.execute("SELECT rowid,title,matched_title,text,channel_id,message_id FROM channel_messages WHERE channel_id=? AND message_id=?",(channel_id,message_id)).fetchone()
