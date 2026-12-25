@@ -3715,6 +3715,12 @@ async def ttd_fetch_and_sync(conn: dict[str, Any]) -> dict[str, Any]:
                 raise HTTPException(status_code=422, detail="TTD 用户名或密码不正确")
             if login.status_code >= 400:
                 raise HTTPException(status_code=502, detail=f"TTD 登录失败（HTTP {login.status_code}）")
+            try:
+                login_ok = (login.json() or {}).get("success")
+            except ValueError:
+                login_ok = None
+            if login_ok is False:
+                raise HTTPException(status_code=422, detail="TTD 用户名或密码不正确")
             env_resp = await client.get(f"{base}/api/env")
             if env_resp.status_code >= 400:
                 raise HTTPException(status_code=502, detail="TTD 配置读取失败，检查账号权限")
