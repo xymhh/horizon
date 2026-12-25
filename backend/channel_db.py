@@ -134,6 +134,7 @@ class ChannelDatabase:
                 );
                 CREATE INDEX IF NOT EXISTS idx_media_transfer_created ON media_transfer_tasks(created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_media_transfer_dedupe ON media_transfer_tasks(dedupe_key,status);
+                CREATE INDEX IF NOT EXISTS idx_media_transfer_scheduler ON media_transfer_tasks(stage,status,created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_channel_transfer_created ON channel_transfer_requests(created_at DESC);
                 CREATE TABLE IF NOT EXISTS channel_sync_state (
                     channel_id TEXT PRIMARY KEY,
@@ -561,16 +562,40 @@ class ChannelDatabase:
             rows = db.execute("SELECT * FROM media_transfer_tasks WHERE status NOT IN ('done','failed') ORDER BY created_at DESC").fetchall()
         return [dict(row) for row in rows]
 
+    def list_download_scheduler_tasks(self) -> list[dict[str, Any]]:
+        """Read candidates and occupied slots in one snapshot, newest first."""
+        with self._lock, self.connect() as db:
+            rows = db.execute("""
+                SELECT task_id, stage, status, source, created_at, gopeed_task_id,
+                       size, planned_name, gopeed_req
+                FROM media_transfer_tasks
+                WHERE (stage IN ('compare','download') AND status='pending_download')
+                   OR (stage='download' AND status='downloading' AND gopeed_task_id!='')
+                   OR (stage='submit' AND status='pending_reconciliation')
+                ORDER BY created_at DESC, rowid DESC
+            """).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_pending_submissions(self) -> list[dict[str, Any]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute("""
+                SELECT task_id, planned_name, created_at, updated_at FROM media_transfer_tasks
+                WHERE stage='submit' AND status='pending_reconciliation' AND gopeed_task_id=''
+                ORDER BY created_at
+            """).fetchall()
+        return [dict(row) for row in rows]
+
     def active_media_task(self, dedupe_key: str) -> dict[str, Any] | None:
         with self._lock, self.connect() as db:
             row = db.execute("SELECT * FROM media_transfer_tasks WHERE dedupe_key=? AND status NOT IN ('failed','done') ORDER BY created_at DESC LIMIT 1", (str(dedupe_key),)).fetchone()
         return dict(row) if row else None
 
-    def update_media_task(self, task_id: str, **fields: Any) -> None:
+    def update_media_task(self, task_id: str, *, expected_updated_at: str | None = None, **fields: Any) -> bool:
+        """Guard delayed poll results against newer task changes when requested."""
         allowed = {"gopeed_task_id","gopeed_req","download_path","planned_name","size","downloaded","speed","status","stage","error","media_metadata","upload_backup_path"}
         values = {key:value for key,value in fields.items() if key in allowed}
         if not values:
-            return
+            return False
         values["updated_at"] = self.now()
         assignments = ",".join(f"{key}=?" for key in values)
         with self._lock, self.connect() as db:
@@ -578,7 +603,13 @@ class ChannelDatabase:
             if values.get("status") in {"failed", "done"}:
                 row = db.execute("SELECT * FROM media_transfer_tasks WHERE task_id=?", (str(task_id),)).fetchone()
                 before = dict(row) if row else None
-            db.execute(f"UPDATE media_transfer_tasks SET {assignments} WHERE task_id=?", (*values.values(),str(task_id)))
+            query = f"UPDATE media_transfer_tasks SET {assignments} WHERE task_id=?"
+            params = [*values.values(), str(task_id)]
+            if expected_updated_at is not None:
+                query += " AND updated_at=?"
+                params.append(expected_updated_at)
+            if not db.execute(query, params).rowcount:
+                return False
         if before and before.get("status") != values.get("status"):
             log = logging.warning if values["status"] == "failed" else logging.info
             log(
@@ -589,6 +620,7 @@ class ChannelDatabase:
                 before.get("channel_id") or "", before.get("message_id"),
                 values.get("stage") or before.get("stage") or "", values.get("error") or before.get("error") or "",
             )
+        return True
 
     def observe_task(self, task_key: str, observed_at: str | None = None) -> str:
         value = observed_at or self.now()

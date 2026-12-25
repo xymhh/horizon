@@ -979,7 +979,13 @@ async def gopeed_request(method: str, path: str, payload: Any = None, timeout: f
             raise HTTPException(status_code=502, detail=f"Gopeed {method} {path} 返回 HTTP {response.status_code}")
         if not response.content:
             return {}
-        return gopeed_data(response.json())
+        result = response.json()
+        if method == "GET" and path == "/api/v1/tasks":
+            if response.status_code != 200 or "content-range" in response.headers:
+                raise HTTPException(status_code=503, detail="Gopeed 未返回完整任务列表")
+            # Keep the envelope so pagination and error flags can be checked.
+            return result
+        return gopeed_data(result)
     except HTTPException:
         raise
     except httpx.HTTPError as exc:
@@ -1130,7 +1136,7 @@ async def _start_pending_episode_downloads_locked() -> int:
         limit = max(1, int(settings.get("max_downloads") or DEFAULT_SETTINGS["max_downloads"]))
     except Exception:
         limit = int(DEFAULT_SETTINGS["max_downloads"])
-    rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
+    rows = await asyncio.to_thread(CHANNEL_DB.list_download_scheduler_tasks)
     now = time.time()
     for row in rows:
         if row.get("stage") != "compare" or row.get("status") != "pending_download":
@@ -1151,7 +1157,9 @@ async def _start_pending_episode_downloads_locked() -> int:
             if age >= EPISODE_COMPARE_WINDOW_SECONDS:
                 await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), stage="download")
                 row["stage"] = "download"
-    active_count = sum(1 for row in rows if (row.get("stage") == "submit" and not gopeed_submit_is_stale(row, now)) or (row.get("stage") == "download" and row.get("status") == "downloading" and row.get("gopeed_task_id")))
+    # Only reconciliation can release a submission slot. Age alone does not
+    # tell us whether the remote accepted the request during an outage.
+    active_count = sum(row["status"] in {"downloading", "pending_reconciliation"} for row in rows)
     remaining = max(0, limit - active_count)
     if not remaining:
         return 0
@@ -1521,12 +1529,9 @@ async def _finish_owned_upload(task_id: str, local_path: Path, size: int) -> Non
     gopeed_id = str((row or {}).get("gopeed_task_id") or "")
     if gopeed_id:
         try:
-            tasks = flatten_gopeed_tasks(await gopeed_request("GET", "/api/v1/tasks", timeout=10))
-            present = any(str(item.get("id") or item.get("taskId") or "") == gopeed_id for item in tasks)
-            if present:
+            if gopeed_id in await _current_gopeed_tasks():
                 await gopeed_request("DELETE", f"/api/v1/tasks/{urllib.parse.quote(gopeed_id, safe='')}?force=false", timeout=15)
-                tasks = flatten_gopeed_tasks(await gopeed_request("GET", "/api/v1/tasks", timeout=10))
-                if any(str(item.get("id") or item.get("taskId") or "") == gopeed_id for item in tasks):
+                if gopeed_id in await _current_gopeed_tasks():
                     await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error="远端上传已完成，等待清理 Gopeed 任务")
                     return
         except HTTPException as exc:
@@ -1687,7 +1692,7 @@ async def _owned_download_step(row: dict[str, Any], task: dict[str, Any] | None,
             try: age = time.time() - datetime.fromisoformat(updated).timestamp()
             except (TypeError, ValueError, OverflowError): age = 0.0
         if age >= 600:
-            await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), status="failed", stage="download", speed=0, error="Gopeed 任务已消失，点重试重新下载")
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), expected_updated_at=row.get("updated_at"), status="failed", stage="download", speed=0, error="Gopeed 任务已消失，点重试重新下载")
         return None
     async with semaphore:
         status = str(task.get("status") or "").casefold()
@@ -1873,27 +1878,23 @@ async def sync_media_transfer_tasks() -> None:
     active = [task for task in local_tasks if task.get("status") not in {"done", "failed"}]
     download_rows = [row for row in active if str(row.get("stage") or "download") == "download" and row.get("gopeed_task_id")]
     upload_rows = [row for row in active if str(row.get("stage") or "") in {"upload", "cd2_copy", "upload_recovery"}]
-    by_id: dict[str, dict[str, Any]] = {}
     if download_rows:
-        headers = {"X-Api-Token": GOPEED_TOKEN} if GOPEED_TOKEN else {}
         try:
-            async with httpx.AsyncClient(timeout=8) as client:
-                response = await client.get(f"{GOPEED_BASE_URL}/api/v1/tasks", headers=headers)
-                response.raise_for_status()
-                tasks = flatten_gopeed_tasks(response.json())
-            by_id = {str(task.get("id") or task.get("taskId") or ""): task for task in tasks}
-        except (httpx.HTTPError, ValueError) as exc:
-            logging.warning("owned Gopeed queue poll failed (%s)", type(exc).__name__)
-        download_semaphore = asyncio.Semaphore(download_limit)
-        completed = await asyncio.gather(*(
-            _owned_download_step(row, by_id.get(str(row.get("gopeed_task_id") or "")), download_semaphore)
-            for row in download_rows
-        ), return_exceptions=True)
-        for result in completed:
-            if isinstance(result, dict) and result.get("stage") == "upload":
-                upload_rows.append(result)
-            elif isinstance(result, Exception):
-                logging.warning("owned download pipeline step failed (%s)", type(result).__name__)
+            by_id = await _current_gopeed_tasks(timeout=8)
+        except HTTPException as exc:
+            # Keep all download states intact, but let independent uploads proceed.
+            logging.warning("Gopeed queue unavailable (HTTP %s)", exc.status_code)
+        else:
+            download_semaphore = asyncio.Semaphore(download_limit)
+            completed = await asyncio.gather(*(
+                _owned_download_step(row, by_id.get(str(row.get("gopeed_task_id") or "")), download_semaphore)
+                for row in download_rows
+            ), return_exceptions=True)
+            for result in completed:
+                if isinstance(result, dict) and result.get("stage") == "upload":
+                    upload_rows.append(result)
+                elif isinstance(result, Exception):
+                    logging.warning("owned download pipeline step failed (%s)", type(result).__name__)
     if not upload_rows:
         return
     cd2_by_name: dict[str, dict[str, Any]] = {}
@@ -2775,7 +2776,7 @@ async def get_task_center_items() -> list[dict[str, Any]]:
     combined = await get_owned_task_center_items()
     if GOPEED_TOKEN:
         try:
-            gopeed_tasks = flatten_gopeed_tasks(await gopeed_request("GET", "/api/v1/tasks", timeout=10))
+            gopeed_tasks = list((await _current_gopeed_tasks()).values())
             by_id = {str(item.get("gopeed_task_id") or ""): item for item in combined if item.get("gopeed_task_id")}
             by_name = {normalize_subscription_title(str(item.get("planned_name") or item.get("name") or "")): item for item in combined if item.get("planned_name") or item.get("name")}
             for task in gopeed_tasks:
@@ -2953,9 +2954,41 @@ def safe_gopeed_local_file(task: dict[str, Any], local_row: dict[str, Any] | Non
     return None
 
 
-async def _current_gopeed_tasks() -> dict[str, dict[str, Any]]:
-    tasks = flatten_gopeed_tasks(await gopeed_request("GET", "/api/v1/tasks", timeout=10))
-    return {str(item.get("id") or item.get("taskId") or ""): item for item in tasks if item.get("id") or item.get("taskId")}
+def parse_gopeed_snapshot(payload: Any) -> dict[str, dict[str, Any]]:
+    """Accept complete task lists only. Never silently drop malformed rows."""
+    totals = []
+    while isinstance(payload, dict):
+        if (str(payload.get("code", 0)) != "0" or payload.get("success") is False
+                or payload.get("error") or payload.get("hasMore") or payload.get("has_more")
+                or payload.get("next") or payload.get("nextCursor") or payload.get("partial")
+                or payload.get("complete") is False or payload.get("offset", 0) not in (0, "0")):
+            raise ValueError("unsuccessful or incomplete Gopeed listing")
+        for field in ("total", "totalCount", "total_count"):
+            if field in payload:
+                totals.append(str(payload[field]))
+        containers = [payload[key] for key in ("tasks", "data", "list") if key in payload]
+        if len(containers) != 1:
+            raise ValueError("ambiguous Gopeed listing")
+        payload = containers[0]
+    if not isinstance(payload, list) or any(total != str(len(payload)) for total in totals):
+        raise ValueError("missing or partial Gopeed task list")
+    tasks = {}
+    for item in payload:
+        if not isinstance(item, dict):
+            raise ValueError("invalid Gopeed task")
+        key = item.get("id") or item.get("taskId")
+        if type(key) not in (str, int) or not str(key).strip() or str(key) in tasks:
+            raise ValueError("invalid or duplicate Gopeed task ID")
+        tasks[str(key)] = item
+    return tasks
+
+
+async def _current_gopeed_tasks(timeout: float = 10) -> dict[str, dict[str, Any]]:
+    try:
+        payload = await gopeed_request("GET", "/api/v1/tasks", timeout=timeout)
+        return parse_gopeed_snapshot(payload)
+    except (ValueError, TypeError, httpx.HTTPError) as exc:
+        raise HTTPException(status_code=503, detail="Gopeed 任务列表不完整，暂缓对账") from exc
 
 
 async def _delete_gopeed_task(task_id: str, task: dict[str, Any] | None, local_row: dict[str, Any] | None) -> None:
@@ -3091,12 +3124,11 @@ _MANUAL_INBOX_LOCK = asyncio.Lock()
 
 
 async def reconcile_gopeed_submissions() -> int:
-    rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
-    pending = [row for row in rows if row.get("stage") == "submit" and row.get("status") == "pending_reconciliation" and not row.get("gopeed_task_id")]
+    pending = await asyncio.to_thread(CHANNEL_DB.list_pending_submissions)
     if not pending:
         return 0
     try:
-        tasks = flatten_gopeed_tasks(await gopeed_request("GET", "/api/v1/tasks", timeout=10))
+        tasks = list((await _current_gopeed_tasks()).values())
     except (HTTPException, ValueError, TypeError) as exc:
         logging.info("Gopeed task list unavailable, retaining pending submissions (%s)", type(exc).__name__)
         return 0
@@ -3104,25 +3136,23 @@ async def reconcile_gopeed_submissions() -> int:
     for row in pending:
         matches = [task for task in tasks if gopeed_reconciliation_matches(task, str(row.get("task_id") or ""), str(row.get("planned_name") or ""))]
         if not matches and gopeed_submit_is_stale(row):
-            # Gopeed answered and holds no such task: the submission never
-            # landed. Fail it instead of parking a download slot forever.
-            try:
-                await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), status="failed", stage="download", error="Gopeed 没有收到这次提交，已释放下载槽位，可重试或重新转存")
-                reconciled += 1
-            except (OSError, sqlite3.Error) as exc:
-                logging.warning("Gopeed 过期提交清理失败 task=%s error=%s", row.get("task_id"), type(exc).__name__)
-            continue
-        if len(matches) != 1:
-            continue
-        gopeed_id = str(matches[0].get("id") or matches[0].get("taskId") or "")
-        if not gopeed_id:
+            changes = {"status": "failed", "stage": "download",
+                       "error": "Gopeed 未找到这次提交，已释放下载槽位，可重试或重新转存"}
+        elif len(matches) == 1:
+            remote_id = matches[0].get("id") or matches[0].get("taskId")
+            changes = {"status": "downloading", "stage": "download",
+                       "gopeed_task_id": str(remote_id), "error": ""}
+        else:
             continue
         try:
-            await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), gopeed_task_id=gopeed_id, status="downloading", stage="download", error="")
+            changed = await asyncio.to_thread(
+                CHANNEL_DB.update_media_task, str(row["task_id"]),
+                expected_updated_at=row["updated_at"], **changes,
+            )
+            if changed:
+                reconciled += 1
         except (OSError, sqlite3.Error) as exc:
-            logging.warning("Gopeed 对账关联写入失败 task=%s error=%s", row.get("task_id"), type(exc).__name__)
-            continue
-        reconciled += 1
+            logging.warning("Gopeed 对账写入失败 task=%s error=%s", row.get("task_id"), type(exc).__name__)
     return reconciled
 
 
