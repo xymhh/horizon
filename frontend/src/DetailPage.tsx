@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import {
-  ChevronLeft, CircleDot, Clock, FileVideo, Film, Globe, HardDrive, Heart, Layers, LoaderCircle, MonitorPlay, Play, RefreshCw, Star,
+  ChevronLeft, CircleDot, ExternalLink, Clock, FileVideo, Film, Globe, HardDrive, Heart, Layers, LoaderCircle, MonitorPlay, Play, RefreshCw, Star,
 } from "lucide-react";
 import { Button } from "./components/ui/button";
 
@@ -51,6 +51,14 @@ function transferStateKey(resource: Row) {
     return `Re0:${resource.id || resource.candidate_item_id || resource.slug || resource.share_url}`;
   }
   return `${resource.channel_id}:${resource.message_id || resource.id}`;
+}
+
+function quarkShareUrl(resource: Row): string {
+  const raw = String(resource.link || resource.share_url || "").trim();
+  if (!/^https:\/\/pan\.quark\.cn\/s\//.test(raw)) return "";
+  const code = String(resource.extract_code || "").trim();
+  if (code && !/[?&]pwd=/.test(raw)) return `${raw}${raw.includes("?") ? "&" : "?"}pwd=${encodeURIComponent(code)}`;
+  return raw;
 }
 function epLabel(season: number, episode: number, multiSeason: boolean) {
   return multiSeason ? `S${String(season).padStart(2, "0")}E${episode}` : `E${episode}`;
@@ -296,7 +304,7 @@ export default function DetailPage(props: DetailPageProps) {
       </div>}
 
       <div className="d-res">
-        <div className="d-sec-head"><h3>四渠道资源</h3><span>先筛渠道和成本，再决定转不转</span></div>
+        <div className="d-sec-head"><h3>四渠道资源</h3><span>TG 频道点标题打开夸克分享确认文件</span></div>
         <div className="d-chips" role="tablist" aria-label="资源渠道">
           {(["全部", ...CHANNELS] as const).map(name => {
             const stat = channelStats.find(s => s.name === name);
@@ -357,7 +365,12 @@ export default function DetailPage(props: DetailPageProps) {
                     {(resource.published_at || resource.date) &&
                       <i><Clock />发布于 {dateText(resource.published_at || resource.date)}</i>}
                   </span>}
-                <b>{resource.title || resource.matched_title || "未命名资源"}</b>
+                {channel === "Telegram" && quarkShareUrl(resource)
+                  ? <a className="d-res-title-link" href={quarkShareUrl(resource)} target="_blank" rel="noreferrer"
+                      title="打开夸克分享，确认里面的文件">
+                      <b>{resource.title || resource.matched_title || "未命名资源"}</b><ExternalLink />
+                    </a>
+                  : <b>{resource.title || resource.matched_title || "未命名资源"}</b>}
                 {!isRe0 && <span>{meta}</span>}
                 <span className="d-res-tags">
                   {!isRe0 && <em className="d-badge gold">{channel === "Telegram" ? "TG 频道 · 夸克" : `${channel} · 115`}</em>}

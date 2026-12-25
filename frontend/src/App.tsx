@@ -12,6 +12,8 @@ import { Input } from "./components/ui/input";
 import { Progress } from "./components/ui/progress";
 import { Switch } from "./components/ui/switch";
 import { Textarea } from "./components/ui/textarea";
+import { toast } from "sonner";
+import { Toaster } from "./components/ui/sonner";
 import DetailPage from "./DetailPage";
 
 type Row = Record<string, any>;
@@ -170,7 +172,6 @@ function App() {
   const [tokenSet, setTokenSet] = useState(false);
   const [tokenDraft, setTokenDraft] = useState("");
   const [aiTesting, setAiTesting] = useState(false);
-  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -196,7 +197,12 @@ function App() {
   const [detailRefresh, setDetailRefresh] = useState(0);
   const [detailResourcesLoading, setDetailResourcesLoading] = useState(false);
 
-  const notify = useCallback((text: string) => { setNotice(text); window.setTimeout(() => setNotice(""), 3200); }, []);
+  const notify = useCallback((text: string) => {
+    if (!text) return;
+    if (/失败|错误|无法|不可用|已失效|超时|不存在|异常|被拒绝|未配置|连接不上/.test(text)) toast.error(text);
+    else if (/仍在处理|待确认|请先|稍后|注意/.test(text)) toast.warning(text);
+    else toast.success(text);
+  }, []);
   const loadSubscriptions = useCallback(async () => {
     try { const data = await api("/subscriptions"); setSubscribed((Array.isArray(data.items) ? data.items : []).filter((item: Row) => Number(item.tmdb_id || 0) > 0)); } catch { setSubscribed([]); }
   }, []);
@@ -548,7 +554,7 @@ function App() {
   </CardContent></Card></main>;
 
   return <div className="horizon-shell">
-    {notice && <div className="toast" role="status">{notice}</div>}
+    <Toaster />
     <header className="topbar"><button className="top-brand" onClick={() => { setDetail(null); setScreen("explore"); }}><Logo /><span>视界 Horizon</span></button><div className="top-actions"><span className="online-dot">在线</span><button className="icon-button" aria-label="刷新数据" onClick={() => { void loadQueues(); void loadChannels(); if (exploreTab === "movie" || exploreTab === "tv") void loadExplore(); }}><RefreshCw /></button><button className="icon-button" aria-label="退出登录" onClick={() => void logout()}><LogOut /></button></div></header>
     <main className="main-content">
       {detail && <DetailPage detail={detail} missing={missing} resources={[...resources, ...re0Resources]}
