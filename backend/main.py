@@ -66,6 +66,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ai_api_base_url": "",
     "ai_api_key": "",
     "ai_model": "",
+    "tmdb_auto_match_enabled": True,
 }
 
 # 已删除的黑白名单关键字设置，读到旧状态时直接丢弃。
@@ -3543,6 +3544,88 @@ async def integrations(request: Request):
     }
 
 
+def connections_public(env: dict[str, str]) -> dict[str, Any]:
+    base, emby_key, user_id = emby_settings_from_env(env)
+    return {
+        "emby_host": base,
+        "emby_api_key": "",
+        "emby_api_key_configured": bool(emby_key),
+        "emby_user_id": user_id,
+        "tmdb_api_key": "",
+        "tmdb_api_key_configured": bool(str(env.get("ENV_TMDB_API_KEY") or "").strip()),
+        "tmdb_api_base_url": (env.get("ENV_TMDB_API_BASE_URL") or "https://api.themoviedb.org/3").strip(),
+        "tmdb_image_base_url": (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip(),
+        "tmdb_language": (env.get("ENV_TMDB_LANGUAGE") or "zh-CN").strip(),
+        "tmdb_region": (env.get("ENV_TMDB_REGION") or "CN").strip(),
+    }
+
+
+@app.get("/api/connections")
+async def get_connections(request: Request):
+    require_auth(request)
+    try:
+        env = await read_horizon_env()
+    except HTTPException:
+        env = {}
+    return connections_public(env)
+
+
+@app.put("/api/connections")
+async def update_connections(request: Request):
+    require_auth(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="连接设置格式不正确")
+    updates: dict[str, str] = {}
+    for field, env_key in (("emby_host", "EMBY_HOST"), ("emby_user_id", "ENV_EMBY_USER_ID"),
+                           ("tmdb_api_base_url", "ENV_TMDB_API_BASE_URL"),
+                           ("tmdb_image_base_url", "ENV_TMDB_IMAGE_BASE_URL"),
+                           ("tmdb_language", "ENV_TMDB_LANGUAGE"), ("tmdb_region", "ENV_TMDB_REGION")):
+        if field in body:
+            value = str(body.get(field) or "").strip().rstrip("/") if "url" in field or field == "emby_host" else str(body.get(field) or "").strip()
+            if value and ("url" in field or field == "emby_host") and not value.startswith(("http://", "https://")):
+                raise HTTPException(status_code=422, detail="地址要以 http:// 或 https:// 开头")
+            updates[env_key] = value
+    # 密钥留空 = 不修改（从 TTD 复制过来的值不会被空表单冲掉）
+    if str(body.get("emby_api_key") or "").strip():
+        updates["EMBY_API_KEY"] = str(body["emby_api_key"]).strip()
+    if str(body.get("tmdb_api_key") or "").strip():
+        updates["ENV_TMDB_API_KEY"] = str(body["tmdb_api_key"]).strip()
+    if updates:
+        await asyncio.to_thread(update_horizon_env, updates)
+    return connections_public(await read_horizon_env())
+
+
+@app.post("/api/connections/test")
+async def test_connection(request: Request):
+    require_auth(request)
+    body = await request.json()
+    target = str(body.get("target") or "")
+    env = await read_horizon_env()
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            if target == "emby":
+                base, saved_key, _ = emby_settings_from_env(env)
+                base = str(body.get("emby_host") or base).strip().rstrip("/")
+                key = str(body.get("emby_api_key") or saved_key).strip()
+                if not base or not key:
+                    raise HTTPException(status_code=422, detail="先填 Emby 地址和 API Key")
+                resp = await client.get(f"{base}/System/Info", params={"api_key": key})
+            elif target == "tmdb":
+                base = str(body.get("tmdb_api_base_url") or env.get("ENV_TMDB_API_BASE_URL") or "https://api.themoviedb.org/3").strip().rstrip("/")
+                key = str(body.get("tmdb_api_key") or env.get("ENV_TMDB_API_KEY") or "").strip()
+                if not key:
+                    raise HTTPException(status_code=422, detail="先填 TMDB API Key")
+                resp = await client.get(f"{base}/configuration", params={"api_key": key})
+            else:
+                raise HTTPException(status_code=422, detail="不知道测哪个连接")
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="连接失败，检查地址和网络") from None
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=422, detail=f"连接失败（HTTP {resp.status_code}），检查地址和密钥")
+    return {"ok": True, "connected": True}
+
+
 @app.get("/api/cd2/token")
 async def cd2_token_status(request: Request):
     require_auth(request)
@@ -3821,6 +3904,12 @@ async def tmdb_request(path: str, params: dict[str, Any] | None = None) -> tuple
     api_base = (env.get("ENV_TMDB_API_BASE_URL") or "https://api.themoviedb.org/3").strip().rstrip("/")
     image_base = (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip()
     query = {**(params or {}), "api_key": api_key}
+    language = (env.get("ENV_TMDB_LANGUAGE") or "").strip()
+    if language and "language" in query:
+        query["language"] = language
+    region = (env.get("ENV_TMDB_REGION") or "").strip()
+    if region and path.lstrip("/").startswith("discover/") and "region" not in query:
+        query["region"] = region
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.get(f"{api_base}/{path.lstrip('/')}", params=query)
@@ -4509,6 +4598,8 @@ async def match_channel_message(item: dict[str, Any], image_base: str) -> dict[s
 
 
 async def backfill_unmatched_channel_messages() -> None:
+    if not (await get_settings_data()).get("tmdb_auto_match_enabled", True):
+        return
     try:
         env = await read_horizon_env()
         image_base = (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip()

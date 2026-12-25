@@ -490,7 +490,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
   .settings-overview{flex-direction:column;align-items:stretch;gap:10px;padding:12px 14px}
   .settings-search{max-width:none}
   .settings-layout{grid-template-columns:1fr}
-  .settings-nav{display:grid;grid-template-columns:repeat(3,1fr);position:static}
+  .settings-nav{display:grid;grid-template-columns:repeat(4,1fr);position:static}
   .settings-nav button{flex-direction:column;gap:4px;padding:9px 4px;text-align:center;position:relative}
   .settings-nav-text{align-items:center}.settings-nav-text small{display:none}
   .settings-nav .dot{position:absolute;top:7px;right:9px}

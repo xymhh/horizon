@@ -420,3 +420,14 @@ class UnwrapArchiveTests(unittest.TestCase):
             self.assertEqual(result.name, "沧元图 S01E82 [horizon-x].mp4")
             self.assertEqual(result.read_bytes(), b"video-bytes")
             self.assertFalse(archive_path.exists())
+
+
+class ConnectionsPublicTest(unittest.TestCase):
+    def test_keys_masked_and_defaults(self):
+        env = {"EMBY_HOST": "http://embyserver:8096", "EMBY_API_KEY": "secret", "ENV_TMDB_API_KEY": "k"}
+        public = main.connections_public(env)
+        self.assertEqual(public["emby_host"], "http://embyserver:8096")
+        self.assertEqual(public["emby_api_key"], "")
+        self.assertTrue(public["emby_api_key_configured"])
+        self.assertTrue(public["tmdb_api_key_configured"])
+        self.assertEqual(public["tmdb_language"], "zh-CN")
