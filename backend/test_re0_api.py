@@ -1264,8 +1264,8 @@ class Re0AccountLoginTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_account_login_saves_cookie_and_verifies(self):
-        with patch.object(main.re0_login, "login_cookie", return_value="token=t; refresh_token=r") as login, \
-             patch.object(main.site_channels, "verify_channel", return_value={"account": "howard"}) as verify:
+        with patch.object(main.re0_login, "login_and_verify", return_value=("token=t; refresh_token=r", {"account": "howard"})) as login, \
+             patch.object(main.site_channels, "verify_channel") as verify:
             response = self.client.post("/api/channels/re0/login",
                                         json={"re0_username": "howard", "re0_password": "secret"})
         self.assertEqual(response.status_code, 200, response.text)
@@ -1273,4 +1273,4 @@ class Re0AccountLoginTests(unittest.TestCase):
         login.assert_called_once_with("howard", "secret")
         saved = main.site_channels.load_credentials(main.CREDENTIALS_FILE)
         self.assertEqual(saved["re0_cookie"], "token=t; refresh_token=r")
-        self.assertEqual(verify.call_args[0][1]["re0_cookie"], "token=t; refresh_token=r")
+        verify.assert_not_called()

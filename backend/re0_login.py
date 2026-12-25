@@ -24,7 +24,7 @@ class Re0LoginError(RuntimeError):
     """Re0 登录失败，message 为人话。"""
 
 
-def _login_flow(username: str, password: str) -> str:
+def _login_flow(username: str, password: str) -> tuple[str, dict]:
     try:
         from cloakbrowser import launch_context
     except ImportError as exc:
@@ -112,8 +112,26 @@ def _login_flow(username: str, password: str) -> str:
             raise Re0LoginError(
                 f"Re0 登录没成功{('：' + hint) if hint else '，检查账号密码或改填 Cookie'}"
             )
+        # 验证必须在浏览器内发：站点前端会给接口加签名，外部请求报签名缺失
+        info = {}
+        try:
+            payload = page.evaluate(
+                """async () => {
+                    const r = await fetch('/api/customer/user/current', {credentials: 'include'});
+                    return await r.json().catch(() => ({}));
+                }"""
+            )
+            data = payload.get("data") if isinstance(payload, dict) else None
+            me = data if isinstance(data, dict) else (payload if isinstance(payload, dict) else {})
+            account = str(me.get("username") or me.get("name") or me.get("email") or "")
+            info = {"account": account or username}
+            points = me.get("points") or me.get("balance") or me.get("score")
+            if points is not None:
+                info["points"] = points
+        except Exception:
+            info = {"account": username}
         logging.info("Re0 账号登录成功 user=%s", username)
-        return cookie
+        return cookie, info
     finally:
         if context is not None:
             try:
@@ -122,11 +140,15 @@ def _login_flow(username: str, password: str) -> str:
                 pass
 
 
-def login_cookie(username: str, password: str) -> str:
-    """同步登录（单并发排队），返回 Cookie 串，失败抛 Re0LoginError。"""
+def login_and_verify(username: str, password: str) -> tuple[str, dict]:
+    """同步登录（单并发排队），返回 (Cookie, 账号信息)，失败抛 Re0LoginError。"""
     username = str(username or "").strip()
     if not username or not password:
         raise Re0LoginError("请填写 Re0 用户名和密码")
     with _lock:
         future = _executor.submit(_login_flow, username, password)
         return future.result(timeout=LOGIN_TIMEOUT + 60)
+
+
+def login_cookie(username: str, password: str) -> str:
+    return login_and_verify(username, password)[0]

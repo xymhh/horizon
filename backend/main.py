@@ -2933,16 +2933,19 @@ async def channel_login(site: str, request: Request):
                 raise HTTPException(status_code=409, detail=hdhaven_login_error(result))
             else:
                 raise HTTPException(status_code=422, detail=hdhaven_login_error(result))
+    re0_info = None
     if site == "re0" and (str(body.get("re0_password") or "").strip() or not site_channels.re0_configured(params)):
         username = str(params.get("re0_username") or "").strip()
         password = str(params.get("re0_password") or "")
         if username and password:
             try:
-                cookie = await asyncio.to_thread(re0_login.login_cookie, username, password)
+                cookie, re0_info = await asyncio.to_thread(re0_login.login_and_verify, username, password)
             except RuntimeError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"re0_cookie": cookie})
             params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+    if re0_info is not None:
+        return {"ok": True, "site": site, **re0_info}
     try:
         info = await asyncio.to_thread(site_channels.verify_channel, site, params)
     except RuntimeError as exc:
