@@ -215,46 +215,45 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .tasks-screen .task-section-head span{color:var(--t-faint);font-size:12px}
 .task-sec-spacer{flex:1}
 .task-sec-act{color:var(--t-muted);font-size:12.5px;padding:6px 2px;min-height:32px;border:0;background:none;cursor:pointer}
-.tasks-screen .task-center-row{display:block;background:var(--t-card);border:1px solid var(--t-line);border-radius:18px;padding:13px 14px;margin-bottom:10px}
+.tasks-screen .task-center-row{display:flex;gap:10px;align-items:flex-start;background:var(--t-card);border:1px solid var(--t-line);border-radius:14px;padding:9px 11px;margin-bottom:8px}
 .tasks-screen .task-center-row.failed{background:var(--t-card)}
-.task-row-main{display:flex;gap:12px;align-items:center}
-.tasks-screen .task-center-poster{width:46px;height:64px;border-radius:9px}
+.task-row-head{display:flex;gap:6px;align-items:center;min-width:0}.tasks-screen .task-center-main{flex:1;min-width:0}
+.tasks-screen .task-center-poster{width:40px;height:56px;border-radius:7px;flex:none}
 .tasks-screen .task-center-poster.group-poster{width:40px;height:56px}
-.task-center-title{font-size:15.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.task-center-title{flex:1;min-width:0;font-size:13.5px;font-weight:700;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .task-ep{color:var(--t-amber);font-weight:900}
 .task-ep.up{color:var(--t-green)}.task-ep.fail{color:var(--t-red)}
-.tasks-screen .task-center-meta{color:var(--t-muted);font-size:12.5px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
-.task-pct{font-size:17px;font-weight:900;text-align:right;line-height:1.1;flex:0 0 auto}
-.task-pct small{display:block;font-size:11px;color:var(--t-faint);font-weight:500;margin-top:2px;white-space:nowrap}
-.task-row-actions{display:flex;flex-direction:column;gap:2px;flex:0 0 auto}
-.task-mini-btn{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;color:var(--t-muted);border:0;background:none;cursor:pointer}
+.tasks-screen .task-center-meta{color:var(--t-muted);font-size:11px;margin-top:1px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.task-pct{font-size:14px;font-weight:900;text-align:right;line-height:1.1;flex:0 0 auto}
+.task-row-actions{display:flex;flex-direction:row;gap:0;flex:0 0 auto;margin:-4px -4px -4px 0}
+.task-mini-btn{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--t-muted);border:0;background:none;cursor:pointer}
 .task-mini-btn:active{background:var(--t-card2)}
-.task-mini-btn svg{width:16px;height:16px}
+.task-mini-btn svg{width:14px;height:14px}
 .task-mini-btn.danger:active{color:var(--t-red)}
 .task-mini-btn.spacer{cursor:default}
-.task-bar{height:6px;border-radius:99px;background:rgba(255,255,255,.08);margin-top:12px;overflow:hidden}
+.task-bar{height:5px;border-radius:99px;background:rgba(255,255,255,.08);margin-top:6px;overflow:hidden}
 .task-bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#e8930c,var(--t-amber));transition:width .9s linear}
 .task-bar.green i{background:linear-gradient(90deg,#10b981,var(--t-green))}
 .task-center-row.paused .task-bar i{background:#4b5568}
-.task-bar-meta{display:flex;justify-content:space-between;color:var(--t-muted);font-size:12px;margin-top:7px}
+.task-bar-meta{display:flex;justify-content:space-between;color:var(--t-muted);font-size:11px;margin-top:4px;line-height:1.35}
 .task-speed{color:var(--t-amber);font-weight:700}
 .task-speed.green{color:var(--t-green)}
 .task-center-row.paused .task-speed{color:var(--t-muted)}
 .tasks-screen .task-fold{background:var(--t-card);border:1px solid var(--t-line);border-radius:18px;margin-bottom:10px;overflow:hidden}
-.tasks-screen .task-fold-head{padding:12px 14px;gap:12px}
-.tasks-screen .task-fold-copy b{font-size:15px;font-weight:700}
-.tasks-screen .task-fold-copy small{color:var(--t-muted);font-size:12.5px;margin-top:3px}
+.tasks-screen .task-fold-head{padding:9px 11px;gap:10px}
+.tasks-screen .task-fold-copy b{font-size:13.5px;font-weight:700}
+.tasks-screen .task-fold-copy small{color:var(--t-muted);font-size:11px;margin-top:1px}
 .tasks-screen .task-fold-body{border-top:1px solid var(--t-line);background:transparent;padding:12px 14px 14px}
 .tasks-screen .task-ep-chips{padding:0}
 .tasks-screen .task-fold-actions{padding:0;margin-top:13px}
 .tasks-screen .task-fold-actions button{height:38px;border:0;border-radius:11px;font-size:13.5px;font-weight:700;background:rgba(255,255,255,.06);color:#c9d1de}
 .tasks-screen .task-fold-actions button:last-child{color:var(--t-red);background:rgba(251,113,133,.12)}
-.task-fail-reason{display:flex;gap:8px;align-items:flex-start;background:rgba(251,113,133,.12);border-radius:12px;padding:10px 12px;margin-top:12px;font-size:13px;line-height:1.6;color:#fecdd3;overflow-wrap:anywhere}
+.task-fail-reason{display:flex;gap:6px;align-items:flex-start;background:rgba(251,113,133,.12);border-radius:9px;padding:6px 8px;margin-top:6px;font-size:11.5px;line-height:1.45;color:#fecdd3;overflow-wrap:anywhere}
 .task-fail-reason svg{width:16px;height:16px;flex:0 0 auto;margin-top:2px;color:var(--t-red)}
-.task-fail-actions{display:flex;gap:8px;margin-top:11px}
-.task-fail-retry{flex:1;height:40px;border-radius:11px;border:0;background:var(--t-amber);color:#1a1205;font-size:14px;font-weight:900;cursor:pointer}
-.task-fail-del{width:88px;height:40px;border-radius:11px;border:0;background:rgba(255,255,255,.06);color:var(--t-muted);font-size:14px;font-weight:700;cursor:pointer}
-@media(max-width:520px){.tasks-screen .task-center-row{padding:13px 14px}.tasks-screen .task-center-poster{width:46px;height:64px}}
+.task-fail-actions{display:flex;gap:6px;margin-top:6px}
+.task-fail-retry{flex:1;height:32px;border-radius:9px;border:0;background:var(--t-amber);color:#1a1205;font-size:12.5px;font-weight:900;cursor:pointer}
+.task-fail-del{width:72px;height:32px;border-radius:9px;border:0;background:rgba(255,255,255,.06);color:var(--t-muted);font-size:12.5px;font-weight:700;cursor:pointer}
+@media(max-width:520px){.tasks-screen .task-center-row{padding:9px 11px}.tasks-screen .task-center-poster{width:40px;height:56px}}
 /* 频道监控页(设计稿:总览+页签+按日分组) */
 .channel-overview{background:linear-gradient(160deg,#171e29,#121722);border:1px solid var(--line);border-radius:18px;padding:14px 16px 12px;margin-bottom:14px}
 .channel-ov-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px}

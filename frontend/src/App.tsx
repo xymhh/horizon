@@ -663,33 +663,32 @@ const TaskCenterRow = memo(function TaskCenterRow({item,busy,onAction}:{item:Row
       : [item.year, item._source].filter(Boolean).join(" · ");
   const del = () => { if (window.confirm(`删除「${item.title || item.name || "所选任务"}」及关联的本地下载文件？`)) void onAction("delete", [String(item.task_id || item.gopeed_task_id || item.id)], true); };
   return <article className={`task-center-row${failed ? " failed" : ""}${paused ? " paused" : ""}`}>
-    <div className="task-row-main">
-      <div className="task-center-poster">{item.poster_url ? <img src={item.poster_url} alt={`${item.title || "影视"}海报`} loading="lazy" /> : <Film aria-hidden="true" />}</div>
-      <div className="task-center-main">
+    <div className="task-center-poster">{item.poster_url ? <img src={item.poster_url} alt={`${item.title || "影视"}海报`} loading="lazy" /> : <Film aria-hidden="true" />}</div>
+    <div className="task-center-main">
+      <div className="task-row-head">
         <div className="task-center-title" title={item.title || "未命名任务"}>{item.title || "未命名任务"}{episode && <span className={`task-ep${uploading ? " up" : ""}${failed ? " fail" : ""}`}> {episode}</span>}</div>
-        <div className="task-center-meta">{meta || (failed ? "任务失败" : "—")}</div>
+        {active && <div className="task-pct">{progress}%</div>}
+        {!failed && <div className="task-row-actions">
+          {item.gopeed_task_id && status === "downloading" && <button type="button" className="task-mini-btn" disabled={busy} aria-label={`暂停${item.title || "下载"}`} onClick={()=>void onAction("pause",[String(item.gopeed_task_id)])}><Pause/></button>}
+          {item.gopeed_task_id && (paused || status === "pending_download") && <button type="button" className="task-mini-btn" disabled={busy} aria-label={`启动${item.title || "下载"}`} onClick={()=>void onAction("continue",[String(item.gopeed_task_id)])}><Play/></button>}
+          <button type="button" className="task-mini-btn danger" disabled={busy} aria-label={`删除${item.title || "任务"}`} onClick={del}><Trash2/></button>
+        </div>}
       </div>
-      {active && <div className="task-pct">{progress}%{etaText(item) && <small>{etaText(item)}</small>}</div>}
-      {!failed && <div className="task-row-actions">
-        {item.gopeed_task_id && status === "downloading" && <button type="button" className="task-mini-btn" disabled={busy} aria-label={`暂停${item.title || "下载"}`} onClick={()=>void onAction("pause",[String(item.gopeed_task_id)])}><Pause/></button>}
-        {item.gopeed_task_id && (paused || status === "pending_download") && <button type="button" className="task-mini-btn" disabled={busy} aria-label={`启动${item.title || "下载"}`} onClick={()=>void onAction("continue",[String(item.gopeed_task_id)])}><Play/></button>}
-        {!item.gopeed_task_id && active && <span className="task-mini-btn spacer"/>}
-        <button type="button" className="task-mini-btn danger" disabled={busy} aria-label={`删除${item.title || "任务"}`} onClick={del}><Trash2/></button>
-      </div>}
+      <div className="task-center-meta">{meta || (failed ? "任务失败" : "—")}{active && etaText(item) ? ` · ${etaText(item)}` : ""}</div>
+      {active && <>
+        <div className={`task-bar${uploading ? " green" : ""}`}><i style={{width:`${progress}%`}}/></div>
+        <div className="task-bar-meta"><span>{gbText(done)} / {gbText(item.total_size || item.size)} GB</span><span className={`task-speed${uploading ? " green" : ""}`}>{paused ? "已暂停" : `${uploading ? "↑" : "↓"} ${speedText(item.speed)}`}</span></div>
+      </>}
+      {status === "pending_download" && <div className="task-bar-meta"><span>{size(item.total_size || item.size)}</span><span>等待下载槽位</span></div>}
+      {status === "pending_upload" && <div className="task-bar-meta"><span>{size(item.total_size || item.size)}</span><span>等待上传槽位</span></div>}
+      {failed && <>
+        <div className="task-fail-reason"><CircleAlert/><div>{item.error || "任务失败"}</div></div>
+        <div className="task-fail-actions">
+          <button type="button" className="task-fail-retry" disabled={busy} onClick={()=>void onAction("retry",[String(item.task_id || item.gopeed_task_id || item.id)])}>重试</button>
+          <button type="button" className="task-fail-del" disabled={busy} onClick={del}>删除</button>
+        </div>
+      </>}
     </div>
-    {active && <>
-      <div className={`task-bar${uploading ? " green" : ""}`}><i style={{width:`${progress}%`}}/></div>
-      <div className="task-bar-meta"><span>{gbText(done)} / {gbText(item.total_size || item.size)} GB</span><span className={`task-speed${uploading ? " green" : ""}`}>{paused ? "已暂停" : `${uploading ? "↑" : "↓"} ${speedText(item.speed)}`}</span></div>
-    </>}
-    {status === "pending_download" && <div className="task-bar-meta"><span>{size(item.total_size || item.size)}</span><span>等待下载槽位</span></div>}
-    {status === "pending_upload" && <div className="task-bar-meta"><span>{size(item.total_size || item.size)}</span><span>等待上传槽位</span></div>}
-    {failed && <>
-      <div className="task-fail-reason"><CircleAlert/><div>{item.error || "任务失败"}</div></div>
-      <div className="task-fail-actions">
-        <button type="button" className="task-fail-retry" disabled={busy} onClick={()=>void onAction("retry",[String(item.task_id || item.gopeed_task_id || item.id)])}>重试</button>
-        <button type="button" className="task-fail-del" disabled={busy} onClick={del}>删除</button>
-      </div>
-    </>}
   </article>;
 });
 function statusText(value:string){return ({downloading:"下载中",uploading:"上传中",pending_download:"排队下载",pending_upload:"排队上传",waiting:"待确认",done:"已完成",failed:"失败"} as Record<string,string>)[value]||value;}
