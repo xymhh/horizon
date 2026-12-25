@@ -277,7 +277,7 @@ class ManualInboxTests(unittest.TestCase):
         from fastapi.testclient import TestClient
         import backend.main as main
 
-        async def fake_ttd_request(method, path, payload=None):
+        async def fake_ttd_request(method, path, payload=None, timeout=12):
             if method == "PUT":
                 self.assertEqual(payload["params"]["subscription_whitelist"], "星际变种")
                 return {"params": payload["params"]}

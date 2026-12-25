@@ -27,7 +27,7 @@ class Re0ApiTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_re0_status_reads_existing_ttd_authorization(self):
-        async def fake_ttd(method, path, payload=None):
+        async def fake_ttd(method, path, payload=None, timeout=12):
             self.assertEqual((method, path), ("GET", "/api/re0/status"))
             return {"account": {"authorized": True}}
 
@@ -44,7 +44,7 @@ class Re0ApiTests(unittest.TestCase):
         calls = []
         failed = False
 
-        async def fake_ttd(method, path, payload=None):
+        async def fake_ttd(method, path, payload=None, timeout=12):
             nonlocal failed
             if method == "GET":
                 return {"params": {"folder": "x"}}
@@ -79,7 +79,7 @@ class Re0ApiTests(unittest.TestCase):
         main.CHANNEL_DB = ChannelDatabase(path)
         calls = []
 
-        async def fake_ttd(method, endpoint, payload=None):
+        async def fake_ttd(method, endpoint, payload=None, timeout=12):
             calls.append((method, endpoint, payload))
             return {"jobs": [{"id": "job-42", "request_key": "0123456789abcdef0123456789abcdef", "status": "running"}]}
 
@@ -99,7 +99,7 @@ class Re0ApiTests(unittest.TestCase):
         main.CHANNEL_DB = ChannelDatabase(path)
         main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "0123456789abcdef0123456789abcdef")
         calls = []
-        async def fake_ttd(method, endpoint, payload=None):
+        async def fake_ttd(method, endpoint, payload=None, timeout=12):
             calls.append((method, endpoint, payload))
             if method == "GET" and endpoint.endswith("/jobs?request_key=0123456789abcdef0123456789abcdef"):
                 return {"jobs": []}
@@ -157,7 +157,7 @@ class Re0ApiTests(unittest.TestCase):
         main.CHANNEL_DB = ChannelDatabase(path)
         main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "legacy-key-with-invalid-format")
         calls = []
-        async def fake_ttd(method, endpoint, payload=None):
+        async def fake_ttd(method, endpoint, payload=None, timeout=12):
             calls.append((method, endpoint, payload))
             return {"jobs": []}
         try:
@@ -175,7 +175,7 @@ class Re0ApiTests(unittest.TestCase):
         main.CHANNEL_DB = ChannelDatabase(path)
         main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "legacy-key-with-invalid-format")
         calls = []
-        async def fake_ttd(method, endpoint, payload=None):
+        async def fake_ttd(method, endpoint, payload=None, timeout=12):
             calls.append((method, endpoint, payload))
             return {"params": {"folder": "x"}} if method == "GET" else {"job_id": "new-job"}
         try:
@@ -191,7 +191,7 @@ class Re0ApiTests(unittest.TestCase):
         from backend.channel_db import ChannelDatabase
         old_db = main.CHANNEL_DB
         main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "plugin-write-fail.sqlite")
-        async def fake_ttd(method, path, payload=None):
+        async def fake_ttd(method, path, payload=None, timeout=12):
             return {"params": {"folder": "x"}} if method == "GET" else self.fail("must not submit")
         try:
             with patch.object(main.CHANNEL_DB, "reserve_ttd_plugin_run", side_effect=OSError("disk full")), patch.object(main, "ttd_request", fake_ttd):
@@ -204,7 +204,7 @@ class Re0ApiTests(unittest.TestCase):
     def test_search_uses_tmdb_and_re0_source_without_mutation(self):
         calls = []
 
-        async def fake_ttd(method, path, payload=None):
+        async def fake_ttd(method, path, payload=None, timeout=12):
             calls.append((method, path, payload))
             return {"resources": [{
                 "candidate_item_id": "candidate-1", "slug": "share-1", "title": "雪中悍刀行 S01E01-E08",
@@ -222,7 +222,7 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual((item["source"], item["provider"], item["episode_range"], item["size"], item["points"]), ("re0", "115", "E01-E08", 1234, 0))
 
     def test_real_ttd_shape_unlock_points_and_size_string(self):
-        async def fake_ttd(method, path, payload=None):
+        async def fake_ttd(method, path, payload=None, timeout=12):
             return {"data": {"errors": [], "items": [{
                 "title": "凡人修仙传 (2020)", "remark": "S01E01-E202 4K WEB-DL",
                 "episode": {"source_text": "S01E01-E202"}, "size": "421.36GB",
@@ -249,8 +249,8 @@ class Re0ApiTests(unittest.TestCase):
     def test_transfer_rejects_paid_by_default_and_caps_free_at_zero_points(self):
         calls = []
 
-        async def fake_ttd(method, path, payload=None):
-            calls.append((method, path, payload))
+        async def fake_ttd(method, path, payload=None, timeout=12):
+            calls.append((method, path, payload, timeout))
             return {"ok": True, "message": "accepted"}
 
         paid = {"resource": {"id": "candidate-2", "candidate_item_id": "candidate-2", "title": "付费资源", "points": 5, "source": "hdhive"}}
@@ -265,11 +265,13 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual(calls[0][2]["source"], "re0")
         self.assertTrue(calls[0][2]["enforce_points_limit"])
         self.assertEqual(calls[0][2]["max_points"], 0)
+        # 解锁+115保存远超普通接口12秒，转存必须给长超时，否则误报502
+        self.assertEqual(calls[0][3], 95)
 
     def test_confirmed_paid_transfer_sends_explicit_point_cap(self):
         calls = []
 
-        async def fake_ttd(method, path, payload=None):
+        async def fake_ttd(method, path, payload=None, timeout=12):
             calls.append(payload)
             return {"ok": True}
 
@@ -285,7 +287,7 @@ class Re0ApiTests(unittest.TestCase):
         }
         calls = []
 
-        async def fake_ttd(method, path, payload=None):
+        async def fake_ttd(method, path, payload=None, timeout=12):
             calls.append((method, path, payload))
             return responses[payload["tmdb_id"]]
 
@@ -300,7 +302,7 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual([call[2]["tmdb_id"] for call in calls], [64840, 224839])
 
     def test_upstream_502_is_logged_and_returned_as_explicit_unavailable_empty_result(self):
-        async def fail_ttd(method, path, payload=None):
+        async def fail_ttd(method, path, payload=None, timeout=12):
             raise main.HTTPException(status_code=502, detail="TTD POST /api/media/resources/search 返回 HTTP 502: provider busy")
 
         with patch.object(main, "ttd_request", fail_ttd), self.assertLogs(level="WARNING") as logs:

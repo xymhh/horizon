@@ -173,14 +173,16 @@ def sanitize_ttd_response_for_log(value: str, limit: int = 1600) -> str:
     return text[:limit] + ("…" if len(text) > limit else "")
 
 
-async def ttd_request(method: str, path: str, payload: Any = None) -> Any:
+async def ttd_request(method: str, path: str, payload: Any = None, timeout: float = 12) -> Any:
     headers = {"X-Toolbox-Request": "1"}
     if TTD_API_TOKEN:
         headers["Authorization"] = f"Bearer {TTD_API_TOKEN}"
     elif not (TTD_USERNAME and TTD_PASSWORD):
         raise HTTPException(status_code=503, detail="尚未配置 ttd 连接")
     try:
-        async with httpx.AsyncClient(timeout=12, cookies=_ttd_cookies) as client:
+        # Re0 搜索/转存要等上游解锁和 115 保存，远超普通接口的 12 秒，
+        # 调用方按接口传更长的读超时；连接超时保持短，TTD 挂了能快速报错。
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=5), cookies=_ttd_cookies) as client:
             if not TTD_API_TOKEN and not _ttd_cookies:
                 login_body = {"username": TTD_USERNAME}
                 login_body["pass" + "word"] = TTD_PASSWORD
@@ -229,6 +231,13 @@ async def ttd_request(method: str, path: str, payload: Any = None) -> Any:
             raise HTTPException(status_code=502, detail=f"TTD {method.upper()} {path} 返回非 JSON 响应: {response_excerpt or '无响应正文'}") from exc
     except HTTPException:
         raise
+    except httpx.TimeoutException as exc:
+        logging.error("TTD API transport_error method=%s path=%s error_type=%s timeout=%s", method.upper(), path, type(exc).__name__, timeout)
+        if path.endswith("/resources/transfer"):
+            detail = "转存等了太久还没结果，TTD 可能仍在处理。先别重复点（防重复扣积分），过一会儿看 115 转存目录或刷新详情确认。"
+        else:
+            detail = f"TTD {method.upper()} {path} 响应超时（{timeout:g} 秒），稍后再试"
+        raise HTTPException(status_code=502, detail=detail) from exc
     except httpx.HTTPError as exc:
         logging.error("TTD API transport_error method=%s path=%s error_type=%s", method.upper(), path, type(exc).__name__)
         raise HTTPException(status_code=502, detail=f"无法连接 TTD {method.upper()} {path}（{type(exc).__name__}）") from exc
@@ -3089,7 +3098,7 @@ async def re0_resource_search(request: Request):
         "aliases": body.get("aliases") if isinstance(body.get("aliases"), list) else [],
     }
     try:
-        payload = await ttd_request("POST", "/api/media/resources/search", search_payload)
+        payload = await ttd_request("POST", "/api/media/resources/search", search_payload, timeout=60)
     except HTTPException as exc:
         # Keep this read-only UI endpoint usable if a provider is temporarily unavailable.
         # The error remains explicit so it cannot be confused with a successful empty search.
@@ -3132,7 +3141,9 @@ async def re0_resource_transfer(request: Request):
             "max_points": points if paid_required and allow_paid else 0,
         }.items() if value is not None and value != ""
     }
-    result = await ttd_request("POST", "/api/media/resources/transfer", payload)
+    # 解锁 + 115 保存常超过 12 秒（实测无效 slug 都要 7 秒），给足 95 秒；
+    # 再长会被 Cloudflare 隧道先掐断，超时提示里已提醒别重复点。
+    result = await ttd_request("POST", "/api/media/resources/transfer", payload, timeout=95)
     if isinstance(result, dict) and (result.get("ok") is False or result.get("success") is False):
         raise HTTPException(status_code=502, detail=str(result.get("message") or result.get("error") or "TTD 未接受该转存请求"))
     return {"ok": True, "result": result}
