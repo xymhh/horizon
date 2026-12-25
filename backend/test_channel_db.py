@@ -23,6 +23,24 @@ class ChannelDatabaseTests(unittest.TestCase):
             self.assertTrue(db.delete_message("channel", 20))
             self.assertEqual(db.list_messages("channel", page=1, page_size=100)[1], 20)
 
+    def test_channel_page_tabs_and_cross_channel_dedupe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = ChannelDatabase(Path(folder) / "messages.db")
+            base = {"date": "2026-12-25T00:00:00+00:00", "text": "", "link_type": "quark", "media_type": "tv"}
+            db.upsert_message("a", {**base, "id": 1, "title": "凡人修仙传 更205集", "link": "https://pan.quark.cn/s/x", "matched_title": "凡人修仙传", "tmdb_id": 106449})
+            db.upsert_message("b", {**base, "id": 2, "title": "凡人修仙传 (2020) 更205集", "link": "https://pan.quark.cn/s/y", "matched_title": "凡人修仙传", "tmdb_id": 106449})
+            db.upsert_message("a", {**base, "id": 3, "title": "新剧 更03集", "link": "https://pan.quark.cn/s/z", "matched_title": "新剧", "tmdb_id": 999})
+            db.upsert_message("a", {**base, "id": 4, "title": "没匹配 更01集", "link": "https://pan.quark.cn/s/w", "media_type": None})
+            matched = db.list_channel_page(["a", "b"], "matched", subscribed_ids={106449}, today_start="2026-12-24T16:00:00+00:00")
+            self.assertEqual(matched["total"], 2)  # 同一集两频道折成一条
+            fanren = next(i for i in matched["items"] if i["tmdb_id"] == 106449)
+            self.assertEqual(len(fanren["sources"]), 2)
+            self.assertTrue(fanren["subscribed"])
+            self.assertEqual(matched["counts"], {"matched": 3, "transferable": 1, "processed": 0, "unmatched": 1})
+            self.assertEqual(matched["today"]["unmatched"], 1)
+            self.assertEqual(db.list_channel_page(["a", "b"], "transferable", subscribed_ids={106449})["total"], 1)
+            self.assertEqual(db.list_channel_page(["a", "b"], "unmatched")["total"], 1)
+
     def test_invalid_link_is_not_listed_after_delete(self):
         with tempfile.TemporaryDirectory() as folder:
             db = ChannelDatabase(Path(folder) / "messages.db")

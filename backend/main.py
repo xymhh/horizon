@@ -1644,7 +1644,7 @@ async def channel_auto_transfer_worker() -> None:
             state = await asyncio.to_thread(read_phase1_state)
             settings = await get_settings_data()
             channel_ids = parse_channel_list(settings.get("monitor_channels"))
-            if channel_ids:
+            if channel_ids and settings.get("enable_channel_monitor", True):
                 cursors = {channel_id: int(CHANNEL_DB.get_sync(channel_id).get("newest_message_id") or 0) for channel_id in channel_ids}
                 await sync_channel_database(channel_ids)
                 if initialized and auto_transfer_enabled(state):
@@ -3984,17 +3984,75 @@ def ensure_unmatched_tmdb_backfill() -> None:
 
 
 @app.get("/api/channel-messages")
-async def channel_messages(request: Request, channel_id: str = "", page: int = 1, page_size: int = 20, q: str = ""):
+async def channel_messages(request: Request, channel_id: str = "all", page: int = 1, page_size: int = 20, q: str = "", tab: str = "matched"):
     require_auth(request)
     channels_data = await get_channels_data()
     if not channel_id:
-        channel_id = next(iter(channels_data), "")
-    if not channel_id or channel_id not in channels_data:
-        return {"channel_id": channel_id, "items": [], "total": 0, "page": page, "page_size": page_size, "pages": 0, "sync": {}}
+        channel_id = "all"
+    if channel_id != "all" and channel_id not in channels_data:
+        return {"channel_id": channel_id, "tab": tab, "items": [], "total": 0, "page": page, "page_size": page_size, "pages": 0, "sync": {}, "counts": {}, "overview": {}}
     ensure_channel_db_sync(list(channels_data.keys()))
-    items, total = await asyncio.to_thread(CHANNEL_DB.list_messages, channel_id, page, page_size, q)
-    sync = await asyncio.to_thread(CHANNEL_DB.get_sync, channel_id)
-    return {"channel_id": channel_id, "items": items, "total": total, "page": max(1, page), "page_size": max(1, min(page_size, 100)), "pages": (total + max(1, min(page_size, 100)) - 1) // max(1, min(page_size, 100)), "sync": sync}
+    channel_ids = list(channels_data.keys()) if channel_id == "all" else [channel_id]
+    settings = await get_settings_data()
+    _, subscriptions = await load_canonical_subscriptions(settings)
+    subscribed_ids = {int(e.get("tmdb_id") or 0) for e in subscriptions if int(e.get("tmdb_id") or 0) > 0}
+    phase_state = await asyncio.to_thread(read_phase1_state)
+    ignored_keys = {str(x) for x in phase_state.get("ignored", [])}
+    # 今日按 Asia/Shanghai 切日,消息 date 是 UTC isoformat。
+    now_shanghai = datetime.now(timezone(timedelta(hours=8)))
+    today_start = now_shanghai.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
+    result = await asyncio.to_thread(
+        CHANNEL_DB.list_channel_page, channel_ids, tab, page, page_size, q,
+        subscribed_ids, ignored_keys, today_start,
+    )
+    syncs = [await asyncio.to_thread(CHANNEL_DB.get_sync, cid) for cid in channel_ids]
+    last_check = max((str(s.get("last_sync_at") or "") for s in syncs), default="")
+    sync = syncs[0] if len(syncs) == 1 else {
+        "stored_count": sum(int(s.get("stored_count") or 0) for s in syncs),
+        "backfill_complete": all(s.get("backfill_complete") for s in syncs) if syncs else False,
+        "last_sync_at": last_check or None,
+        "last_error": next((str(s.get("last_error")) for s in syncs if s.get("last_error")), ""),
+    }
+    size = max(1, min(page_size, 100))
+    total = int(result["total"])
+    overview = {
+        "monitoring": bool(settings.get("enable_channel_monitor", True)),
+        "auto_transfer": auto_transfer_enabled(phase_state),
+        "interval_seconds": 300,
+        "last_check_at": last_check or None,
+        "today": result.get("today") or {},
+    }
+    return {"channel_id": channel_id, "tab": tab, "items": result["items"], "total": total,
+            "page": max(1, page), "page_size": size, "pages": (total + size - 1) // size,
+            "sync": sync, "counts": result.get("counts") or {}, "overview": overview}
+
+
+_CHANNEL_CHECK_TASK: asyncio.Task | None = None
+
+
+async def _channel_immediate_check() -> None:
+    settings = await get_settings_data()
+    channel_ids = parse_channel_list(settings.get("monitor_channels"))
+    if not channel_ids:
+        return
+    cursors = {cid: int(CHANNEL_DB.get_sync(cid).get("newest_message_id") or 0) for cid in channel_ids}
+    await sync_channel_database(channel_ids)
+    state = await asyncio.to_thread(read_phase1_state)
+    if auto_transfer_enabled(state):
+        rows: list[dict[str, Any]] = []
+        for cid, cursor in cursors.items():
+            rows.extend(await asyncio.to_thread(CHANNEL_DB.list_messages_after, cid, cursor, 200))
+        await auto_transfer_channel_rows(rows)
+
+
+@app.post("/api/channel-monitor/check")
+async def channel_monitor_check(request: Request):
+    require_auth(request)
+    global _CHANNEL_CHECK_TASK
+    if _CHANNEL_CHECK_TASK is not None and not _CHANNEL_CHECK_TASK.done():
+        return {"ok": True, "status": "running", "message": "正在检查频道"}
+    _CHANNEL_CHECK_TASK = asyncio.create_task(_channel_immediate_check())
+    return {"ok": True, "status": "started", "message": "已开始检查频道"}
 
 
 @app.get("/rss.xml")
@@ -4184,6 +4242,13 @@ async def channel_actions(request: Request):
         title = str(body.get("title") or "").strip()
         tmdb_id = body.get("tmdb_id")
         media_type = str(body.get("media_type") or "")
+        if isinstance(tmdb_id, int) and media_type in {"movie", "tv"} and not title:
+            # 手动绑定:只填 TMDB 编号,标题海报从 TMDB 读。
+            candidate = await candidate_from_tmdb_id(tmdb_id, media_type, "https://image.tmdb.org/t/p")
+            if not candidate:
+                raise HTTPException(status_code=404, detail="TMDB 查不到这个编号,检查类型和编号")
+            body = {**body, **candidate}
+            title = str(candidate["title"])
         if not title or not isinstance(tmdb_id, int) or media_type not in {"movie", "tv"}:
             raise HTTPException(status_code=400, detail="重新匹配需要有效的 TMDB 结果")
         matched = {"title": title, "matched_title": title, "tmdb_id": tmdb_id, "media_type": media_type, "year": str(body.get("year") or ""), "poster_url": str(body.get("poster_url") or ""), "rating": body.get("rating")}

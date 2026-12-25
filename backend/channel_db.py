@@ -266,6 +266,142 @@ class ChannelDatabase:
             ).fetchall()
         return [{**dict(row), "id": row["message_id"]} for row in rows], total
 
+    @staticmethod
+    def _dedupe_key(row: dict[str, Any]) -> str:
+        """同一集多频道只留一条:已匹配按 TMDB+季集,未匹配按链接/标题。"""
+        title = str(row.get("title") or "")
+        tmdb_id = row.get("tmdb_id")
+        if tmdb_id:
+            season = 0
+            episode = 0
+            match = re.search(r"(?i)s(\d{1,2})\s*e(?:p)?(\d{1,4})", title)
+            if match:
+                season, episode = int(match.group(1)), int(match.group(2))
+            else:
+                season_match = re.search(r"第\s*(\d{1,2})\s*季", title)
+                if season_match:
+                    season = int(season_match.group(1))
+                for pattern in (r"(?:更新至|更至|更到|更)\s*(\d{1,4})\s*(?:集|话|話)?",
+                                r"第\s*(\d{1,4})\s*(?:集|话|話)",
+                                r"(?i)(?:ep|e)\s*(\d{1,4})(?!\d)"):
+                    ep_match = re.search(pattern, title)
+                    if ep_match:
+                        episode = int(ep_match.group(1))
+                        break
+            if episode:
+                return f"tmdb:{tmdb_id}:s{season}e{episode}"
+            return f"tmdb:{tmdb_id}:{normalize_search_name(title)}"
+        link = str(row.get("link") or "").strip()
+        return f"link:{link}" if link else f"title:{normalize_search_name(title)}"
+
+    def list_channel_page(
+        self,
+        channel_ids: list[str],
+        tab: str = "matched",
+        page: int = 1,
+        page_size: int = 20,
+        query: str = "",
+        subscribed_ids: set[int] | None = None,
+        ignored_keys: set[str] | None = None,
+        today_start: str = "",
+    ) -> dict[str, Any]:
+        """频道页:页签过滤 + 全部频道合并去重 + 总览计数。
+
+        页签:matched 已匹配 / transferable 可手动转存(已匹配未订阅未处理)
+        / processed 已处理(已有任务或已忽略) / unmatched 未匹配。
+        """
+        subscribed_ids = subscribed_ids or set()
+        ignored_keys = ignored_keys or set()
+        page = max(1, page)
+        page_size = max(1, min(page_size, 100))
+        if tab not in {"matched", "transferable", "processed", "unmatched"}:
+            tab = "matched"
+        if not channel_ids:
+            return {"items": [], "total": 0, "counts": {}, "today": {}}
+        placeholders = ",".join("?" for _ in channel_ids)
+        base = f"m.channel_id IN ({placeholders}) AND m.link_status != 'invalid'"
+        args: list[Any] = [str(c) for c in channel_ids]
+        if query.strip():
+            base += " AND (m.title LIKE ? OR m.matched_title LIKE ? OR m.text LIKE ?)"
+            needle = f"%{query.strip()}%"
+            args.extend([needle, needle, needle])
+        processed_sql = (
+            "EXISTS (SELECT 1 FROM media_transfer_tasks t "
+            "WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id)"
+        )
+        matched_sql = "m.tmdb_id IS NOT NULL AND m.matched_title IS NOT NULL AND trim(m.matched_title) != ''"
+        sub_args: list[Any] = []
+        if subscribed_ids:
+            sub_placeholders = ",".join("?" for _ in subscribed_ids)
+            subscribed_sql = f"m.tmdb_id IN ({sub_placeholders})"
+            sub_args = sorted(subscribed_ids)
+        else:
+            subscribed_sql = "0"
+        tab_sql = {
+            "matched": matched_sql,
+            "transferable": f"{matched_sql} AND NOT ({subscribed_sql}) AND NOT {processed_sql}",
+            "processed": processed_sql,
+            "unmatched": "m.tmdb_id IS NULL",
+        }
+        with self._lock, self.connect() as db:
+            counts: dict[str, int] = {}
+            for name, condition in tab_sql.items():
+                extra = sub_args if name == "transferable" else []
+                counts[name] = int(db.execute(
+                    f"SELECT COUNT(*) FROM channel_messages m WHERE {base} AND ({condition})",
+                    [*args, *extra],
+                ).fetchone()[0])
+            today: dict[str, int] = {}
+            if today_start:
+                today_base = f"{base} AND COALESCE(m.date,'') >= ?"
+                today_args = [*args, today_start]
+                today["matched"] = int(db.execute(
+                    f"SELECT COUNT(*) FROM channel_messages m WHERE {today_base} AND ({matched_sql})", today_args).fetchone()[0])
+                today["transferable"] = int(db.execute(
+                    f"SELECT COUNT(*) FROM channel_messages m WHERE {today_base} AND ({tab_sql['transferable']})",
+                    [*today_args, *sub_args]).fetchone()[0])
+                today["unmatched"] = int(db.execute(
+                    f"SELECT COUNT(*) FROM channel_messages m WHERE {today_base} AND m.tmdb_id IS NULL", today_args).fetchone()[0])
+                today["auto_queued"] = int(db.execute(
+                    f"SELECT COUNT(DISTINCT m.channel_id || ':' || m.message_id) FROM channel_messages m "
+                    f"JOIN media_transfer_tasks t ON t.channel_id=m.channel_id AND t.message_id=m.message_id "
+                    f"WHERE {today_base} AND t.source='auto'", today_args).fetchone()[0])
+            extra = sub_args if tab == "transferable" else []
+            rows = db.execute(
+                f"SELECT m.*, s.title AS channel_title, {processed_sql} AS processed "
+                f"FROM channel_messages m LEFT JOIN channel_sync_state s ON s.channel_id=m.channel_id "
+                f"WHERE {base} AND ({tab_sql[tab]}) "
+                f"ORDER BY COALESCE(m.date,'') DESC, m.message_id DESC LIMIT 3000",
+                [*args, *extra],
+            ).fetchall()
+        deduped: list[dict[str, Any]] = []
+        by_key: dict[str, dict[str, Any]] = {}
+        for raw in rows:
+            item = dict(raw)
+            key = f"{item['channel_id']}:{item['message_id']}"
+            if key in ignored_keys and tab != "processed":
+                continue
+            dedupe_key = self._dedupe_key(item)
+            existing = by_key.get(dedupe_key)
+            source = {"channel_id": item["channel_id"], "channel_title": item.get("channel_title") or item["channel_id"], "message_id": item["message_id"]}
+            if existing is not None:
+                if all(s["channel_id"] != source["channel_id"] for s in existing["sources"]):
+                    existing["sources"].append(source)
+                continue
+            item["id"] = item["message_id"]
+            item["processed"] = bool(item.get("processed")) or key in ignored_keys
+            item["subscribed"] = int(item.get("tmdb_id") or 0) in subscribed_ids
+            item["sources"] = [source]
+            try:
+                item["match_candidates"] = json.loads(item.get("match_candidates") or "[]")
+            except (TypeError, json.JSONDecodeError):
+                item["match_candidates"] = []
+            by_key[dedupe_key] = item
+            deduped.append(item)
+        total = len(deduped) if len(rows) < 3000 else counts.get(tab, len(deduped))
+        start = (page - 1) * page_size
+        return {"items": deduped[start:start + page_size], "total": total, "counts": counts, "today": today}
+
     def get_title_tmdb_mapping(self, title: str) -> dict[str, Any] | None:
         with self._lock, self.connect() as db:
             row = db.execute("SELECT * FROM title_tmdb_mapping WHERE normalized_title=?", (normalize_search_name(title),)).fetchone()

@@ -254,3 +254,40 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .task-fail-retry{flex:1;height:40px;border-radius:11px;border:0;background:var(--t-amber);color:#1a1205;font-size:14px;font-weight:900;cursor:pointer}
 .task-fail-del{width:88px;height:40px;border-radius:11px;border:0;background:rgba(255,255,255,.06);color:var(--t-muted);font-size:14px;font-weight:700;cursor:pointer}
 @media(max-width:520px){.tasks-screen .task-center-row{padding:13px 14px}.tasks-screen .task-center-poster{width:46px;height:64px}}
+/* 频道监控页(设计稿:总览+页签+按日分组) */
+.channel-overview{background:linear-gradient(160deg,#171e29,#121722);border:1px solid var(--line);border-radius:18px;padding:14px 16px 12px;margin-bottom:14px}
+.channel-ov-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.channel-ov-dot{width:9px;height:9px;border-radius:50%;background:var(--muted)}
+.channel-ov-dot.on{background:var(--green);box-shadow:0 0 8px #4ade8066}
+.channel-ov-head>b{font-size:15px}
+.channel-ov-meta{color:var(--muted);font-size:11px;margin-right:auto}
+.channel-ov-btn{display:inline-flex;align-items:center;gap:5px;min-height:36px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel-raised);color:var(--text);font-size:12px;cursor:pointer}
+.channel-ov-btn svg{width:14px;height:14px}
+.channel-ov-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+.channel-ov-stats button{display:flex;flex-direction:column;align-items:center;gap:2px;border:0;background:transparent;color:var(--text);cursor:pointer;padding:2px 0}
+.channel-ov-stats button+button{border-left:1px solid var(--line)}
+.channel-ov-stats b{font-size:19px;font-variant-numeric:tabular-nums}
+.channel-ov-stats span{color:var(--muted);font-size:10px}
+.channel-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;padding:4px;border:1px solid var(--line);border-radius:14px;background:#11161f;margin-bottom:12px}
+.channel-tabs button{height:40px;border:0;border-radius:10px;background:transparent;color:var(--muted);font-size:14px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer}
+.channel-tabs button.active{background:#292f3a;color:var(--text)}
+.channel-tabs b{min-width:22px;padding:1px 5px;border-radius:99px;background:#303844;color:var(--muted);font-size:10px;font-variant-numeric:tabular-nums}
+.channel-tabs button.active b{background:var(--gold);color:#1b170e}
+.channel-search{margin-bottom:6px}
+.message-day{padding:14px 2px 6px;color:var(--muted);font-size:12px;font-weight:700}
+.message-tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px}
+.message-tags .tag{font-style:normal;font-size:10px;padding:2px 7px;border-radius:99px;background:#303844;color:var(--muted)}
+.message-tags .tag.auto{background:#14532d;color:#86efac}
+.message-tags .tag.manual{background:#3a2f14;color:var(--gold)}
+.message-tags .tag.bind{background:#3a2f14;color:var(--gold)}
+.message-transfer{flex:none;align-self:center;min-height:36px;padding:0 14px;border:0;border-radius:10px;background:var(--gold);color:#17130b;font-size:12px;font-weight:800;cursor:pointer}
+.message-transfer:disabled{opacity:.55}
+.channel-load-more{width:100%;min-height:42px;margin:14px 0}
+.bind-tmdb{margin:14px 0}
+.bind-row{display:flex;gap:8px;align-items:stretch}
+.bind-row input{flex:1;min-width:0}
+.bind-type{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.bind-type button{padding:0 12px;border:0;background:transparent;color:var(--muted);font-size:12px;cursor:pointer}
+.bind-type button.active{background:#292f3a;color:var(--text)}
+.channel-tabs button{white-space:nowrap;font-size:13px;gap:4px}
+.channel-tabs b{min-width:0}

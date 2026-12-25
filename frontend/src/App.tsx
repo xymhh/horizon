@@ -155,6 +155,13 @@ function App() {
   const [channelPages, setChannelPages] = useState(0);
   const [channelTotal, setChannelTotal] = useState(0);
   const [channelSync, setChannelSync] = useState<Row>({});
+  const [channelTab, setChannelTab] = useState<"matched" | "transferable" | "processed" | "unmatched">("matched");
+  const [channelCounts, setChannelCounts] = useState<Row>({});
+  const [channelOverview, setChannelOverview] = useState<Row>({});
+  const [channelQuery, setChannelQuery] = useState("");
+  const [channelLoading, setChannelLoading] = useState(false);
+  const [bindTmdbId, setBindTmdbId] = useState("");
+  const [bindMediaType, setBindMediaType] = useState<"tv" | "movie">("tv");
   const [taskError, setTaskError] = useState("");
   const [transferStates, setTransferStates] = useState<Record<string, string>>({});
 
@@ -188,7 +195,7 @@ function App() {
     } catch (e) { setSettingsError((e as Error).message); }
   }, []);
   const loadChannels = useCallback(async () => {
-    try { const data = await api("/channels"); setChannels(data || {}); setChannelId(current => current || Object.keys(data || {})[0] || ""); setChannelError(""); }
+    try { const data = await api("/channels"); setChannels(data || {}); setChannelId(current => current || "all"); setChannelError(""); }
     catch (e) { setChannelError((e as Error).message); }
   }, []);
   const loadExplore = useCallback(async () => {
@@ -236,13 +243,24 @@ function App() {
   }, [logged, screen, taskGroup, taskPage, loadQueues]);
   useEffect(() => { if (!logged || (exploreTab !== "movie" && exploreTab !== "tv")) return; const timer = window.setTimeout(() => void loadExplore(), search ? 300 : 0); return () => window.clearTimeout(timer); }, [logged, loadExplore, exploreTab, search]);
   useEffect(() => { if (!logged) return; if (exploreTab === "movie" || exploreTab === "tv") api(`/discover/genres?media_type=${exploreTab}`).then(x => setGenres(x.items || [])).catch(() => setGenres([])); else if (exploreTab === "calendar") void loadCalendar(); else void loadRankings(); }, [logged, exploreTab, loadCalendar, loadRankings]);
+  const loadChannelMessages = useCallback(async (page: number, append = false) => {
+    if (!channelId) return;
+    setChannelLoading(true);
+    try {
+      const data = await api(`/channel-messages?channel_id=${encodeURIComponent(channelId)}&tab=${channelTab}&page=${page}&page_size=20&q=${encodeURIComponent(channelQuery.trim())}`);
+      setMatchedMessages(current => append ? [...current, ...(data.items || [])] : (data.items || []));
+      setChannelPage(page);
+      setChannelPages(Number(data.pages || 0)); setChannelTotal(Number(data.total || 0));
+      setChannelSync(data.sync || {}); setChannelCounts(data.counts || {}); setChannelOverview(data.overview || {});
+      setChannelError("");
+    } catch (e) { setChannelError((e as Error).message); }
+    finally { setChannelLoading(false); }
+  }, [channelId, channelTab, channelQuery]);
   useEffect(() => {
-    if (!logged || !channelId) { setMatchedMessages([]); return; }
-    let active = true;
-    api(`/channel-messages?channel_id=${encodeURIComponent(channelId)}&page=${channelPage}&page_size=20`).then(data => { if (active) { setMatchedMessages(data.items || []); setChannelPages(Number(data.pages || 0)); setChannelTotal(Number(data.total || 0)); setChannelSync(data.sync || {}); setChannelError(""); } }).catch(e => { if (active) setChannelError((e as Error).message); });
-    return () => { active = false; };
-  }, [logged, channelId, channelPage]);
-  useEffect(() => { setChannelPage(1); }, [channelId]);
+    if (!logged || screen !== "channels" || !channelId) return;
+    const timer = window.setTimeout(() => void loadChannelMessages(1), channelQuery ? 300 : 0);
+    return () => window.clearTimeout(timer);
+  }, [logged, screen, loadChannelMessages, channelQuery]);
   useEffect(() => {
     const source = exploreTab === "subscribed" ? subscribed : items;
     const candidates = source.filter(x => (x.media_type === "tv" || !x.media_type) && x.tmdb_id).slice(0, 30);
@@ -372,11 +390,12 @@ function App() {
   }
   async function channelAction(action: "ignore" | "rematch" | "transfer", extra: Row = {}) {
     if (!message) return;
-    if (action === "transfer") { await queueChannelTransfer({ ...message, ...extra, channel_id: channelId }); return; }
+    const messageChannelId = String(message.channel_id || channelId);
+    if (action === "transfer") { await queueChannelTransfer({ ...message, ...extra, channel_id: messageChannelId }); void loadChannelMessages(1); return; }
     try {
-      const result = await api("/channel-actions", { method: "POST", body: JSON.stringify({ channel_id: channelId, message_id: message.id, action, ...extra }) });
-      if (action === "ignore") { setIgnored(x => [...x, String(message.id)]); setMessage(null); notify("已忽略此消息"); }
-      if (action === "rematch") { setMessage(null); setRematchResults([]); notify("TMDB 匹配已更新"); void api(`/channel-messages?channel_id=${encodeURIComponent(channelId)}`).then(data=>setMatchedMessages(data.items||[])); }
+      const result = await api("/channel-actions", { method: "POST", body: JSON.stringify({ channel_id: messageChannelId, message_id: message.message_id || message.id, action, ...extra }) });
+      if (action === "ignore") { setIgnored(x => [...x, `${messageChannelId}:${message.message_id || message.id}`]); setMessage(null); notify("已忽略此消息"); void loadChannelMessages(1); }
+      if (action === "rematch") { setMessage(null); setRematchResults([]); setBindTmdbId(""); notify("TMDB 匹配已更新"); void loadChannelMessages(1); }
     } catch (e) { notify((e as Error).message); }
   }
   async function channelActionForTaskMatch(item: Row, candidate: Row) {
@@ -385,7 +404,7 @@ function App() {
       const queued = await api("/channel-actions", { method: "POST", body: JSON.stringify({ channel_id: item.channel_id, message_id: item.message_id, action: "transfer", title: candidate.title }) });
       notify(queued.message || `已确认《${candidate.title}》${candidate.year ? `（${candidate.year}）` : ""}，正在下载`);
       void loadQueues();
-      if (channelId) void api(`/channel-messages?channel_id=${encodeURIComponent(channelId)}&page=${channelPage}`).then(data=>{setMatchedMessages(data.items||[]);setChannelTotal(Number(data.total||0));setChannelPages(Number(data.pages||0));}).catch(()=>{});
+      void loadChannelMessages(1);
     } catch (error) { notify((error as Error).message); }
   }
   async function transferResource(resource: Row) {
@@ -423,6 +442,22 @@ function App() {
     } catch (e) { notify((e as Error).message); }
     finally { setTaskActionBusy(false); }
   }, [taskActionBusy, loadQueues, notify]);
+  async function toggleChannelMonitor() {
+    const next = !(channelOverview.monitoring ?? settings.enable_channel_monitor);
+    try {
+      const result = await api("/settings", { method: "PUT", body: JSON.stringify({ ...settings, enable_channel_monitor: next }) });
+      setSettings(current => ({ ...current, ...result }));
+      setChannelOverview(current => ({ ...current, monitoring: next }));
+      notify(next ? "频道监控已继续" : "频道监控已暂停");
+    } catch (e) { notify((e as Error).message); }
+  }
+  async function checkChannelsNow() {
+    try {
+      const result = await api("/channel-monitor/check", { method: "POST" });
+      notify(result.message || "已开始检查频道");
+      window.setTimeout(() => void loadChannelMessages(1), 8000);
+    } catch (e) { notify((e as Error).message); }
+  }
   async function addSubscription(title: string) {
     try { await api("/subscriptions", { method: "POST", body: JSON.stringify({ title }) }); await loadSubscriptions(); notify("已加入订阅"); }
     catch (e) { notify((e as Error).message); }
@@ -432,7 +467,7 @@ function App() {
   const selectedView = selectedSource?.views?.find((x: Row) => x.id === rankView) || selectedSource?.views?.[0];
   const rankItems: Row[] = selectedView?.items || [];
   const channel = channels[channelId];
-  const visibleMessages = matchedMessages.filter((item: Row) => !ignored.includes(String(item.id)));
+  const visibleMessages = matchedMessages.filter((item: Row) => channelTab === "processed" || !ignored.includes(`${item.channel_id}:${item.message_id || item.id}`));
   const taskRows: Row[] = Array.isArray(taskData.items) ? taskData.items : [];
   const taskGroups: { id: TaskGroup; label: string; icon: typeof CloudDownload }[] = [
     { id: "download", label: "下载", icon: CloudDownload },
@@ -472,11 +507,29 @@ function App() {
         </> : <EmptyState title="还没有已订阅" detail="在电影、剧集或榜单详情里点订阅，按 TMDB 编号加入。" />}</>}
       </section>}
       {screen === "channels" && <section className="channel-screen">
-        <div className="channel-select-wrap"><button className="channel-select" aria-expanded={channelMenu} onClick={()=>setChannelMenu(x=>!x)}><Radio />{channel ? channel.title || channelId : "选择频道"}<ChevronDown /></button>{channelMenu && <div className="channel-menu" role="listbox">{Object.entries(channels).map(([id,info])=><button key={id} role="option" aria-selected={id===channelId} onClick={()=>{setChannelId(id);setChannelPage(1);setChannelMenu(false);}}><span className="channel-status" />{info.title || id}<small>{info.username ? `@${info.username}` : id}</small></button>)}</div>}</div>
-        {channelError && <InlineMessage text={channelError} retry={()=>void loadChannels()} />}
-        {channelSync.stored_count > 0 && <div className="channel-progress">已存 {channelSync.stored_count} 条 · {channelSync.backfill_complete ? "历史回填完成" : "历史回填中"}{channelTotal ? ` · 当前页 ${channelTotal} 条匹配消息` : ""}</div>}
-        {visibleMessages.length ? <div className="message-list">{visibleMessages.map((item:Row)=><button className={`message-row ${item.match_status === "needs_confirmation" ? "needs-confirmation" : ""}`} key={`${item.channel_id}-${item.message_id || item.id}`} onClick={()=>{setMessage(item);setMessageSearch("");setRematchResults([]);}}><div className="message-poster">{item.poster_url ? <img src={item.poster_url} alt="" /> : <Film />}</div><div className="message-copy"><b>{item.title || item.name || "已匹配资源"}</b>{item.match_status === "needs_confirmation" ? <span className="message-match confirmation-label">待确认版本 · {item.match_reason || "同名多版本"}</span> : item.matched_title && <span className="message-match">{formatMatchedLabel(item)}</span>}<small>{item.channel_title || channel?.title || channelId} · {formatMessageTime(item.date)}</small></div>{isSubscribed(item)&&<Heart className="message-heart" fill="currentColor" />}</button>)}</div> : !channelError && <EmptyState title="暂无匹配消息" detail="只显示已匹配 TMDB 的频道消息。未匹配内容会自动隐藏。" />}
-        {channelPages > 1 && <div className="channel-pagination"><Button variant="outline" size="sm" disabled={channelPage <= 1} onClick={()=>setChannelPage(x=>x-1)}>上一页</Button><span>第 {channelPage} / {channelPages} 页</span><Button variant="outline" size="sm" disabled={channelPage >= channelPages} onClick={()=>setChannelPage(x=>x+1)}>下一页</Button></div>}
+        {(()=>{const today=channelOverview.today||{};const monitoring=channelOverview.monitoring ?? settings.enable_channel_monitor;const stats:[string,string,typeof channelTab][]=[["今日已匹配",String(today.matched??"—"),"matched"],["可手动转存",String(today.transferable??"—"),"transferable"],["未匹配",String(today.unmatched??"—"),"unmatched"],["已自动进队列",String(today.auto_queued??"—"),"processed"]];return <section className="channel-overview" aria-label="监控总览">
+          <div className="channel-ov-head"><span className={`channel-ov-dot${monitoring?" on":""}`}/><b>{monitoring?"监控中":"已暂停"}</b><span className="channel-ov-meta">每 {Math.round(Number(channelOverview.interval_seconds||300)/60)} 分钟检查{channelOverview.last_check_at?` · 上次 ${formatMessageTime(channelOverview.last_check_at)}`:""}</span>
+            <button type="button" className="channel-ov-btn" onClick={()=>void checkChannelsNow()}><RefreshCw/>立即检查</button>
+            <button type="button" className="channel-ov-btn" onClick={()=>void toggleChannelMonitor()}>{monitoring?<><Pause/>暂停监控</>:<><Play/>继续监控</>}</button>
+          </div>
+          <div className="channel-ov-stats">{stats.map(([label,value,tab])=><button type="button" key={label} onClick={()=>setChannelTab(tab)}><b>{value}</b><span>{label}</span></button>)}</div>
+        </section>;})()}
+        <div className="channel-select-wrap"><button className="channel-select" aria-expanded={channelMenu} onClick={()=>setChannelMenu(x=>!x)}><Radio />{channelId==="all"?"全部频道 · 合并去重":channel ? channel.title || channelId : "选择频道"}<ChevronDown /></button>{channelMenu && <div className="channel-menu" role="listbox"><button role="option" aria-selected={channelId==="all"} onClick={()=>{setChannelId("all");setChannelMenu(false);}}><span className="channel-status" />全部频道 · 合并去重<small>同一集多个频道只显示一条</small></button>{Object.entries(channels).map(([id,info])=><button key={id} role="option" aria-selected={id===channelId} onClick={()=>{setChannelId(id);setChannelMenu(false);}}><span className="channel-status" />{info.title || id}<small>{info.username ? `@${info.username}` : id}</small></button>)}</div>}</div>
+        <div className="channel-tabs" role="tablist" aria-label="频道消息筛选">{([["matched","已匹配"],["transferable","可转存"],["processed","已处理"],["unmatched","未匹配"]] as [typeof channelTab,string][]).map(([id,label])=><button type="button" role="tab" aria-selected={channelTab===id} className={channelTab===id?"active":""} key={id} onClick={()=>setChannelTab(id)}>{label}<b>{countText(channelCounts[id])}</b></button>)}</div>
+        <div className="search-wrap channel-search"><Search /><Input aria-label="搜索频道剧名" placeholder="搜索剧名…" value={channelQuery} onChange={e=>setChannelQuery(e.target.value)} /><button aria-label="清除搜索" onClick={()=>setChannelQuery("")}><X /></button></div>
+        {channelError && <InlineMessage text={channelError} retry={()=>void loadChannelMessages(1)} />}
+        {channelSync.stored_count > 0 && <div className="channel-progress">已存 {channelSync.stored_count} 条 · {channelSync.backfill_complete ? "历史回填完成" : "历史回填中"}{channelSync.last_error?` · ${channelSync.last_error}`:""}</div>}
+        {visibleMessages.length ? <div className="message-list">{groupMessagesByDay(visibleMessages).map(([day,group])=><div key={day}><div className="message-day">{day}</div>{group.map((item:Row)=>{const key=`${item.channel_id}:${item.message_id||item.id}`;const sources:Row[]=Array.isArray(item.sources)?item.sources:[];const subscribed=isSubscribed(item);return <div className={`message-row ${item.match_status === "needs_confirmation" ? "needs-confirmation" : ""}`} key={key} role="button" tabIndex={0} onClick={()=>{setMessage(item);setMessageSearch("");setRematchResults([]);setBindTmdbId("");}} onKeyDown={e=>{if(e.key==="Enter"){setMessage(item);setMessageSearch("");setRematchResults([]);setBindTmdbId("");}}}>
+          <div className="message-poster">{item.poster_url ? <img src={item.poster_url} alt="" /> : <Film />}</div>
+          <div className="message-copy"><b>{item.title || item.name || "频道消息"}</b>
+            {item.tmdb_id ? <span className="message-match">{formatMatchedLabel(item)}</span> : <span className="message-match confirmation-label">{item.match_status==="needs_confirmation"?`待确认版本 · ${item.match_reason||"同名多版本"}`:`未匹配${item.match_reason?` · ${item.match_reason}`:""}`}</span>}
+            <small>{sources.length>1?sources.map(s=>s.channel_title||s.channel_id).join("、"):item.channel_title||item.channel_id} · {formatMessageTime(item.date)}</small>
+            <span className="message-tags">{item.processed?<em className="tag done">已处理</em>:subscribed?<em className="tag auto">已订阅 · 自动进队列</em>:item.tmdb_id?<em className="tag manual">未订阅 · 不自动转</em>:<em className="tag bind">点开手动绑定</em>}{sources.length>1&&<em className="tag">{sources.length} 个频道</em>}</span>
+          </div>
+          {item.tmdb_id && !item.processed && !subscribed && <button type="button" className="message-transfer" disabled={["processing","queued","invalid"].includes(transferStates[key])} onClick={e=>{e.stopPropagation();void queueChannelTransfer(item).then(()=>loadChannelMessages(1));}}>{transferStates[key]==="processing"?"处理中":transferStates[key]==="queued"?"已入队":"转存"}</button>}
+          {subscribed&&<Heart className="message-heart" fill="currentColor" />}
+        </div>;})}</div>)}</div> : !channelError && <EmptyState title={channelLoading?"正在读取频道消息":channelTab==="unmatched"?"暂无未匹配消息":channelTab==="processed"?"暂无已处理消息":channelTab==="transferable"?"暂无可转存消息":"暂无匹配消息"} detail={channelTab==="matched"?"默认只展示已匹配 TMDB 的消息，未匹配在未匹配页签里。":"换个页签或频道看看。"} />}
+        {channelPage < channelPages && <Button className="channel-load-more" variant="outline" disabled={channelLoading} onClick={()=>void loadChannelMessages(channelPage+1,true)}>{channelLoading?"读取中…":`加载更多（共 ${channelTotal} 条）`}</Button>}
       </section>}
       {screen === "tasks" && <section className="tasks-screen">
         {taskError && <InlineMessage text={taskError} retry={()=>void loadQueues()} />}
@@ -510,7 +563,7 @@ function App() {
       {!!missing?.count&&<p className="missing-detail"><CircleAlert />缺少 {missing.count} 集</p>}
       <ResourceList resources={[...resources, ...re0Resources]} transferStates={transferStates} onTransfer={transferResource} re0Connected={!!integrations.cloud_logins?.Re0} re0Loading={re0ResourceLoading} re0Error={re0ResourceError} />
     </section></div>}
-    {message && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setMessage(null);}}><section className="message-modal" role="dialog" aria-modal="true" aria-label="处理频道消息"><button className="modal-close" aria-label="关闭" onClick={()=>setMessage(null)}><X /></button><h2>{message.title || "频道消息"}</h2><p className="message-time">{formatMessageTime(message.date)} · {message.match_status === "needs_confirmation" ? "TMDB 版本待确认" : "TMDB 已匹配"}</p><div className="message-actions"><Button disabled={["processing", "queued", "invalid"].includes(transferStates[`${channelId}:${message.message_id || message.id}`])} onClick={()=>void channelAction("transfer", { title: message.matched_title || message.title })}>{message.match_status === "needs_confirmation" ? (transferStates[`${channelId}:${message.message_id || message.id}`] === "queued" ? "待确认" : "选择版本后转存") : transferStates[`${channelId}:${message.message_id || message.id}`] === "processing" ? "处理中" : transferStates[`${channelId}:${message.message_id || message.id}`] === "queued" ? "已入队" : transferStates[`${channelId}:${message.message_id || message.id}`] === "invalid" ? "已失效" : "转存到 115"}</Button><Button variant={isSubscribed(message)?"default":"outline"} disabled={message.match_status === "needs_confirmation"} onClick={()=>void toggleSubscription(message)}><Heart fill={isSubscribed(message)?"currentColor":"none"}/>{message.match_status === "needs_confirmation" ? "确认版本后订阅" : isSubscribed(message)?"取消订阅":"订阅"}</Button><Button variant="outline" onClick={()=>void channelAction("ignore")}>忽略此消息</Button></div>{message.match_status === "needs_confirmation" && Array.isArray(message.match_candidates) && message.match_candidates.length > 0 && <div className="match-candidates"><b>请选择正确版本</b>{message.match_candidates.map((candidate:Row)=><button type="button" key={candidate.tmdb_id} onClick={()=>void channelAction("rematch", {title:candidate.title,tmdb_id:candidate.tmdb_id,media_type:candidate.media_type,year:candidate.year,poster_url:candidate.poster_url,rating:candidate.rating})}><span>{candidate.poster_url && <img src={candidate.poster_url} alt="" />}</span><strong>{candidate.title}</strong><small>{candidate.year || "年份未知"} · {candidate.media_label || (candidate.media_type === "tv" ? "电视剧" : "电影")}{candidate.episode_count ? ` · ${candidate.episode_count} 集` : ""}</small></button>)}</div>}<label className="setting-label">重新匹配片名<Input value={messageSearch} onChange={e=>setMessageSearch(e.target.value)} placeholder={message.title} /></label><Button variant="outline" disabled={!messageSearch.trim()||rematching} onClick={()=>void searchRematch()}>{rematching&&<LoaderCircle className="animate-spin"/>}搜索 TMDB 匹配</Button>{rematchResults.length>0&&<div className="rematch-results">{rematchResults.map((item,i)=><button key={`${item.tmdb_id}-${i}`} onClick={()=>void channelAction("rematch",{title:item.title,tmdb_id:item.tmdb_id,media_type:item.media_type,year:item.year,poster_url:item.poster_url,rating:item.rating})}><span>{item.title}</span><small>{item.year} · {item.media_label} · TMDB</small></button>)}</div>}{message.link&&<a className="share-link" href={message.link} target="_blank" rel="noreferrer">打开分享链接 <ChevronRight /></a>}</section></div>}
+    {message && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setMessage(null);}}><section className="message-modal" role="dialog" aria-modal="true" aria-label="处理频道消息"><button className="modal-close" aria-label="关闭" onClick={()=>setMessage(null)}><X /></button><h2>{message.title || "频道消息"}</h2><p className="message-time">{formatMessageTime(message.date)} · {message.match_status === "needs_confirmation" ? `TMDB 版本待确认${message.match_reason?` · ${message.match_reason}`:""}` : message.tmdb_id ? `TMDB 已匹配 · ${formatMatchedLabel(message)}` : `未匹配 TMDB${message.match_reason?` · ${message.match_reason}`:" · 标题没对上 TMDB 条目"}`}</p><div className="message-actions"><Button disabled={["processing", "queued", "invalid"].includes(transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`])} onClick={()=>void channelAction("transfer", { title: message.matched_title || message.title })}>{message.match_status === "needs_confirmation" ? (transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`] === "queued" ? "待确认" : "选择版本后转存") : transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`] === "processing" ? "处理中" : transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`] === "queued" ? "已入队" : transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`] === "invalid" ? "已失效" : "转存到 115"}</Button><Button variant={isSubscribed(message)?"default":"outline"} disabled={!message.tmdb_id} onClick={()=>void toggleSubscription(message)}><Heart fill={isSubscribed(message)?"currentColor":"none"}/>{!message.tmdb_id ? "绑定后订阅" : isSubscribed(message)?"取消订阅":"订阅"}</Button><Button variant="outline" onClick={()=>void channelAction("ignore")}>忽略此消息</Button></div>{message.match_status === "needs_confirmation" && Array.isArray(message.match_candidates) && message.match_candidates.length > 0 && <div className="match-candidates"><b>请选择正确版本</b>{message.match_candidates.map((candidate:Row)=><button type="button" key={candidate.tmdb_id} onClick={()=>void channelAction("rematch", {title:candidate.title,tmdb_id:candidate.tmdb_id,media_type:candidate.media_type,year:candidate.year,poster_url:candidate.poster_url,rating:candidate.rating})}><span>{candidate.poster_url && <img src={candidate.poster_url} alt="" />}</span><strong>{candidate.title}</strong><small>{candidate.year || "年份未知"} · {candidate.media_label || (candidate.media_type === "tv" ? "电视剧" : "电影")}{candidate.episode_count ? ` · ${candidate.episode_count} 集` : ""}</small></button>)}</div>}<div className="bind-tmdb"><label className="setting-label">手动绑定 TMDB 编号</label><div className="bind-row"><div className="bind-type">{([["tv","剧集"],["movie","电影"]] as ["tv"|"movie",string][]).map(([id,label])=><button type="button" key={id} className={bindMediaType===id?"active":""} onClick={()=>setBindMediaType(id)}>{label}</button>)}</div><Input inputMode="numeric" aria-label="TMDB 编号" value={bindTmdbId} onChange={e=>setBindTmdbId(e.target.value.replace(/\D/g,""))} placeholder="如 106449" /><Button variant="outline" disabled={!bindTmdbId} onClick={()=>void channelAction("rematch",{tmdb_id:Number(bindTmdbId),media_type:bindMediaType})}>绑定</Button></div></div><label className="setting-label">重新匹配片名<Input value={messageSearch} onChange={e=>setMessageSearch(e.target.value)} placeholder={message.title} /></label><Button variant="outline" disabled={!messageSearch.trim()||rematching} onClick={()=>void searchRematch()}>{rematching&&<LoaderCircle className="animate-spin"/>}搜索 TMDB 匹配</Button>{rematchResults.length>0&&<div className="rematch-results">{rematchResults.map((item,i)=><button key={`${item.tmdb_id}-${i}`} onClick={()=>void channelAction("rematch",{title:item.title,tmdb_id:item.tmdb_id,media_type:item.media_type,year:item.year,poster_url:item.poster_url,rating:item.rating})}><span>{item.title}</span><small>{item.year} · {item.media_label} · TMDB</small></button>)}</div>}{message.link&&<a className="share-link" href={message.link} target="_blank" rel="noreferrer">打开分享链接 <ChevronRight /></a>}</section></div>}
   </div>;
 }
 const RESOURCE_CHANNELS = ["Telegram", "Re0", "dian115", "hdhaven"];
@@ -537,6 +590,18 @@ function extractYear(value: unknown) { const match = String(value || "").match(/
 function formatMatchedLabel(item: Row) { const title = String(item.matched_title || ""); if (!title) return ""; const year = String(item.matched_year || extractYear(item.title) || ""); return year && !title.includes(year) ? `${title}（${year}）` : title; }
 function regionCode(value: string) { return ({"中国":"CN","美国":"US","日本":"JP","韩国":"KR","英国":"GB","法国":"FR"} as Record<string,string>)[value] || ""; }
 function formatMessageTime(value: unknown) { if (!value) return "时间未知"; const date=new Date(String(value).replace(" ","T")); return Number.isNaN(date.getTime())?"时间未知":date.toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}); }
+function countText(value: unknown) { const n = Number(value || 0); return n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n); }
+function groupMessagesByDay(items: Row[]): [string, Row[]][] {
+  const today = new Date(); const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
+  const keyOf = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  const groups = new Map<string, Row[]>();
+  for (const item of items) {
+    const date = new Date(String(item.date || "").replace(" ", "T"));
+    const label = Number.isNaN(date.getTime()) ? "更早" : keyOf(date) === keyOf(today) ? "今天" : keyOf(date) === keyOf(yesterday) ? "昨天" : "更早";
+    groups.set(label, [...(groups.get(label) || []), item]);
+  }
+  return ["今天", "昨天", "更早"].filter(label => groups.has(label)).map(label => [label, groups.get(label)!]);
+}
 function InlineMessage({text,retry}:{text:string;retry:()=>void}) { return <div className="inline-error" role="alert"><CircleAlert /><span>{text}</span><button onClick={retry}>重试</button></div>; }
 function EmptyState({title,detail}:{title:string;detail:string}) { return <div className="empty-state"><Film /><b>{title}</b><p>{detail}</p></div>; }
 function SettingsSection({n,title,note,children}:{n:string;title:string;note?:string;children:React.ReactNode}) { return <section className="settings-section"><header><span>{n}</span><div><h2>{title}</h2>{note&&<p>{note}</p>}</div></header><div className="settings-body">{children}</div></section>; }
