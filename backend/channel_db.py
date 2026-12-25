@@ -529,6 +529,11 @@ class ChannelDatabase:
             rows = db.execute("SELECT * FROM media_transfer_tasks ORDER BY created_at DESC LIMIT ?", (max(1,min(int(limit),2000)),)).fetchall()
         return [dict(row) for row in rows]
 
+    def list_active_media_tasks(self) -> list[dict[str, Any]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute("SELECT * FROM media_transfer_tasks WHERE status NOT IN ('done','failed') ORDER BY created_at DESC").fetchall()
+        return [dict(row) for row in rows]
+
     def active_media_task(self, dedupe_key: str) -> dict[str, Any] | None:
         with self._lock, self.connect() as db:
             row = db.execute("SELECT * FROM media_transfer_tasks WHERE dedupe_key=? AND status NOT IN ('failed','done') ORDER BY created_at DESC LIMIT 1", (str(dedupe_key),)).fetchone()

@@ -43,7 +43,7 @@ CHANNEL_CACHE_TTL = 300  # TG 频道名/最新消息缓存 5 分钟
 CHANNEL_ERROR_CACHE_TTL = 60
 MOCK_DATA = os.getenv("MOCK_DATA", "false").lower() in {"1", "true", "yes", "on"}
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
-ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "") or os.getenv("TTD_USERNAME", "") or "admin"
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "") or "admin"
 ADMIN_AUTH_FILE = CONFIG_DIR / "admin_auth.json"
 SESSION_SECRET = os.getenv("SESSION_SECRET") or secrets.token_urlsafe(32)
 CD2_TOKEN_FILE = Path(os.getenv("CD2_TOKEN_FILE", "/secrets/cd2_api_token"))
@@ -60,9 +60,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "max_downloads": 5,
     "max_uploads": 2,
     "disk_reserve_gb": 20,
-    "cd2_upload_dir": "/CloudNAS/视界/频道",
-    "proxy_url": "",
-    "dry_run": False,
+    "cd2_upload_dir": "/CloudNAS/TTD/频道",
     "ai_identification_enabled": False,
     "ai_api_base_url": "",
     "ai_api_key": "",
@@ -70,7 +68,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 # 已删除的黑白名单关键字设置，读到旧状态时直接丢弃。
-LEGACY_SETTING_KEYS = {"subscription_whitelist", "subscription_blacklist", "use_ttd_whitelist", "use_ttd_subscriptions"}
+LEGACY_SETTING_KEYS = {"subscription_whitelist", "subscription_blacklist", "use_ttd_whitelist", "use_ttd_subscriptions", "proxy_url", "dry_run", "unlock_budget"}
 
 MOCK_SETTINGS: dict[str, Any] = dict(DEFAULT_SETTINGS)
 
@@ -1123,7 +1121,11 @@ async def _start_pending_episode_downloads_locked() -> int:
         return 0
     pending = [row for row in reversed(rows) if row.get("stage") == "download" and row.get("status") == "pending_download" and not row.get("gopeed_task_id")]
     started = 0
-    reserve = 20 * 1024**3
+    _settings = await get_settings_data()
+    try:
+        reserve = max(0, int(float(_settings.get("disk_reserve_gb") or 20))) * 1024**3
+    except (TypeError, ValueError):
+        reserve = 20 * 1024**3
     for row in pending:
         if started >= remaining:
             break
@@ -1594,6 +1596,14 @@ async def copy_media_task_to_cd2(task_id: str, local_path: Path) -> None:
 
 async def _owned_download_step(row: dict[str, Any], task: dict[str, Any] | None, semaphore: asyncio.Semaphore) -> dict[str, Any] | None:
     if not task:
+        # Gopeed任务消失超过10分钟判失败可重试，不再占槽僵尸。
+        updated = parse_task_time(row.get("updated_at"))
+        age = 0.0
+        if updated:
+            try: age = time.time() - datetime.fromisoformat(updated).timestamp()
+            except (TypeError, ValueError, OverflowError): age = 0.0
+        if age >= 600:
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), status="failed", stage="download", speed=0, error="Gopeed 任务已消失，点重试重新下载")
         return None
     async with semaphore:
         status = str(task.get("status") or "").casefold()
@@ -1602,6 +1612,10 @@ async def _owned_download_step(row: dict[str, Any], task: dict[str, Any] | None,
         update = {"downloaded": progress or 0, "speed": speed_value or 0, "size": size_value}
         if status in {"error", "failed", "fail"}:
             update.update(status="failed", stage="download", error=str(task.get("error") or task.get("errorMessage") or "Gopeed 下载失败")[:500])
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), **update)
+            return None
+        if status in {"pause", "paused"}:
+            update.update(status="paused", stage="download", speed=0)
             await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), **update)
             return None
         if status not in {"done", "complete", "completed", "success", "finish"}:
@@ -1705,6 +1719,8 @@ async def _owned_upload_step(
                         await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="failed", stage="naming", error=str(exc)[:500])
                         return
                 await copy_media_task_to_cd2(task_id, path)
+            else:
+                await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="failed", stage="upload", speed=0, error="本地源文件不存在，无法上传，点重试重新下载")
             return
         name = str(row.get("planned_name") or "")
         cd2_row = cd2_by_name.get(name)
@@ -1738,10 +1754,9 @@ async def _owned_upload_step(
                         await _finish_owned_upload(task_id, path, int(row.get("size") or 0))
                     elif age >= 3600 and path.is_file():
                         await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error="115 上传目录无此文件且 Emby 未入库，等待重新上传")
-        elif n115_status == "failed":
-            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="cd2_copy", error="115 上传失败")
-        elif n115_status == "size_mismatch":
-            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="cd2_copy", error="115 文件大小与本地不一致，保留源文件等待对账")
+        elif n115_status in {"failed", "size_mismatch"}:
+            # 进恢复流程：保留旧目标后重抄，不再停在cd2_copy死等。
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload_recovery", error="115 上传失败或大小不一致，保留旧目标后自动重传")
         elif n115_status == "uploading":
             if row.get("status") != "uploading" or row.get("error") != "等待 115 云端上传完成":
                 await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error="等待 115 云端上传完成")
@@ -1751,7 +1766,7 @@ async def sync_media_transfer_tasks() -> None:
     if MOCK_DATA:
         return
     await reconcile_pending_submissions()
-    local_tasks = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 500)
+    local_tasks = await asyncio.to_thread(CHANNEL_DB.list_active_media_tasks)
     active = [task for task in local_tasks if task.get("status") not in {"done", "failed"}]
     if not active:
         return
@@ -1765,7 +1780,7 @@ async def sync_media_transfer_tasks() -> None:
     except (TypeError, ValueError):
         download_limit, upload_limit = 5, 2
     await start_pending_episode_downloads()
-    local_tasks = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 500)
+    local_tasks = await asyncio.to_thread(CHANNEL_DB.list_active_media_tasks)
     active = [task for task in local_tasks if task.get("status") not in {"done", "failed"}]
     download_rows = [row for row in active if str(row.get("stage") or "download") == "download" and row.get("gopeed_task_id")]
     upload_rows = [row for row in active if str(row.get("stage") or "") in {"upload", "cd2_copy", "upload_recovery"}]
@@ -1860,7 +1875,7 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
                 source_url=str(row.get("link") or ""), title=str(row.get("matched_title") or row.get("title") or ""),
                 tmdb_id=tmdb_id, media_type=str(row.get("media_type") or ""), year=str(row.get("matched_year") or ""),
                 season=season, episode=episode, channel_id=str(row.get("channel_id") or ""),
-                message_id=int(row.get("message_id") or 0) or None, source="auto" if _row_is_fresh(row) else "telegram",
+                message_id=int(row.get("message_id") or 0) or None, source="auto",
             )
             submitted.append(task)
         except HTTPException as exc:
@@ -1886,10 +1901,12 @@ async def channel_auto_transfer_worker() -> None:
                 # Retry older unmatched rows too, not only the newest 50 the
                 # sync just re-checked (throttled inside).
                 ensure_unmatched_tmdb_backfill()
-                if initialized and auto_transfer_enabled(state):
-                    rows: list[dict[str, Any]] = []
-                    for channel_id, cursor in cursors.items():
-                        rows.extend(await asyncio.to_thread(CHANNEL_DB.list_messages_after, channel_id, cursor, 200))
+                if auto_transfer_enabled(state):
+                    # 未处理扫描而非游标差集：重启/暂停/失败漏掉的近7天订阅消息下轮补转，
+                    # Emby缺集门和任务去重保证不重复下载。
+                    _, subscriptions = await load_canonical_subscriptions(settings)
+                    subscribed_ids = [int(e.get("tmdb_id") or 0) for e in subscriptions if int(e.get("tmdb_id") or 0) > 0]
+                    rows = await asyncio.to_thread(CHANNEL_DB.list_recent_subscribed_unprocessed, subscribed_ids, 7, 200)
                     await auto_transfer_channel_rows(rows)
                 initialized = True
         except asyncio.CancelledError:
@@ -3126,6 +3143,8 @@ async def channel_params(site: str = "") -> dict[str, Any]:
             result = await hdhaven_login.get_cookie(username, password, wait_seconds=25)
             if result.get("ok") and result.get("cookie"):
                 params["hdhaven_cookie"] = result["cookie"]
+                # 回写落盘，重启后不用重新过人机验证。
+                await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"hdhaven_cookie": result["cookie"]})
             elif result.get("pending"):
                 raise HTTPException(status_code=409, detail=hdhaven_login_error(result))
             else:
@@ -3707,7 +3726,7 @@ async def tmdb_request(path: str, params: dict[str, Any] | None = None) -> tuple
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.get(f"{api_base}/{path.lstrip('/')}", params=query)
         if response.status_code >= 400:
-            logging.warning("TMDB request failed with HTTP %s", response.status_code)
+            logging.warning("TMDB request failed with HTTP %s path=%s", response.status_code, path)
             raise HTTPException(status_code=502, detail="TMDB 暂时不可用，请稍后重试")
         payload = response.json()
         if not isinstance(payload, dict):
@@ -4516,7 +4535,7 @@ async def rss_feed(channel: str = "", type: str = "quark", limit: int = 100):
         rows = rows[:max(1, min(limit, 500))]
     rss = ET.Element("rss", {"version": "2.0"}); feed = ET.SubElement(rss, "channel")
     ET.SubElement(feed, "title").text = "视界 Horizon 频道消息"
-    ET.SubElement(feed, "link").text = "https://quark.xymhh.eu.org/"
+    ET.SubElement(feed, "link").text = "https://horizon.xymhh.eu.org/"
     ET.SubElement(feed, "description").text = "视界 Horizon 已匹配频道消息"
     for row in rows:
         item = ET.SubElement(feed, "item")
@@ -4540,7 +4559,8 @@ def read_phase1_state() -> dict[str, Any]:
 
 def write_phase1_state(data: dict[str, Any]) -> None:
     PHASE1_STATE_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temporary = PHASE1_STATE_FILE.with_name(f".{PHASE1_STATE_FILE.name}.{os.getpid()}.tmp")
+    import secrets as _secrets
+    temporary = PHASE1_STATE_FILE.with_name(f".{PHASE1_STATE_FILE.name}.{os.getpid()}.{_secrets.token_hex(6)}.tmp")
     try:
         temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         os.chmod(temporary, 0o600)

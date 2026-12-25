@@ -3,28 +3,24 @@ services:
     build: .
     container_name: horizon
     restart: unless-stopped
-    ports:
-      - "${PORT:-8080}:8000"
+    env_file: .env
     environment:
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      SESSION_SECRET: ${SESSION_SECRET:-}
-      GOPEED_BASE_URL: ${GOPEED_BASE_URL:-http://gopeed:9999}
-      GOPEED_TOKEN: ${GOPEED_TOKEN:-}
-      HORIZON_DATA_DIR: ${HORIZON_DATA_DIR:-/data}
-      HORIZON_CONFIG_DIR: ${HORIZON_CONFIG_DIR:-/config}
-      MOCK_DATA: ${MOCK_DATA:-false}
-      COOKIE_SECURE: ${COOKIE_SECURE:-false}
-      CD2_GRPC_TARGET: ${CD2_GRPC_TARGET:-clouddrive2:19798}
+      HORIZON_DATA_DIR: /data
+      HORIZON_CONFIG_DIR: /config
+      MOCK_DATA: "false"
+      COOKIE_SECURE: "true"
+      GOPEED_BASE_URL: http://gopeed:9999
+      CD2_GRPC_TARGET: clouddrive2:19798
       CD2_TOKEN_FILE: /secrets/cd2_api_token
-      CHANNEL_DB_FILE: ${CHANNEL_DB_FILE:-/secrets/channel_messages.db}
-      DOWNLOADS_DIR: ${DOWNLOADS_DIR:-/app/Downloads}
-      CD2_DOWNLOADS_PATH: ${CD2_DOWNLOADS_PATH:-/app/Downloads}
-      EMBY_WEB_URL: ${EMBY_WEB_URL:-}
+      CHANNEL_DB_FILE: /secrets/channel_messages.db
     volumes:
-      - ${HORIZON_DATA_HOST_PATH:-./data}:/data
-      - ${HORIZON_CONFIG_HOST_PATH:-./config}:/config
-      - ${DOWNLOADS_HOST_PATH:-./downloads}:/app/Downloads
-      - horizon-secrets:/secrets
-
-volumes:
-  horizon-secrets:
+      - /opt/1panel/apps/horizon/data:/data
+      - /opt/1panel/apps/horizon/config:/config
+      - /opt/1panel/apps/horizon/secrets:/secrets
+      - /mnt/media/downloads:/app/Downloads
+      - /mnt/CloudNAS:/CloudNAS:shared
+    networks:
+      - 1panel-network
+networks:
+  1panel-network:
+    external: true

@@ -182,14 +182,14 @@ export default function DetailPage(props: DetailPageProps) {
   return <section className="detail-page" aria-label={`${detail.title || "影视"}详情`}>
     <div className="d-hero">
       {detail.backdrop_url
-        ? <img className="d-backdrop" src={detail.backdrop_url} alt="" />
-        : detail.poster_url && <img className="d-backdrop" src={detail.poster_url} alt="" />}
+        ? <img onError={e=>{(e.currentTarget as HTMLImageElement).style.display="none";}} className="d-backdrop" src={detail.backdrop_url} alt="" />
+        : detail.poster_url && <img onError={e=>{(e.currentTarget as HTMLImageElement).style.display="none";}} className="d-backdrop" src={detail.poster_url} alt="" />}
       <div className="d-hero-shade" />
       <button type="button" className="d-back" onClick={props.onBack}><ChevronLeft />返回</button>
       <div className="d-hero-in">
         <div className="d-art">
           {detail.poster_url
-            ? <img src={detail.poster_url} alt={`${detail.title}海报`} />
+            ? <img onError={e=>{(e.currentTarget as HTMLImageElement).style.display="none";}} src={detail.poster_url} alt="" />
             : <div className="d-art-fallback"><Film /><span>{detail.title}</span></div>}
           {Number(detail.rating) > 0 && <span className="d-art-rating"><Star />{Number(detail.rating).toFixed(1)}</span>}
           {subscribed && <Heart className="d-art-heart" fill="currentColor" aria-label="已订阅" />}
@@ -291,7 +291,7 @@ export default function DetailPage(props: DetailPageProps) {
         <div className="d-cast-row">
           {people.map((person, i) => <div className="d-cast-item" key={`${person.name}-${i}`}>
             {person.profile_url
-              ? <img className="d-face" src={person.profile_url} alt="" loading="lazy" />
+              ? <img onError={e=>{(e.currentTarget as HTMLImageElement).style.display="none";}} className="d-face" src={person.profile_url} alt="" loading="lazy" />
               : <div className="d-face d-face-fallback">{String(person.name).slice(0, 1)}</div>}
             <b title={person.name}>{person.name}</b>
             {person.role && <small title={person.role}>{person.role}</small>}
@@ -418,7 +418,7 @@ export default function DetailPage(props: DetailPageProps) {
               onClick={() => props.onOpenRelated(item)} aria-label={`查看${item.title}`}>
               <div className="poster-frame">
                 {item.poster_url
-                  ? <img src={item.poster_url} alt="" loading="lazy" />
+                  ? <img onError={e=>{(e.currentTarget as HTMLImageElement).style.display="none";}} src={item.poster_url} alt="" loading="lazy" />
                   : <div className="poster-placeholder"><Film /></div>}
                 <div className="poster-shade" />
                 {Number(item.rating) > 0 && <span className="poster-rating"><Star />{Number(item.rating).toFixed(1)}</span>}

@@ -4,3 +4,9 @@ frontend/dist
 __pycache__
 *.pyc
 .env
+config/
+data/
+secrets/
+title-model/
+frontend/node_modules/
+frontend/dist/
