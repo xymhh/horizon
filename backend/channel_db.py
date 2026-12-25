@@ -134,6 +134,7 @@ class ChannelDatabase:
                 );
                 CREATE INDEX IF NOT EXISTS idx_media_transfer_created ON media_transfer_tasks(created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_media_transfer_dedupe ON media_transfer_tasks(dedupe_key,status);
+                CREATE INDEX IF NOT EXISTS idx_media_transfer_episode ON media_transfer_tasks(tmdb_id,status,updated_at);
                 CREATE INDEX IF NOT EXISTS idx_media_transfer_scheduler ON media_transfer_tasks(stage,status,created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_channel_transfer_created ON channel_transfer_requests(created_at DESC);
                 CREATE TABLE IF NOT EXISTS channel_sync_state (
@@ -572,6 +573,25 @@ class ChannelDatabase:
                 FROM media_transfer_tasks WHERE status NOT IN ('done','failed')
                 GROUP BY status, stage ORDER BY status, stage
             """).fetchall()
+        return [dict(row) for row in rows]
+
+    def episode_candidates(self, tmdb_ids: set[int], source_url: str | None = None,
+                           include_recent: bool = True) -> list[dict[str, Any]]:
+        """Keep active episodes, same-share completions and the automatic two-hour grace period."""
+        if not tmdb_ids:
+            return []
+        ids = ",".join("?" for _ in tmdb_ids)
+        with self._lock, self.connect() as db:
+            rows = db.execute(f"""
+                SELECT task_id, tmdb_id, season, episode, stage, size
+                FROM media_transfer_tasks
+                WHERE tmdb_id IN ({ids}) AND (
+                    status NOT IN ('failed','done') OR
+                    (status='done' AND (source_url=? OR
+                        (? AND julianday(updated_at) > julianday('now','-2 hours'))))
+                )
+                ORDER BY status='done' DESC, created_at ASC
+            """, (*tmdb_ids, source_url, include_recent)).fetchall()
         return [dict(row) for row in rows]
 
     def list_download_scheduler_tasks(self) -> list[dict[str, Any]]:

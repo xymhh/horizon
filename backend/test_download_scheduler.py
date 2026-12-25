@@ -142,3 +142,42 @@ def test_incomplete_snapshot_preserves_uploaded_source(monkeypatch, tmp_path):
     assert source.read_bytes() == b'keep'
     assert main.CHANNEL_DB.get_media_task('upload')['status'] == 'uploading'
     listing.assert_awaited_once_with('GET', '/api/v1/tasks', timeout=10)
+
+
+@pytest.mark.parametrize('source,recent,same_url,created', [
+    ('auto', True, False, 0), ('auto', False, True, 0),
+    ('auto', False, False, 1), ('telegram', True, False, 1),
+])
+def test_episode_dedup_is_independent_of_history(submit, source, recent, same_url, created):
+    add_task('episode', 'done', 'done')
+    with main.CHANNEL_DB.connect() as db:
+        db.execute("UPDATE media_transfer_tasks SET tmdb_id=77, season=1, episode=1")
+    if recent:
+        main.CHANNEL_DB.update_media_task('episode', size=100)
+    add_history()
+    result = asyncio.run(main.enqueue_episode_share(
+        source_url='https://example.test/share' if same_url else 'https://example.test/other',
+        source=source, title='show', tmdb_id=77, year='2024', channel_id='1', message_id=1,
+        resolved_files=[{'name': 'S01E01.mkv', 'size': 1, 'req': {'url': 'file'}}],
+        emby_missing={(1, 1)},
+    ))
+    assert result['created_count'] == created
+    if not created:
+        submit.assert_not_awaited()
+
+
+def test_channel_precheck_finds_old_active_episode(monkeypatch, submit):
+    add_task('active', 'downloading', 'download', 'gopeed')
+    with main.CHANNEL_DB.connect() as db:
+        db.execute("UPDATE media_transfer_tasks SET tmdb_id=77, season=1, episode=1")
+    add_history()
+    monkeypatch.setattr(main, 'load_canonical_subscriptions', AsyncMock(return_value=({}, [{'tmdb_id': 77}])))
+    monkeypatch.setattr(main, 'get_emby_missing_data', AsyncMock(return_value={
+        'configured': True, 'missing': [{'season': 1, 'episode': 1}],
+    }))
+    create = AsyncMock()
+    monkeypatch.setattr(main, 'create_media_transfer_task', create)
+    row = {'channel_id': '1', 'message_id': 1, 'media_type': 'tv', 'tmdb_id': 77,
+           'title': 'show S01E01', 'link': 'https://pan.quark.cn/s/other'}
+    asyncio.run(main.auto_transfer_channel_rows([row]))
+    create.assert_not_awaited()

@@ -1241,23 +1241,9 @@ async def enqueue_episode_share(
 ) -> dict[str, Any]:
     if emby_missing is _FETCH_EMBY_MISSING:
         emby_missing = await require_emby_missing(tmdb_id)
-    rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
-    def _recently_done(item: dict[str, Any]) -> bool:
-        # 自动转存：刚上传完的集整理进 Emby 有延迟，缺集门还会放行，
-        # 2 小时内同集 done 视为已处理，不重复下载（手动重转不受限）。
-        if source != "auto" or item.get("status") != "done":
-            return False
-        stamp = parse_task_time(item.get("updated_at"))
-        if not stamp:
-            return False
-        try:
-            return time.time() - datetime.fromisoformat(stamp).timestamp() < 7200
-        except (TypeError, ValueError, OverflowError):
-            return False
+    rows = await asyncio.to_thread(CHANNEL_DB.episode_candidates, {tmdb_id}, source_url, source == "auto")
     active_by_episode = {
-        (int(item.get("season") or 1), int(item.get("episode") or 0)): item
-        for item in rows
-        if int(item.get("tmdb_id") or 0) == tmdb_id and (item.get("status") not in {"done", "failed"} or (item.get("status") == "done" and item.get("source_url") == source_url) or _recently_done(item))
+        (int(item.get("season") or 1), int(item.get("episode") or 0)): item for item in rows
     }
     # Resolve duplicates inside this share first, then merge against candidates already
     # waiting in the five-minute comparison window for the same tmdb/season/episode.
@@ -1964,10 +1950,11 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
     uncovered_by_tmdb: dict[int, set[tuple[int, int]]] = {}
     tv_ids = {int(r.get("tmdb_id") or 0) for r in rows if str(r.get("media_type") or "") == "tv"} & subscribed_ids
     if tv_ids:
-        try:
-            all_tasks = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
-        except Exception:
-            all_tasks = []
+        covered_episodes: dict[int, set[tuple[int, int]]] = {}
+        for item in await asyncio.to_thread(CHANNEL_DB.episode_candidates, tv_ids):
+            covered_episodes.setdefault(item["tmdb_id"], set()).add(
+                (int(item.get("season") or 1), int(item.get("episode") or 0))
+            )
         for tid in tv_ids:
             try:
                 # 用已播缺集判断：transferable 含未播未来集，永远不齐，
@@ -1982,19 +1969,7 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
             if not missing:
                 covered_tmdb[tid] = aired_max
                 continue
-            active_eps = set()
-            for item in all_tasks:
-                if int(item.get("tmdb_id") or 0) != tid:
-                    continue
-                if item.get("status") not in {"done", "failed"}:
-                    active_eps.add((int(item.get("season") or 1), int(item.get("episode") or 0)))
-                elif item.get("status") == "done":
-                    stamp = parse_task_time(item.get("updated_at"))
-                    try:
-                        if stamp and time.time() - datetime.fromisoformat(stamp).timestamp() < 7200:
-                            active_eps.add((int(item.get("season") or 1), int(item.get("episode") or 0)))
-                    except (TypeError, ValueError, OverflowError):
-                        pass
+            active_eps = covered_episodes.get(tid, set())
             uncovered_by_tmdb[tid] = missing - active_eps
             if missing <= active_eps:
                 covered_tmdb[tid] = aired_max
