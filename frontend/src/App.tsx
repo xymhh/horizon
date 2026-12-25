@@ -150,6 +150,9 @@ function App() {
   const [re0Resources, setRe0Resources] = useState<Row[]>([]);
   const [re0ResourceError, setRe0ResourceError] = useState("");
   const [re0ResourceLoading, setRe0ResourceLoading] = useState(false);
+  const [siteResources, setSiteResources] = useState<Row[]>([]);
+  const [siteResourceErrors, setSiteResourceErrors] = useState<Record<string, string>>({});
+  const [siteResourceLoading, setSiteResourceLoading] = useState(false);
   const [expandedChannelGroup, setExpandedChannelGroup] = useState<string>("");
   const [showAllChannelGroups, setShowAllChannelGroups] = useState(false);
   const [subscribed, setSubscribed] = useState<Row[]>([]);
@@ -316,6 +319,7 @@ function App() {
   useEffect(() => {
     if (!detail) return;
     setMissing(null); setResources([]); setRe0Resources([]); setRe0ResourceError("");
+    setSiteResources([]); setSiteResourceErrors({});
     setDetailResourcesLoading(true);
     api(`/emby/missing/${detail.media_type}/${detail.tmdb_id}`).then(setMissing).catch(() => setMissing(null));
     api(`/media-resources/${detail.tmdb_id}?title=${encodeURIComponent(detail.title || "")}&media_type=${encodeURIComponent(detail.media_type || "")}`).then(data => setResources(data.items || [])).catch(() => setResources([])).finally(() => setDetailResourcesLoading(false));
@@ -324,6 +328,15 @@ function App() {
       .then(data => { setRe0Resources(data.items || []); setRe0ResourceError(data.error || ""); })
       .catch(error => { setRe0Resources([]); setRe0ResourceError((error as Error).message); })
       .finally(() => setRe0ResourceLoading(false));
+    setSiteResourceLoading(true);
+    Promise.all(["dian115", "hdhaven"].map(site =>
+      api("/sites/resources/search", { method: "POST", body: JSON.stringify({ site, tmdb_id: detail.tmdb_id, title: detail.title, year: detail.year, media_type: detail.media_type }) })
+        .then(data => ({ site, items: data.items || [], error: data.error || "" }))
+        .catch(error => ({ site, items: [], error: (error as Error).message }))
+    )).then(results => {
+      setSiteResources(results.flatMap(result => result.items));
+      setSiteResourceErrors(Object.fromEntries(results.filter(result => result.error).map(result => [result.site, result.error])));
+    }).finally(() => setSiteResourceLoading(false));
   }, [detail?.tmdb_id, detail?.media_type, detail?.title, detailRefresh]);
   useEffect(() => {
     if (!detail?.tmdb_id) return;
@@ -485,16 +498,19 @@ function App() {
     } catch (error) { notify((error as Error).message); }
   }
   async function transferResource(resource: Row) {
-    if (resourceChannel(resource) !== "Re0") { await queueChannelTransfer(resource); return; }
+    const channel = resourceChannel(resource);
+    if (channel === "Telegram") { await queueChannelTransfer(resource); return; }
     const points = Math.max(0, Number(resource.points || resource.cost_points || 0));
     const paid = points > 0 && !resource.unlocked;
     if (paid && !window.confirm(`该资源需要 ${points} 积分。确认花费积分并转存到 115 吗？`)) return;
-    const key = `Re0:${resource.id || resource.candidate_item_id || resource.slug || resource.share_url}`;
+    const key = `${channel}:${resource.id || resource.candidate_item_id || resource.slug || resource.share_url}`;
     setTransferStates(current => ({ ...current, [key]: "processing" }));
     try {
-      const result = await api("/re0/resources/transfer", { method: "POST", body: JSON.stringify({ resource, confirm_paid: paid }) });
+      const result = channel === "Re0"
+        ? await api("/re0/resources/transfer", { method: "POST", body: JSON.stringify({ resource, confirm_paid: paid }) })
+        : await api("/sites/resources/transfer", { method: "POST", body: JSON.stringify({ site: channel, resource, confirm_paid: paid, tmdb_id: detail?.tmdb_id, media_type: detail?.media_type }) });
       setTransferStates(current => ({ ...current, [key]: "queued" }));
-      notify(result.result?.message || "Re0 资源已提交到 115 转存");
+      notify(result.result?.message || `${channel} 资源已提交到 115 转存`);
     } catch (error) {
       setTransferStates(current => ({ ...current, [key]: "failed" }));
       notify((error as Error).message);
@@ -561,10 +577,12 @@ function App() {
     <Toaster />
     <header className="topbar"><button className="top-brand" onClick={() => { setDetail(null); setScreen("explore"); }}><Logo /><span>视界 Horizon</span></button><div className="top-actions"><span className="online-dot">在线</span><button className="icon-button" aria-label="刷新数据" onClick={() => { void loadQueues(); void loadChannels(); if (exploreTab === "movie" || exploreTab === "tv") void loadExplore(); }}><RefreshCw /></button><button className="icon-button" aria-label="退出登录" onClick={() => void logout()}><LogOut /></button></div></header>
     <main className="main-content">
-      {detail && <DetailPage detail={detail} missing={missing} resources={[...resources, ...re0Resources]}
+      {detail && <DetailPage detail={detail} missing={missing} resources={[...resources, ...re0Resources, ...siteResources]}
         subscribed={isSubscribed(detail)} busy={busy}
-        resourcesLoading={detailResourcesLoading || re0ResourceLoading}
+        resourcesLoading={detailResourcesLoading || re0ResourceLoading || siteResourceLoading}
         re0Connected={!!integrations.cloud_logins?.Re0} re0Error={re0ResourceError}
+        siteConnected={{ dian115: !!integrations.cloud_logins?.dian115, hdhaven: !!integrations.cloud_logins?.hdhaven }}
+        siteErrors={siteResourceErrors}
         transferStates={transferStates} isSubscribedItem={isSubscribed}
         onBack={() => setDetail(null)}
         onToggleSubscription={() => void toggleSubscription(detail)}
@@ -636,7 +654,7 @@ function App() {
       {!detail && screen === "settings" && <form className="settings-screen" onSubmit={saveSettings}>
         {settingsError && <InlineMessage text={settingsError} retry={()=>void loadSettings()} />}
         <SettingsSection n="01" title="TTD 连接" note="TMDB 与频道配置沿用 TTD 中的现有凭据。"><StatusLine label="连接状态" value={settingsError ? "未连接" : "已读取设置"} /><StatusLine label="TMDB 密钥" value={integrations.tmdb_configured ? "已配置" : "未配置"} /><p className="settings-help">API 凭据继续由服务端从 TTD 配置读取，浏览器不会接触密钥。</p></SettingsSection>
-        <SettingsSection n="02" title="渠道登录与积分解锁" note="Re0 沿用 TTD 已授权账号，默认只转免费或已解锁资源。"><div className="provider-grid">{["Re0", "dian115", "hdhaven"].map(x=><StatusLine key={x} label={x} value={integrations.cloud_logins?.[x] ? (x === "Re0" ? "已连接" : "已登录") : "未接入"} />)}</div><label className="setting-label">每日积分预算<Input type="number" min="0" value={settings.unlock_budget ?? 0} onChange={e=>setSettings({...settings,unlock_budget:Math.max(0,Number(e.target.value))})} /><small>默认 0，不自动执行付费解锁。</small></label></SettingsSection>
+        <SettingsSection n="02" title="渠道登录与积分解锁" note="Re0 沿用 TTD 已授权账号；dian115/hdhaven 的 Cookie 在 TTD「我的插件」里填，默认不花积分。"><div className="provider-grid">{["Re0", "dian115", "hdhaven"].map(x=><StatusLine key={x} label={x} value={integrations.cloud_logins?.[x] ? "已接入" : "未接入"} />)}</div><label className="setting-label">每日积分预算<Input type="number" min="0" value={settings.unlock_budget ?? 0} onChange={e=>setSettings({...settings,unlock_budget:Math.max(0,Number(e.target.value))})} /><small>默认 0，不自动执行付费解锁。</small></label></SettingsSection>
         <SettingsSection n="03" title="频道设置"><div className="setting-line"><div><b>启用频道监控</b><small>按 TTD 插件当前配置同步</small></div><Switch checked={!!settings.enable_channel_monitor} onCheckedChange={v=>setSettings({...settings,enable_channel_monitor:v})} /></div><div className="setting-line"><div><b>视界自动转存</b><small>命中订阅且 Emby 标记缺集后进入 Horizon 转存队列</small></div><Switch checked={settings.auto_transfer_enabled !== false} onCheckedChange={v=>setSettings({...settings,auto_transfer_enabled:v})} /></div><label className="setting-label">监控频道（每行一个）<Textarea rows={4} value={settings.monitor_channels || ""} onChange={e=>setSettings({...settings,monitor_channels:e.target.value})} /></label><div className="setting-line"><div><b>自动转存规则</b><small>只转已订阅的 TMDB 编号，没订阅、没匹配上编号的一律不转。</small></div><Button type="button" variant="outline" onClick={()=>{setScreen("explore");setExploreTab("subscribed");}}>去已订阅</Button></div></SettingsSection>
         <SettingsSection n="04" title="Emby 连接"><StatusLine label="缺集检测" value={integrations.emby_configured ? "已配置" : "未接入或未配置"} /><p className="settings-help">未获得可验证的 Emby 库与季集基准时，海报和详情不显示缺集数量。</p></SettingsSection>
         <SettingsSection n="05" title="AI 辅助识别" note="规则和 TMDB 标题匹配失败时，使用兼容 OpenAI Chat Completions 的接口识别剧名、年份、季数与集数。识别结果会缓存一天。默认关闭。"><div className="setting-line"><div><b>启用 AI 辅助识别</b><small>仅在常规匹配失败后调用</small></div><Switch checked={!!settings.ai_identification_enabled} onCheckedChange={v=>setSettings({...settings,ai_identification_enabled:v})} /></div><label className="setting-label">接口地址<Input value={settings.ai_api_base_url || ""} onChange={e=>setSettings({...settings,ai_api_base_url:e.target.value})} placeholder="https://api.example.com/v1" /></label><label className="setting-label">API Key<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={settings.ai_api_key || ""} onChange={e=>setSettings({...settings,ai_api_key:e.target.value})} placeholder={settings.ai_api_key_configured ? "已保存 · 输入新密钥可替换" : "输入 API Key"} /><small>{settings.ai_api_key_configured ? "已配置，密钥不会回显。留空会保留现有密钥。" : "密钥仅保存在服务端。"}</small></label><label className="setting-label">模型名<Input value={settings.ai_model || ""} onChange={e=>setSettings({...settings,ai_model:e.target.value})} placeholder="模型名称" /></label><Button type="button" variant="outline" disabled={aiTesting} onClick={()=>void testAiSettings()}>{aiTesting&&<LoaderCircle className="animate-spin"/>}测试 AI 接口</Button></SettingsSection>

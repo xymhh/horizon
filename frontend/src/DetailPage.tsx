@@ -47,8 +47,9 @@ function dateText(value: unknown) {
 }
 function transferStateKey(resource: Row) {
   // Must match the keys App.tsx writes into transferStates.
-  if (resourceChannel(resource) === "Re0") {
-    return `Re0:${resource.id || resource.candidate_item_id || resource.slug || resource.share_url}`;
+  const channel = resourceChannel(resource);
+  if (channel !== "Telegram") {
+    return `${channel}:${resource.id || resource.candidate_item_id || resource.slug || resource.share_url}`;
   }
   return `${resource.channel_id}:${resource.message_id || resource.id}`;
 }
@@ -78,6 +79,8 @@ export interface DetailPageProps {
   resourcesLoading: boolean;
   re0Connected: boolean;
   re0Error: string;
+  siteConnected: Record<string, boolean>;
+  siteErrors: Record<string, string>;
   transferStates: Record<string, string>;
   isSubscribedItem: (item: Row) => boolean;
   onBack: () => void;
@@ -304,7 +307,7 @@ export default function DetailPage(props: DetailPageProps) {
             const label = name === "全部" ? "全部渠道" : name === "Telegram" ? "TG 频道" : name;
             const count = name === "全部" ? resources.length
               : stat && stat.total > 0 ? stat.total
-              : name === "Telegram" || (name === "Re0" && props.re0Connected) ? 0 : "未接入";
+              : name === "Telegram" || (name === "Re0" && props.re0Connected) || props.siteConnected[name] ? 0 : "未接入";
             return <button type="button" role="tab" key={name} aria-selected={channelFilter === name}
               className={channelFilter === name ? "on" : ""}
               onClick={() => { setChannelFilter(name); setVisibleCount(10); }}>
@@ -329,13 +332,15 @@ export default function DetailPage(props: DetailPageProps) {
         </p>
         {props.re0Error && (channelFilter === "全部" || channelFilter === "Re0") &&
           <p className="d-res-error" role="status">Re0 搜索失败：{props.re0Error}</p>}
+        {["dian115", "hdhaven"].map(site => props.siteErrors[site] && (channelFilter === "全部" || channelFilter === site) &&
+          <p className="d-res-error" role="status" key={site}>{site} 搜索失败：{props.siteErrors[site]}</p>)}
         {visibleResources.length ? <div className="d-res-list">
           {visibleResources.slice(0, visibleCount).map((resource, index) => {
             const channel = resourceChannel(resource);
             const points = pointsOf(resource);
             const key = transferStateKey(resource);
             const state = props.transferStates[key];
-            const isRe0 = channel === "Re0";
+            const isRe0 = channel !== "Telegram";
             const meta = [
               resource.channel_title || resource.channel_id || channel,
               resource.episode_range && resource.episode_range !== "未识别" ? resource.episode_range : "",
@@ -387,11 +392,13 @@ export default function DetailPage(props: DetailPageProps) {
               加载更多（剩余 {visibleResources.length - visibleCount} 条）
             </Button>}
         </div> : !props.resourcesLoading && <p className="d-res-empty">
-          {channelFilter === "dian115" || channelFilter === "hdhaven"
+          {(channelFilter === "dian115" || channelFilter === "hdhaven") && !props.siteConnected[channelFilter]
             ? `${channelFilter} 渠道尚未接入`
             : channelFilter === "Re0" && !props.re0Connected
               ? "Re0 渠道尚未接入"
-              : "当前筛选下暂无资源"}
+              : props.siteErrors[channelFilter]
+                ? `${channelFilter} 搜索失败：${props.siteErrors[channelFilter]}`
+                : "当前筛选下暂无资源"}
         </p>}
       </div>
 

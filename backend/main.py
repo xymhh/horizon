@@ -3181,6 +3181,148 @@ async def re0_resource_transfer(request: Request):
         raise HTTPException(status_code=502, detail=str(result.get("message") or result.get("error") or "TTD 未接受该转存请求"))
     return {"ok": True, "result": result}
 
+SITE_PLUGIN_SOURCES = {
+    "dian115": "plugin:horizon-sites:dian115",
+    "hdhaven": "plugin:horizon-sites:hdhaven",
+}
+
+
+def normalize_site_resource(item: dict[str, Any], site: str) -> dict[str, Any]:
+    """TTD 自定义站点插件结果：积分/引用编码在 remark 里（平台不让插件写积分字段）。"""
+    remark = str(item.get("remark") or item.get("message_text") or "")
+    points_match = re.search(r"需(\d+)积分", remark)
+    points = int(points_match.group(1)) if points_match else 0
+    ref_match = re.search(r"horizon-ref=([^\s·]+)", remark)
+    ref = ref_match.group(1) if ref_match else ""
+    unlocked = "已解锁" in remark or points == 0
+    share_url = str(item.get("share_url") or item.get("url") or "")
+    is_115 = "115.com/s/" in share_url or "115cdn.com/s/" in share_url
+    episode = item.get("episode") if isinstance(item.get("episode"), dict) else {}
+    normalized = normalize_re0_resource(item)
+    normalized.update({
+        "id": f"{site}:{ref}" if ref else str(item.get("item_key") or share_url),
+        "source": site,
+        "provider": "115",
+        "points": points,
+        "unlocked": unlocked and is_115,
+        "ref": ref,
+        "share_url": share_url if is_115 else "",
+        "page_url": "" if is_115 else share_url,
+        "episode_range": episode.get("source_text") or normalized.get("episode_range") or "",
+        "remark": remark,
+    })
+    return normalized
+
+
+def site_search_errors(payload: Any) -> str:
+    data = payload.get("data") if isinstance(payload, dict) else None
+    errors = data.get("errors") if isinstance(data, dict) else None
+    if isinstance(errors, list) and errors:
+        first = errors[0] if isinstance(errors[0], dict) else {}
+        return str(first.get("error") or first.get("code") or "站点检索失败")
+    return ""
+
+
+@app.post("/api/sites/resources/search")
+async def site_resource_search(request: Request):
+    require_auth(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="搜索条件格式不正确")
+    site = str(body.get("site") or "")
+    if site not in SITE_PLUGIN_SOURCES:
+        raise HTTPException(status_code=400, detail="未知资源站点")
+    try:
+        tmdb_id = int(body.get("tmdb_id") or 0)
+    except (TypeError, ValueError):
+        tmdb_id = 0
+    title = str(body.get("title") or "").strip()
+    media_type = str(body.get("media_type") or "")
+    if tmdb_id <= 0 or not title or media_type not in {"movie", "tv"}:
+        raise HTTPException(status_code=400, detail="资源检索需要 TMDB ID、标题和媒体类型")
+    # 不带 provider 过滤：付费未解锁条目是站点页链接，带 115 会被 TTD 滤掉
+    search_payload = {
+        "tmdb_id": tmdb_id,
+        "media_type": media_type,
+        "title": title,
+        "year": str(body.get("year") or ""),
+        "sources": [SITE_PLUGIN_SOURCES[site]],
+        "aliases": body.get("aliases") if isinstance(body.get("aliases"), list) else [],
+    }
+    try:
+        payload = await ttd_request("POST", "/api/media/resources/search", search_payload, timeout=30)
+    except HTTPException as exc:
+        logging.warning(
+            "Site resource search unavailable site=%s tmdb_id=%s upstream=%s",
+            site, tmdb_id, sanitize_ttd_response_for_log(str(exc.detail)),
+        )
+        return {"items": [], "error": exc.detail, "upstream_unavailable": True}
+    error = site_search_errors(payload)
+    rows = re0_resource_rows(payload)
+    logging.info("Site resource search complete site=%s tmdb_id=%s count=%s", site, tmdb_id, len(rows))
+    return {
+        "items": [normalize_site_resource(row, site) for row in rows],
+        "error": error or None,
+        "upstream_unavailable": bool(error and not rows),
+    }
+
+
+@app.post("/api/sites/resources/transfer")
+async def site_resource_transfer(request: Request):
+    require_auth(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="转存内容格式不正确")
+    site = str(body.get("site") or "")
+    if site not in SITE_PLUGIN_SOURCES:
+        raise HTTPException(status_code=400, detail="未知资源站点")
+    item = body.get("resource") if isinstance(body.get("resource"), dict) else {}
+    resource = normalize_site_resource(item, site) if item.get("remark") else item
+    points = max(0, int(resource.get("points") or 0))
+    share_url = str(resource.get("share_url") or "")
+    if not ("115.com/s/" in share_url or "115cdn.com/s/" in share_url):
+        # 未解锁：确认积分后让插件现场解锁（插件内还有单条上限，默认 0 不花积分）
+        if points > 0 and body.get("confirm_paid") is not True:
+            raise HTTPException(status_code=400, detail="该资源需要积分，确认后才能转存")
+        ref = str(resource.get("ref") or "")
+        if not ref:
+            raise HTTPException(status_code=400, detail="资源缺少站点引用，无法解锁")
+        try:
+            tmdb_id = int(body.get("tmdb_id") or item.get("tmdb_id") or 0)
+        except (TypeError, ValueError):
+            tmdb_id = 0
+        media_type = str(body.get("media_type") or item.get("media_type") or "tv")
+        unlock_payload = {
+            "tmdb_id": tmdb_id,
+            "media_type": media_type if media_type in {"movie", "tv"} else "tv",
+            "title": f"horizon-unlock:{ref}:{points}",
+            "sources": [SITE_PLUGIN_SOURCES[site]],
+        }
+        payload = await ttd_request("POST", "/api/media/resources/search", unlock_payload, timeout=30)
+        rows = re0_resource_rows(payload)
+        unlocked_rows = [normalize_site_resource(row, site) for row in rows]
+        target = next((row for row in unlocked_rows if row.get("share_url")), None)
+        if target is None:
+            detail = site_search_errors(payload) or "解锁失败，未拿到 115 链接"
+            raise HTTPException(status_code=502, detail=detail)
+        share_url = target["share_url"]
+        resource = {**resource, **target}
+    payload = {
+        key: value for key, value in {
+            "provider": "115",
+            "source": SITE_PLUGIN_SOURCES[site],
+            "share_url": share_url,
+            "password": resource.get("password") or resource.get("access_code"),
+            "enforce_points_limit": True,
+            "max_points": 0,
+        }.items() if value is not None and value != ""
+    }
+    result = await ttd_request("POST", "/api/media/resources/transfer", payload, timeout=95)
+    if isinstance(result, dict) and (result.get("ok") is False or result.get("success") is False):
+        raise HTTPException(status_code=502, detail=str(result.get("message") or result.get("error") or "TTD 未接受该转存请求"))
+    return {"ok": True, "result": result}
+
+
 @app.get("/api/integrations")
 async def integrations(request: Request):
     require_auth(request)
@@ -3193,13 +3335,25 @@ async def integrations(request: Request):
         re0_connected = re0_authorized(re0)
     except HTTPException:
         re0_connected = False
+    site_available = {"dian115": False, "hdhaven": False}
+    try:
+        plugins = await ttd_request("GET", "/api/media/resources/plugins")
+        data = plugins.get("data") if isinstance(plugins, dict) else {}
+        for source in (data.get("sources") or []) if isinstance(data, dict) else []:
+            if not isinstance(source, dict):
+                continue
+            for site, key in SITE_PLUGIN_SOURCES.items():
+                if source.get("key") == key:
+                    site_available[site] = bool(source.get("available"))
+    except HTTPException:
+        pass
     return {
         "tmdb_configured": bool(str(env.get("ENV_TMDB_API_KEY") or "").strip()),
         "telegram_configured": bool(str(env.get("ENV_TG_API_ID") or "").strip() and str(env.get("ENV_TG_API_HASH") or "").strip()),
         "emby_configured": all(emby_settings_from_env(env)[:2]),
         "gopeed_configured": bool(GOPEED_BASE_URL and GOPEED_TOKEN),
         "transfer_115_configured": False,
-        "cloud_logins": {"Re0": re0_connected, "dian115": False, "hdhaven": False},
+        "cloud_logins": {"Re0": re0_connected, **site_available},
         "re0_configured": re0_connected,
     }
 
