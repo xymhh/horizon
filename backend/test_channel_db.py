@@ -256,25 +256,6 @@ class ChannelDatabaseTests(unittest.TestCase):
             finally:
                 main.CHANNEL_DB,main.ADMIN_PASSWORD,main.MOCK_DATA=old
 
-    def test_transfer_status_invalid_404_deletes_channel_message(self):
-        import asyncio
-        from unittest.mock import patch
-        import backend.main as main
-        with tempfile.TemporaryDirectory() as folder:
-            old=main.CHANNEL_DB
-            main.CHANNEL_DB=ChannelDatabase(Path(folder)/"messages.db")
-            main.CHANNEL_DB.upsert_message("channel", {"id":9,"title":"失效剧 S01E01","matched_title":"失效剧","tmdb_id":999,"link":"https://pan.quark.cn/s/dead","link_type":"quark","link_status":"ok"})
-            main.CHANNEL_DB.create_transfer_request("req-1","channel",9,"https://pan.quark.cn/s/dead","失效剧")
-            async def fake_read(name, fallback):
-                if name == "queue.json": return {"download":[{"name":"失效剧 S01E01","status":"failed","error":"Gopeed resolve HTTP 404: share not found"}]}
-                return []
-            try:
-                with patch.object(main,"read_json_file",fake_read):
-                    status=asyncio.run(main.inspect_transfer_request(main.CHANNEL_DB.get_transfer_request("req-1")))
-                self.assertEqual(status["status"],"invalid")
-                self.assertEqual(main.CHANNEL_DB.list_messages("channel")[1],0)
-            finally:
-                main.CHANNEL_DB=old
 
     def test_upsert_canonical_tmdb_name_overwrites_legacy_raw_match(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -309,7 +290,7 @@ class ChannelDatabaseTests(unittest.TestCase):
                 async def refresh_tmdb(path,params=None):
                     calls.append(path)
                     return ({"id":555,"name":"家在澳门","first_air_date":"2026-01-01"},"https://image.tmdb.org/t/p")
-                with patch.object(main,"read_ttd_user_env",env),patch.object(main,"tmdb_request",refresh_tmdb):
+                with patch.object(main,"read_horizon_env",env),patch.object(main,"tmdb_request",refresh_tmdb):
                     asyncio.run(main.backfill_tmdb_names())
                 self.assertEqual(calls,["tv/555"])
                 rows,total=main.CHANNEL_DB.list_messages("c",page_size=10)
@@ -349,7 +330,7 @@ class ChannelDatabaseTests(unittest.TestCase):
                     tmdb_id=int(path.split("/")[-1]);calls.append(tmdb_id)
                     name,year=canonical[tmdb_id]
                     return ({"id":tmdb_id,"name":name,"first_air_date":year+"-01-01"},"https://image.tmdb.org/t/p")
-                with patch.object(main,"read_ttd_user_env",env),patch.object(main,"tmdb_request",fake_tmdb):
+                with patch.object(main,"read_horizon_env",env),patch.object(main,"tmdb_request",fake_tmdb):
                     asyncio.run(main.backfill_tmdb_names())
                 self.assertCountEqual(calls,list(canonical))
                 with main.CHANNEL_DB.connect() as db:

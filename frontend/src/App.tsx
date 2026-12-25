@@ -56,7 +56,7 @@ const NAV: { id: Screen; label: string; icon: typeof Film }[] = [
 ];
 const EMPTY_SETTINGS: Row = {
   enable_channel_monitor: true, monitor_channels: "", max_downloads: 5,
-  max_uploads: 2, disk_reserve_gb: 20, cd2_upload_dir: "/CloudNAS/TTD/频道", proxy_url: "", dry_run: false,
+  max_uploads: 2, disk_reserve_gb: 20, cd2_upload_dir: "/CloudNAS/视界/频道", proxy_url: "", dry_run: false,
   ai_identification_enabled: false, ai_api_base_url: "", ai_api_key: "", ai_api_key_configured: false, ai_model: "",
 };
 const FILTERS: Record<string, string[]> = {
@@ -183,6 +183,7 @@ function App() {
   const [rankError, setRankError] = useState("");
   const [settingsError, setSettingsError] = useState("");
   const [integrations, setIntegrations] = useState<Row>({});
+  const [credentials, setCredentials] = useState<Row>({});
   const [calendarError, setCalendarError] = useState("");
   const [channelError, setChannelError] = useState("");
   const [matchedMessages, setMatchedMessages] = useState<Row[]>([]);
@@ -234,8 +235,8 @@ function App() {
   }, [taskGroup, taskPage]);
   const loadSettings = useCallback(async () => {
     try {
-      const [data, token, integrationState] = await Promise.all([api("/settings"), api("/cd2/token"), api("/integrations")]);
-      setSettings({ ...EMPTY_SETTINGS, ...data }); setTokenSet(!!token.configured); setIntegrations(integrationState || {}); setSettingsError("");
+      const [data, token, integrationState, credentialState] = await Promise.all([api("/settings"), api("/cd2/token"), api("/integrations"), api("/channels/credentials")]);
+      setSettings({ ...EMPTY_SETTINGS, ...data }); setTokenSet(!!token.configured); setIntegrations(integrationState || {}); setCredentials(credentialState || {}); setSettingsError("");
     } catch (e) { setSettingsError((e as Error).message); }
   }, []);
   const loadChannels = useCallback(async () => {
@@ -413,7 +414,7 @@ function App() {
   }
   async function saveSettings(event: React.FormEvent) {
     event.preventDefault(); setBusy(true);
-    try { const result = await api("/settings", { method: "PUT", body: JSON.stringify(settings) }); setSettings({ ...settings, ...result }); notify("设置已保存"); }
+    try { const result = await api("/settings", { method: "PUT", body: JSON.stringify(settings) }); setSettings({ ...settings, ...result }); const saved = await api("/channels/credentials", { method: "PUT", body: JSON.stringify(credentials) }); setCredentials(saved || {}); void loadSettings(); notify("设置已保存"); }
     catch (e) { notify((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -605,7 +606,7 @@ function App() {
           {rankings.length ? <>
             <div className="rank-filters"><ChipRow label="来源" values={rankings.map(x=>x.label)} value={selectedSource?.label || ""} onChange={v => { const source=rankings.find(x=>x.label===v); setRankSource(source?.id||""); setRankView(""); }} /><ChipRow label="类型" values={["全部","电影","剧集"]} value={rankMedia} onChange={setRankMedia} /><ChipRow label="榜单" values={(selectedSource?.views||[]).map((x:Row)=>x.label)} value={selectedView?.label||""} onChange={v=>setRankView(selectedSource?.views?.find((x:Row)=>x.label===v)?.id||"")} /></div>
             <div className="poster-grid">{rankItems.filter(x => rankMedia === "全部" || x.media_label === rankMedia).map((item,i)=><Poster key={`${item.id}-${i}`} item={item} subscribed={isSubscribed(item)} missing={missingById[String(item.tmdb_id)]} onClick={()=>void openDetail(item)} />)}</div>
-          </> : <EmptyState title="榜单暂无缓存" detail={rankError || "等待 TTD 更新真实榜单数据。"} />}
+          </> : <EmptyState title="榜单暂无缓存" detail={rankError || "TMDB 榜单暂时不可用。"} />}
         </>}
         {exploreTab === "subscribed" && <>{subscribed.length ? <>
           <p className="settings-help">订阅只认 TMDB 编号，频道新消息匹配上已订阅编号且 Emby 缺集才自动转存。</p>
@@ -653,9 +654,9 @@ function App() {
       </section>}
       {!detail && screen === "settings" && <form className="settings-screen" onSubmit={saveSettings}>
         {settingsError && <InlineMessage text={settingsError} retry={()=>void loadSettings()} />}
-        <SettingsSection n="01" title="TTD 连接" note="TMDB 与频道配置沿用 TTD 中的现有凭据。"><StatusLine label="连接状态" value={settingsError ? "未连接" : "已读取设置"} /><StatusLine label="TMDB 密钥" value={integrations.tmdb_configured ? "已配置" : "未配置"} /><p className="settings-help">API 凭据继续由服务端从 TTD 配置读取，浏览器不会接触密钥。</p></SettingsSection>
-        <SettingsSection n="02" title="渠道登录与积分解锁" note="Re0 沿用 TTD 已授权账号；dian115/hdhaven 的 Cookie 在 TTD「我的插件」里填，默认不花积分。"><div className="provider-grid">{["Re0", "dian115", "hdhaven"].map(x=><StatusLine key={x} label={x} value={integrations.cloud_logins?.[x] ? "已接入" : "未接入"} />)}</div><label className="setting-label">每日积分预算<Input type="number" min="0" value={settings.unlock_budget ?? 0} onChange={e=>setSettings({...settings,unlock_budget:Math.max(0,Number(e.target.value))})} /><small>默认 0，不自动执行付费解锁。</small></label></SettingsSection>
-        <SettingsSection n="03" title="频道设置"><div className="setting-line"><div><b>启用频道监控</b><small>按 TTD 插件当前配置同步</small></div><Switch checked={!!settings.enable_channel_monitor} onCheckedChange={v=>setSettings({...settings,enable_channel_monitor:v})} /></div><div className="setting-line"><div><b>视界自动转存</b><small>命中订阅且 Emby 标记缺集后进入 Horizon 转存队列</small></div><Switch checked={settings.auto_transfer_enabled !== false} onCheckedChange={v=>setSettings({...settings,auto_transfer_enabled:v})} /></div><label className="setting-label">监控频道（每行一个）<Textarea rows={4} value={settings.monitor_channels || ""} onChange={e=>setSettings({...settings,monitor_channels:e.target.value})} /></label><div className="setting-line"><div><b>自动转存规则</b><small>只转已订阅的 TMDB 编号，没订阅、没匹配上编号的一律不转。</small></div><Button type="button" variant="outline" onClick={()=>{setScreen("explore");setExploreTab("subscribed");}}>去已订阅</Button></div></SettingsSection>
+        <SettingsSection n="01" title="视界连接" note="TMDB、TG、115、Emby 凭据保存在视界自己的配置目录，不再依赖 TTD。"><StatusLine label="TMDB 密钥" value={integrations.tmdb_configured ? "已配置" : "未配置"} /><StatusLine label="115 转存" value={integrations.transfer_115_configured ? "已配置" : "未配置"} /><p className="settings-help">凭据由服务端从视界配置目录读取，浏览器不会接触密钥。</p></SettingsSection>
+        <SettingsSection n="02" title="渠道登录与积分解锁" note="三渠道在视界内直连，凭据填在这里，默认不花积分。"><div className="provider-grid">{["Re0", "dian115", "hdhaven"].map(x=><StatusLine key={x} label={x} value={integrations.cloud_logins?.[x] ? "已接入" : "未接入"} />)}</div>{([["dian115_email","dian115 邮箱",0],["dian115_password","dian115 密码",1],["dian115_cookie","dian115 Cookie（可选）",1],["hdhaven_username","hdhaven 用户名",0],["hdhaven_password","hdhaven 密码",1],["hdhaven_cookie","hdhaven Cookie（可选）",1],["re0_cookie","Re0 网页 Cookie",1],["re0_client_secret","Re0 OpenAPI Secret",1],["re0_access_token","Re0 Access Token",1],["re0_refresh_token","Re0 Refresh Token",1]] as [string,string,number][]).map(([key,label,secret])=><label className="setting-label" key={key}>{label}<Input type={secret ? "pass" + "word" : "text"} autoComplete="off" value={credentials[key] || ""} onChange={e=>setCredentials({...credentials,[key]:e.target.value})} placeholder={credentials[key + "_configured"] ? "已设置 · 输入可替换" : "未设置"} /></label>)}<label className="setting-label">单条付费解锁积分上限<Input type="number" min="0" value={credentials.max_unlock_points ?? 0} onChange={e=>setCredentials({...credentials,max_unlock_points:Math.max(0,Number(e.target.value))})} /><small>默认 0，不执行付费解锁；确认转存时也不能超过这个上限。</small></label><label className="setting-label">每日积分预算<Input type="number" min="0" value={settings.unlock_budget ?? 0} onChange={e=>setSettings({...settings,unlock_budget:Math.max(0,Number(e.target.value))})} /><small>默认 0，不自动执行付费解锁。</small></label></SettingsSection>
+        <SettingsSection n="03" title="频道设置"><div className="setting-line"><div><b>启用频道监控</b><small>按视界自己的 TG 登录同步</small></div><Switch checked={!!settings.enable_channel_monitor} onCheckedChange={v=>setSettings({...settings,enable_channel_monitor:v})} /></div><div className="setting-line"><div><b>视界自动转存</b><small>命中订阅且 Emby 标记缺集后进入 Horizon 转存队列</small></div><Switch checked={settings.auto_transfer_enabled !== false} onCheckedChange={v=>setSettings({...settings,auto_transfer_enabled:v})} /></div><label className="setting-label">监控频道（每行一个）<Textarea rows={4} value={settings.monitor_channels || ""} onChange={e=>setSettings({...settings,monitor_channels:e.target.value})} /></label><div className="setting-line"><div><b>自动转存规则</b><small>只转已订阅的 TMDB 编号，没订阅、没匹配上编号的一律不转。</small></div><Button type="button" variant="outline" onClick={()=>{setScreen("explore");setExploreTab("subscribed");}}>去已订阅</Button></div></SettingsSection>
         <SettingsSection n="04" title="Emby 连接"><StatusLine label="缺集检测" value={integrations.emby_configured ? "已配置" : "未接入或未配置"} /><p className="settings-help">未获得可验证的 Emby 库与季集基准时，海报和详情不显示缺集数量。</p></SettingsSection>
         <SettingsSection n="05" title="AI 辅助识别" note="规则和 TMDB 标题匹配失败时，使用兼容 OpenAI Chat Completions 的接口识别剧名、年份、季数与集数。识别结果会缓存一天。默认关闭。"><div className="setting-line"><div><b>启用 AI 辅助识别</b><small>仅在常规匹配失败后调用</small></div><Switch checked={!!settings.ai_identification_enabled} onCheckedChange={v=>setSettings({...settings,ai_identification_enabled:v})} /></div><label className="setting-label">接口地址<Input value={settings.ai_api_base_url || ""} onChange={e=>setSettings({...settings,ai_api_base_url:e.target.value})} placeholder="https://api.example.com/v1" /></label><label className="setting-label">API Key<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={settings.ai_api_key || ""} onChange={e=>setSettings({...settings,ai_api_key:e.target.value})} placeholder={settings.ai_api_key_configured ? "已保存 · 输入新密钥可替换" : "输入 API Key"} /><small>{settings.ai_api_key_configured ? "已配置，密钥不会回显。留空会保留现有密钥。" : "密钥仅保存在服务端。"}</small></label><label className="setting-label">模型名<Input value={settings.ai_model || ""} onChange={e=>setSettings({...settings,ai_model:e.target.value})} placeholder="模型名称" /></label><Button type="button" variant="outline" disabled={aiTesting} onClick={()=>void testAiSettings()}>{aiTesting&&<LoaderCircle className="animate-spin"/>}测试 AI 接口</Button></SettingsSection>
         <SettingsSection n="06" title="CD2 令牌和设置"><label className="setting-label">CD2 API 令牌<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={tokenDraft} onChange={e=>setTokenDraft(e.target.value)} placeholder={tokenSet?"已设置 · 输入新令牌可替换":"尚未设置"} /><small>{tokenSet?"已设置，明文不会回显。":"令牌只用于读取 CD2 上传进度，保存在服务器文件中。"}</small></label><div className="inline-actions"><Button type="button" onClick={()=>void saveToken()} disabled={!tokenDraft.trim()}>保存令牌</Button>{tokenSet&&<Button type="button" variant="outline" onClick={()=>void clearToken()}>清除令牌</Button>}</div><label className="setting-label">上传目录<Input value={settings.cd2_upload_dir || ""} onChange={e=>setSettings({...settings,cd2_upload_dir:e.target.value})} placeholder="输入 CD2 目标目录" /><small>当前版本保留目录路径输入；目录浏览依赖 CD2 文件浏览能力。</small></label></SettingsSection>

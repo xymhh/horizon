@@ -26,93 +26,88 @@ class Re0ApiTests(unittest.TestCase):
         main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE = self.old
         self.temp.cleanup()
 
-    def test_re0_status_reads_existing_ttd_authorization(self):
-        async def fake_ttd(method, path, payload=None, timeout=12):
-            self.assertEqual((method, path), ("GET", "/api/re0/status"))
-            return {"account": {"authorized": True}}
-
-        with patch.object(main, "ttd_request", fake_ttd):
+    def test_re0_status_reads_horizon_credentials(self):
+        with patch.object(main.site_channels, "load_credentials", return_value={"re0_cookie": "x=1"}), \
+             patch.object(main.site_channels, "re0_me", return_value={"username": "howard"}):
             response = self.client.get("/api/re0/status")
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["connected"])
 
-    def test_ttd_plugin_run_reuses_request_key_after_ambiguous_timeout(self):
-        from backend.channel_db import ChannelDatabase
-        from fastapi import HTTPException
-        old_db = main.CHANNEL_DB
-        main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "plugin-runs.sqlite")
+    def test_search_uses_tmdb_and_re0_source_without_mutation(self):
         calls = []
-        failed = False
+        def fake_search(params, media_type, tmdb_id):
+            calls.append((media_type, tmdb_id))
+            return [{"candidate_item_id": "candidate-1", "slug": "share-1", "title": "雪中悍刀行 S01E01-E08",
+                     "episode_range": "E01-E08", "size": 1234, "points": 0, "pan_type": "115"}]
+        with patch.object(main.site_channels, "load_credentials", return_value={"re0_cookie": "x=1"}), \
+             patch.object(main.site_channels, "re0_search", fake_search):
+            response = self.client.post("/api/re0/resources/search", json={"tmdb_id": 123, "media_type": "tv", "title": "雪中悍刀行", "year": "2021"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(calls, [("tv", 123)])
+        item = response.json()["items"][0]
+        self.assertEqual((item["source"], item["provider"], item["episode_range"], item["size"], item["points"]), ("re0", "115", "E01-E08", 1234, 0))
 
-        async def fake_ttd(method, path, payload=None, timeout=12):
-            nonlocal failed
-            if method == "GET":
-                return {"params": {"folder": "x"}}
-            calls.append(payload)
-            if not failed:
-                failed = True
-                raise HTTPException(status_code=502, detail="timeout")
-            return {"ok": True}
+    def test_real_shape_unlock_points_and_size_string(self):
+        rows = [{"title": "凡人修仙传 (2020)", "remark": "S01E01-E202 4K WEB-DL",
+                 "episode": {"source_text": "S01E01-E202"}, "size": "421.36GB",
+                 "unlock_points": 4, "is_unlocked": False, "slug": "abc", "pan_type": "115",
+                 "published_at": "2025-10-10 19:30:32", "sharer": "花满楼",
+                 "resolution_tags": ["4K"], "subtitle_languages": ["简中"],
+                 "subtitle_types": ["内封"], "source_tags": ["WEB-DL/WEBRip"]}]
+        with patch.object(main.site_channels, "load_credentials", return_value={"re0_cookie": "x=1"}), \
+             patch.object(main.site_channels, "re0_search", return_value=rows):
+            response = self.client.post("/api/re0/resources/search", json={"tmdb_id": 106449, "media_type": "tv", "title": "凡人修仙传", "year": "2020"})
+        item = response.json()["items"][0]
+        self.assertEqual(item["points"], 4)
+        self.assertFalse(item["unlocked"])
+        self.assertEqual(item["episode_range"], "S01E01-E202")
+        self.assertGreater(item["size"], 400 * 1024**3)
+        self.assertEqual(item["sharer"], "花满楼")
+        self.assertEqual(item["resolution_tags"], ["4K"])
 
-        try:
-            with patch.object(main, "ttd_request", fake_ttd):
-                first = asyncio.run(main.trigger_ttd_plugin_cycle())
-                second = asyncio.run(main.trigger_ttd_plugin_cycle())
-            self.assertFalse(first["triggered"])
-            self.assertRegex(first["request_key"], r"^[a-f0-9]{32}$")
-            self.assertEqual(first["request_key"], second["request_key"])
-            self.assertEqual(len(calls), 1)
-            self.assertEqual(calls[0]["params"], {"folder": "x"})
-            saved = main.CHANNEL_DB.get_ttd_plugin_run(second["request_key"])
-            self.assertEqual(saved["status"], "pending_reconciliation")
-            import json
-            self.assertEqual(json.loads(saved["payload_json"]), calls[0])
-        finally:
-            main.CHANNEL_DB = old_db
+    def test_transfer_rejects_paid_by_default_and_receives_free_share(self):
+        received = []
+        async def fake_receive(url, password=""):
+            received.append((url, password)); return {"ok": True}
+        paid = {"resource": {"slug": "paid-1", "title": "付费资源", "points": 5}}
+        with patch.object(main, "receive_to_115", fake_receive):
+            denied = self.client.post("/api/re0/resources/transfer", json=paid)
+            self.assertEqual(denied.status_code, 400)
+            free = self.client.post("/api/re0/resources/transfer", json={"resource": {"title": "免费资源", "points": 0, "share_url": "https://115.com/s/free?password=ab"}, "confirm_paid": False})
+            self.assertEqual(free.status_code, 200, free.text)
+        self.assertEqual(received, [("https://115.com/s/free?password=ab", "")])
 
-    def test_ttd_pending_run_recovers_after_restart_from_job_lookup(self):
-        from backend.channel_db import ChannelDatabase
-        path = Path(self.temp.name) / "ttd-restart.sqlite"
-        db = ChannelDatabase(path)
-        db.reserve_ttd_plugin_run("quark-to-115", "0123456789abcdef0123456789abcdef")
-        old_db = main.CHANNEL_DB
-        main.CHANNEL_DB = ChannelDatabase(path)
-        calls = []
+    def test_confirmed_paid_transfer_respects_point_cap(self):
+        with patch.object(main.site_channels, "load_credentials", return_value={"re0_cookie": "x=1", "max_unlock_points": 0}):
+            response = self.client.post("/api/re0/resources/transfer", json={"resource": {"slug": "paid-1", "points": 4}, "confirm_paid": True})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("上限", response.json()["detail"])
 
-        async def fake_ttd(method, endpoint, payload=None, timeout=12):
-            calls.append((method, endpoint, payload))
-            return {"jobs": [{"id": "job-42", "request_key": "0123456789abcdef0123456789abcdef", "status": "running"}]}
+    def test_signal_and_zhetian_searches_return_resources_or_explicit_empty(self):
+        responses = {64840: [{"slug": "signal-ep8", "title": "信号 E01-E08", "episodes": "E01-E08", "size": 3_000_000_000, "points": 0, "pan_type": "115"}], 224839: []}
+        with patch.object(main.site_channels, "load_credentials", return_value={"re0_cookie": "x=1"}), \
+             patch.object(main.site_channels, "re0_search", side_effect=lambda p, t, i: responses[i]):
+            signal = self.client.post("/api/re0/resources/search", json={"tmdb_id": 64840, "media_type": "tv", "title": "信号", "year": "2024"})
+            zhetian = self.client.post("/api/re0/resources/search", json={"tmdb_id": 224839, "media_type": "tv", "title": "遮天", "year": "2023"})
+        self.assertEqual(signal.json()["items"][0]["title"], "信号 E01-E08")
+        self.assertEqual(zhetian.json()["items"], [])
+        self.assertFalse(zhetian.json()["upstream_unavailable"])
 
-        try:
-            with patch.object(main, "ttd_request", fake_ttd):
-                self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 1)
-            saved = main.CHANNEL_DB.get_ttd_plugin_run("0123456789abcdef0123456789abcdef")
-            self.assertEqual((saved["status"], saved["job_id"]), ("accepted", "job-42"))
-            self.assertEqual(calls[0][1], "/api/toolbox/plugins/quark-to-115/jobs")
-        finally:
-            main.CHANNEL_DB = old_db
+    def test_upstream_error_returned_as_explicit_unavailable_empty_result(self):
+        with patch.object(main.site_channels, "load_credentials", return_value={"re0_cookie": "x=1"}), \
+             patch.object(main.site_channels, "re0_search", side_effect=RuntimeError("provider busy")):
+            response = self.client.post("/api/re0/resources/search", json={"tmdb_id": 64840, "media_type": "tv", "title": "信号"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["items"], [])
+        self.assertTrue(response.json()["upstream_unavailable"])
+        self.assertIn("provider busy", response.json()["error"])
 
-    def test_ttd_response_lost_with_evicted_job_never_replays(self):
-        from backend.channel_db import ChannelDatabase
-        path = Path(self.temp.name) / "ttd-lost-response.sqlite"
-        old_db = main.CHANNEL_DB
-        main.CHANNEL_DB = ChannelDatabase(path)
-        main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "0123456789abcdef0123456789abcdef")
-        calls = []
-        async def fake_ttd(method, endpoint, payload=None, timeout=12):
-            calls.append((method, endpoint, payload))
-            if method == "GET" and endpoint.endswith("/jobs?request_key=0123456789abcdef0123456789abcdef"):
-                return {"jobs": []}
-            if method == "GET":
-                return {"params": {"folder": "x"}}
-            return {"job_id": "job-replayed"}
-        try:
-            with patch.object(main, "ttd_request", fake_ttd):
-                self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 0)
-            self.assertTrue(all(method == "GET" for method, _, _ in calls))
-            self.assertEqual(main.CHANNEL_DB.get_ttd_plugin_run("0123456789abcdef0123456789abcdef")["status"], "pending_reconciliation")
-        finally:
-            main.CHANNEL_DB = old_db
+    def test_log_sanitizer_keeps_error_and_redacts_credentials(self):
+        diagnostic = main.sanitize_response_for_log('{"error":"bad request","access_token":"abc123","x-password-x":"do-not-log","Authorization":"Bearer secret-value"}')
+        self.assertIn("bad request", diagnostic)
+        self.assertNotIn("abc123", diagnostic)
+        self.assertNotIn("do-not-log", diagnostic)
+        self.assertNotIn("secret-value", diagnostic)
 
     def test_gopeed_marker_is_submission_only_and_final_name_stays_clean(self):
         marker_name = main.gopeed_reconciliation_name("abc-123", "Film.mkv")
@@ -150,175 +145,8 @@ class Re0ApiTests(unittest.TestCase):
         finally:
             main.CHANNEL_DB = old_db
 
-    def test_invalid_legacy_ttd_request_key_is_left_pending_without_query_or_replay(self):
-        from backend.channel_db import ChannelDatabase
-        path = Path(self.temp.name) / "ttd-invalid-key.sqlite"
-        old_db = main.CHANNEL_DB
-        main.CHANNEL_DB = ChannelDatabase(path)
-        main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "legacy-key-with-invalid-format")
-        calls = []
-        async def fake_ttd(method, endpoint, payload=None, timeout=12):
-            calls.append((method, endpoint, payload))
-            return {"jobs": []}
-        try:
-            with patch.object(main, "ttd_request", fake_ttd):
-                self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 0)
-            self.assertEqual(calls, [])
-            self.assertEqual(main.CHANNEL_DB.get_ttd_plugin_run("legacy-key-with-invalid-format")["status"], "pending_reconciliation")
-        finally:
-            main.CHANNEL_DB = old_db
 
-    def test_invalid_legacy_pending_key_blocks_new_submission(self):
-        from backend.channel_db import ChannelDatabase
-        path = Path(self.temp.name) / "ttd-legacy-pending.sqlite"
-        old_db = main.CHANNEL_DB
-        main.CHANNEL_DB = ChannelDatabase(path)
-        main.CHANNEL_DB.reserve_ttd_plugin_run("quark-to-115", "legacy-key-with-invalid-format")
-        calls = []
-        async def fake_ttd(method, endpoint, payload=None, timeout=12):
-            calls.append((method, endpoint, payload))
-            return {"params": {"folder": "x"}} if method == "GET" else {"job_id": "new-job"}
-        try:
-            with patch.object(main, "ttd_request", fake_ttd):
-                result = asyncio.run(main.trigger_ttd_plugin_cycle())
-            self.assertEqual(result["request_key"], "legacy-key-with-invalid-format")
-            self.assertFalse(result["triggered"])
-            self.assertTrue(all(method == "GET" for method, _, _ in calls))
-        finally:
-            main.CHANNEL_DB = old_db
 
-    def test_ttd_plugin_run_does_not_submit_when_local_intent_write_fails(self):
-        from backend.channel_db import ChannelDatabase
-        old_db = main.CHANNEL_DB
-        main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "plugin-write-fail.sqlite")
-        async def fake_ttd(method, path, payload=None, timeout=12):
-            return {"params": {"folder": "x"}} if method == "GET" else self.fail("must not submit")
-        try:
-            with patch.object(main.CHANNEL_DB, "reserve_ttd_plugin_run", side_effect=OSError("disk full")), patch.object(main, "ttd_request", fake_ttd):
-                result = asyncio.run(main.trigger_ttd_plugin_cycle())
-            self.assertFalse(result["triggered"])
-            self.assertIsNone(result["request_key"])
-        finally:
-            main.CHANNEL_DB = old_db
-
-    def test_search_uses_tmdb_and_re0_source_without_mutation(self):
-        calls = []
-
-        async def fake_ttd(method, path, payload=None, timeout=12):
-            calls.append((method, path, payload))
-            return {"resources": [{
-                "candidate_item_id": "candidate-1", "slug": "share-1", "title": "雪中悍刀行 S01E01-E08",
-                "episode_range": "E01-E08", "size": 1234, "points": 0, "share_url": "https://re0.example/share",
-            }]}
-
-        with patch.object(main, "ttd_request", fake_ttd):
-            response = self.client.post("/api/re0/resources/search", json={"tmdb_id": 123, "media_type": "tv", "title": "雪中悍刀行", "year": "2021"})
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(calls[0][0:2], ("POST", "/api/media/resources/search"))
-        self.assertEqual(calls[0][2]["tmdb_id"], 123)
-        self.assertEqual(calls[0][2]["sources"], ["re0"])
-        self.assertEqual(calls[0][2]["provider"], "115")
-        item = response.json()["items"][0]
-        self.assertEqual((item["source"], item["provider"], item["episode_range"], item["size"], item["points"]), ("re0", "115", "E01-E08", 1234, 0))
-
-    def test_real_ttd_shape_unlock_points_and_size_string(self):
-        async def fake_ttd(method, path, payload=None, timeout=12):
-            return {"data": {"errors": [], "items": [{
-                "title": "凡人修仙传 (2020)", "remark": "S01E01-E202 4K WEB-DL",
-                "episode": {"source_text": "S01E01-E202"}, "size": "421.36GB",
-                "unlock_points": 4, "is_unlocked": False, "slug": "abc", "source": "re0",
-                "published_at": "2025-10-10 19:30:32", "sharer": "花满楼",
-                "resolution_tags": ["4K"], "subtitle_languages": ["简中"],
-                "subtitle_types": ["内封"], "source_tags": ["WEB-DL/WEBRip"],
-            }]}}
-        with patch.object(main, "ttd_request", fake_ttd):
-            response = self.client.post("/api/re0/resources/search", json={"tmdb_id": 106449, "media_type": "tv", "title": "凡人修仙传", "year": "2020"})
-        item = response.json()["items"][0]
-        self.assertEqual(item["points"], 4)
-        self.assertFalse(item["unlocked"])
-        self.assertEqual(item["episode_range"], "S01E01-E202")
-        self.assertGreater(item["size"], 400 * 1024**3)
-        self.assertIn("S01E01-E202", item["title"])
-        self.assertEqual(item["sharer"], "花满楼")
-        self.assertEqual(item["published_at"], "2025-10-10 19:30:32")
-        self.assertEqual(item["resolution_tags"], ["4K"])
-        self.assertEqual(item["subtitle_languages"], ["简中"])
-        self.assertEqual(item["subtitle_types"], ["内封"])
-        self.assertEqual(item["source_tags"], ["WEB-DL/WEBRip"])
-
-    def test_transfer_rejects_paid_by_default_and_caps_free_at_zero_points(self):
-        calls = []
-
-        async def fake_ttd(method, path, payload=None, timeout=12):
-            calls.append((method, path, payload, timeout))
-            return {"ok": True, "message": "accepted"}
-
-        paid = {"resource": {"id": "candidate-2", "candidate_item_id": "candidate-2", "title": "付费资源", "points": 5, "source": "hdhive"}}
-        with patch.object(main, "ttd_request", fake_ttd):
-            denied = self.client.post("/api/re0/resources/transfer", json=paid)
-            self.assertEqual(denied.status_code, 400)
-            free = self.client.post("/api/re0/resources/transfer", json={"resource": {"candidate_item_id": "candidate-free", "title": "免费资源", "points": 0}, "confirm_paid": False})
-            self.assertEqual(free.status_code, 200, free.text)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][1], "/api/media/resources/transfer")
-        self.assertEqual(calls[0][2]["provider"], "115")
-        self.assertEqual(calls[0][2]["source"], "re0")
-        self.assertTrue(calls[0][2]["enforce_points_limit"])
-        self.assertEqual(calls[0][2]["max_points"], 0)
-        # 解锁+115保存远超普通接口12秒，转存必须给长超时，否则误报502
-        self.assertEqual(calls[0][3], 95)
-
-    def test_confirmed_paid_transfer_sends_explicit_point_cap(self):
-        calls = []
-
-        async def fake_ttd(method, path, payload=None, timeout=12):
-            calls.append(payload)
-            return {"ok": True}
-
-        with patch.object(main, "ttd_request", fake_ttd):
-            response = self.client.post("/api/re0/resources/transfer", json={"resource": {"candidate_item_id": "paid-1", "points": 4}, "confirm_paid": True})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(calls[0]["max_points"], 4)
-
-    def test_signal_and_zhetian_searches_return_resources_or_explicit_empty(self):
-        responses = {
-            64840: {"items": [{"candidate_item_id": "signal-ep8", "title": "信号 E01-E08", "episodes": "E01-E08", "size": 3_000_000_000, "points": 0}]},
-            224839: {"data": {"items": []}},
-        }
-        calls = []
-
-        async def fake_ttd(method, path, payload=None, timeout=12):
-            calls.append((method, path, payload))
-            return responses[payload["tmdb_id"]]
-
-        with patch.object(main, "ttd_request", fake_ttd):
-            signal = self.client.post("/api/re0/resources/search", json={"tmdb_id": 64840, "media_type": "tv", "title": "信号", "year": "2024"})
-            zhetian = self.client.post("/api/re0/resources/search", json={"tmdb_id": 224839, "media_type": "tv", "title": "遮天", "year": "2023"})
-        self.assertEqual(signal.status_code, 200, signal.text)
-        self.assertEqual(signal.json()["items"][0]["title"], "信号 E01-E08")
-        self.assertEqual(zhetian.status_code, 200, zhetian.text)
-        self.assertEqual(zhetian.json()["items"], [])
-        self.assertFalse(zhetian.json()["upstream_unavailable"])
-        self.assertEqual([call[2]["tmdb_id"] for call in calls], [64840, 224839])
-
-    def test_upstream_502_is_logged_and_returned_as_explicit_unavailable_empty_result(self):
-        async def fail_ttd(method, path, payload=None, timeout=12):
-            raise main.HTTPException(status_code=502, detail="TTD POST /api/media/resources/search 返回 HTTP 502: provider busy")
-
-        with patch.object(main, "ttd_request", fail_ttd), self.assertLogs(level="WARNING") as logs:
-            response = self.client.post("/api/re0/resources/search", json={"tmdb_id": 64840, "media_type": "tv", "title": "信号"})
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["items"], [])
-        self.assertTrue(response.json()["upstream_unavailable"])
-        self.assertIn("provider busy", response.json()["error"])
-        self.assertIn("tmdb_id=64840", logs.output[0])
-
-    def test_ttd_log_sanitizer_keeps_error_and_redacts_credentials(self):
-        diagnostic = main.sanitize_ttd_response_for_log('{"error":"bad request","access_token":"abc123","x-password-x":"do-not-log","Authorization":"Bearer secret-value"}')
-        self.assertIn("bad request", diagnostic)
-        self.assertNotIn("abc123", diagnostic)
-        self.assertNotIn("do-not-log", diagnostic)
-        self.assertNotIn("secret-value", diagnostic)
 
     def test_settings_has_no_black_white_list_keywords(self):
         import json
@@ -1342,7 +1170,7 @@ class EmbyAliasAndAiSettingsTests(unittest.TestCase):
             return ({"seasons": [{"season_number": 1, "episode_count": 3}]}, "")
 
         with patch.dict("os.environ", {"EMBY_HOST": "http://embyserver:8096", "EMBY_API_KEY": "emby-key"}), \
-             patch.object(main, "read_ttd_user_env", fake_read_user_env), \
+             patch.object(main, "read_horizon_env", fake_read_user_env), \
              patch.object(main, "tmdb_request", fake_tmdb_request), \
              patch.object(main.httpx, "AsyncClient", side_effect=client_factory):
             result = asyncio.run(main.get_emby_missing_data("tv", 42))

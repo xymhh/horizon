@@ -21,7 +21,7 @@ class TransferRecoveryTests(unittest.TestCase):
         self.database = ChannelDatabase(self.root / 'horizon.sqlite')
         self.database_patch = patch.object(main, 'CHANNEL_DB', self.database)
         self.database_patch.start()
-        self.ttd_patch = patch.object(main, 'TTD_DB_DIR', self.root / 'ttd')
+        self.ttd_patch = patch.object(main, 'CONFIG_DIR', self.root / 'config')
         self.ttd_patch.start()
 
     def tearDown(self):
@@ -37,47 +37,8 @@ class TransferRecoveryTests(unittest.TestCase):
         self.database.create_media_task(row)
         return self.database.get_media_task(row['task_id'])
 
-    def test_lost_response_recovers_from_retained_ttd_store_without_replay(self):
-        key = 'a' * 32
-        original = {'request_key': key, 'params': {'folder': 'old'}, 'save_settings': False}
-        self.database.reserve_ttd_plugin_run('quark-to-115', key, json.dumps(original))
-        path = main.TTD_DB_DIR / 'toolbox/plugins/.jobs.sqlite3'
-        path.parent.mkdir(parents=True)
-        job = {'id': 'remote-job', 'plugin_id': 'quark-to-115', 'status': 'running'}
-        with sqlite3.connect(path) as db:
-            db.execute('CREATE TABLE jobs(id TEXT PRIMARY KEY,request_key TEXT,public_json TEXT)')
-            db.execute('INSERT INTO jobs VALUES(?,?,?)', ('remote-job', key, json.dumps(job)))
-        checksum = path.read_bytes()
-        # Reopening Horizon simulates recovery after process death.
-        reopened = ChannelDatabase(self.database.path)
-        network = AsyncMock(return_value={'jobs': []})
-        with patch.object(main, 'CHANNEL_DB', reopened), patch.object(main, 'ttd_request', network):
-            self.assertEqual(asyncio.run(main.reconcile_ttd_plugin_runs()), 1)
-        row = reopened.get_ttd_plugin_run(key)
-        self.assertEqual(row['job_id'], 'remote-job')
-        self.assertEqual(json.loads(row['payload_json']), original)
-        self.assertEqual(path.read_bytes(), checksum)
-        self.assertTrue(all(call.args[0] == 'GET' for call in network.await_args_list))
 
-    def test_uncertain_ttd_run_never_uses_changed_settings_or_replays_after_eviction(self):
-        key = 'b' * 32
-        original = {'request_key': key, 'params': {'folder': 'old'}, 'save_settings': False}
-        self.database.reserve_ttd_plugin_run('quark-to-115', key, json.dumps(original))
-        network = AsyncMock(side_effect=[{'params': {'folder': 'changed'}}, {'jobs': []}])
-        with patch.object(main, 'ttd_request', network):
-            result = asyncio.run(main.trigger_ttd_plugin_cycle())
-        self.assertFalse(result['triggered'])
-        self.assertEqual(result['request_key'], key)
-        self.assertEqual(json.loads(self.database.get_ttd_plugin_run(key)['payload_json']), original)
-        self.assertTrue(all(call.args[0] == 'GET' for call in network.await_args_list))
 
-    def test_ttd_acceptance_update_failure_retains_original_intent(self):
-        network = AsyncMock(side_effect=[{'params': {'folder': 'old'}}, {'job_id': 'created'}])
-        with patch.object(main, 'ttd_request', network), patch.object(self.database, 'mark_ttd_plugin_run_accepted', side_effect=sqlite3.OperationalError('disk full')):
-            result = asyncio.run(main.trigger_ttd_plugin_cycle())
-        row = self.database.get_ttd_plugin_run(result['request_key'])
-        self.assertEqual(row['status'], 'pending_reconciliation')
-        self.assertEqual(json.loads(row['payload_json']), network.await_args_list[1].args[2])
 
     def test_gopeed_path_marker_binds_only_unique_remote_task(self):
         self.create_task(status='pending_reconciliation', stage='submit')
@@ -329,7 +290,7 @@ class TransferRecoveryTests(unittest.TestCase):
         client = AsyncMock()
         client.__aenter__.return_value = client
         client.get.return_value = Response()
-        with patch.object(main, 'read_ttd_user_env', AsyncMock(return_value={'ENV_115_COOKIES': 'test', 'ENV_115_UPLOAD_PID': 'folder'})), patch.object(main.httpx, 'AsyncClient', return_value=client):
+        with patch.object(main, 'read_horizon_env', AsyncMock(return_value={'ENV_115_COOKIES': 'test', 'ENV_115_UPLOAD_PID': 'folder'})), patch.object(main.httpx, 'AsyncClient', return_value=client):
             states = asyncio.run(main.get_115_upload_states({'Wrong.mkv': 4, 'Both.mkv': 4, 'Good.mkv': 4}))
         self.assertEqual(states, {'Wrong.mkv': 'size_mismatch', 'Both.mkv': 'uploading', 'Good.mkv': 'done'})
 

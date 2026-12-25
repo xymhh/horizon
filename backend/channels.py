@@ -1,95 +1,18 @@
-# 视界双站点：dian115（癫影 m.dian115.com）+ hdhaven（栖影 hdhaven.com）
-#
-# 两个站都走网页接口（凭据在「我的插件」设置里填，不写进代码）：
-# - dian115：资源列表按 TMDB 编号读，不登录也能看；站点要求浏览器证明签名
-#   （ECDSA P-256），这里用 cryptography 现场生成密钥签名。登录填邮箱+密码
-#   即可（站点未开人机验证，2026-12-25 实测），插件自动登录换会话；
-#   也可改填 Cookie。免费/已解锁的直接返回 115 分享链接。
-# - hdhaven：资源列表必须登录。登录强制 Cloudflare 人机验证（Turnstile），
-#   填账号+密码即可：插件调 horizon 内部接口，由 horizon 用常驻浏览器
-#   求解人机验证并完成登录、缓存 Cookie（冷启动求解可能超过插件单站
-#   15 秒时限，所以登录放 horizon 侧，插件只取 Cookie；首次可能报
-#   「正在自动登录」，稍后重试命中缓存）。也可改填 Cookie，填了优先用。
-# - 付费资源默认不解锁（max_unlock_points 默认 0）：列表里只给站点页链接
-#   并标注积分。视界里点转存并确认积分后，会用 horizon-unlock: 标记标题
-#   再调一次检索，插件核对积分不超过上限才真正解锁。
-# 只返回 115 分享，离线/磁力/ED2K 不返回（视界只转 115）。
+"""视界自有三渠道客户端（dian115/hdhaven），不经 TTD。
 
+凭据来自视界 config 目录的 channel_credentials.json；hdhaven 账号密码
+由 main 用内嵌浏览器换 Cookie 后注入 params["hdhaven_cookie"]。
+"""
 import base64
 import json
 import os
+import pathlib
 import re
 import secrets
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
-
-PLUGIN_MANIFEST = {
-    "schema_version": 1,
-    "id": "horizon-sites",
-    "name": "视界双站点 dian115+hdhaven",
-    "version": "1.2.0",
-    "description": "dian115（癫影）与 hdhaven（栖影）115 资源检索，两站都填账号密码自动登录，默认不花积分",
-    "author": "Howard",
-    "timeout": 60,
-    "media_sources": [
-        {"id": "dian115", "label": "dian115"},
-        {"id": "hdhaven", "label": "hdhaven"},
-    ],
-    "inputs": [
-        {
-            "name": "dian115_email",
-            "label": "dian115 邮箱",
-            "type": "email",
-            "required": False,
-            "help": "m.dian115.com 登录邮箱，与密码一起填，插件自动登录。不填也能看资源列表。",
-        },
-        {
-            "name": "dian115_password",
-            "label": "dian115 密码",
-            "type": "password",
-            "required": False,
-            "help": "m.dian115.com 登录密码。注意：插件设置在服务器本地明文保存。",
-        },
-        {
-            "name": "dian115_cookie",
-            "label": "dian115 Cookie（可选）",
-            "type": "password",
-            "required": False,
-            "help": "填了邮箱密码就不用填这个；只填 Cookie 也能登录。",
-        },
-        {
-            "name": "hdhaven_username",
-            "label": "hdhaven 用户名",
-            "type": "text",
-            "required": False,
-            "help": "hdhaven.com 登录用户名，与密码一起填，插件经 horizon 自动过人机验证登录。",
-        },
-        {
-            "name": "hdhaven_password",
-            "label": "hdhaven 密码",
-            "type": "password",
-            "required": False,
-            "help": "hdhaven.com 登录密码。注意：插件设置在服务器本地明文保存。",
-        },
-        {
-            "name": "hdhaven_cookie",
-            "label": "hdhaven Cookie（可选）",
-            "type": "password",
-            "required": False,
-            "help": "填了用户名密码就不用填这个；只填 Cookie 也能登录，且优先于账号密码。",
-        },
-        {
-            "name": "max_unlock_points",
-            "label": "单条付费解锁积分上限",
-            "type": "number",
-            "required": False,
-            "default": 0,
-            "min": 0,
-            "help": "默认 0 = 不花积分。调高后，视界里确认过的单条解锁不超过这个积分才执行。",
-        },
-    ],
-}
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -455,7 +378,7 @@ def _search_dian115(query, params):
 def _unlock_dian115(ref, declared_points, query, params):
     client = _dian_client(params)
     if not client.has_auth:
-        raise RuntimeError("未填 dian115 邮箱密码，无法解锁，请在 TTD 我的插件里填写")
+        raise RuntimeError("未填 dian115 邮箱密码，无法解锁，请在视界设置里填写")
     share_id = ref.split(":", 1)[0]
     shares = _dian_shares(client, query.get("media_type") or "tv", int(query.get("tmdb_id") or 0))
     share = next((s for s in shares if str(s.get("id")) == share_id), None)
@@ -468,7 +391,7 @@ def _unlock_dian115(ref, declared_points, query, params):
         if cost > 0 and cost > cap:
             raise RuntimeError(
                 f"该资源需 {cost} 积分，超过插件单条解锁上限 {cap}，"
-                "请在 TTD 我的插件里调高上限后再转存"
+                "请在视界设置里调高上限后再转存"
             )
         if cost > declared_points:
             raise RuntimeError(f"该资源实际需 {cost} 积分，与确认的 {declared_points} 不符，已停止解锁")
@@ -478,37 +401,11 @@ def _unlock_dian115(ref, declared_points, query, params):
 
 # ==================== hdhaven（栖影） ====================
 
-# horizon 内部自动登录接口（同一 Docker 网络内直连，只供插件调用）
-HORIZON_BASE = os.environ.get("HORIZON_BASE_URL", "http://horizon:8000").rstrip("/")
-_hdhaven_cookie_cache = {}
-
-
 def _hdhaven_cookie(params, force=False):
-    # 手填 Cookie 优先；否则用账号密码经 horizon 自动登录换 Cookie（horizon 侧缓存）
     cookie = _cookie(params, "hdhaven_cookie")
     if cookie:
         return cookie
-    username = str(params.get("hdhaven_username") or "").strip()
-    password = str(params.get("hdhaven_password") or "")
-    if not username or not password:
-        raise RuntimeError("未填 hdhaven 用户名密码，请在 TTD 我的插件里填写")
-    if not force and username in _hdhaven_cookie_cache:
-        return _hdhaven_cookie_cache[username]
-    try:
-        status, text = _http(
-            "POST", HORIZON_BASE + "/api/internal/hdhaven/login",
-            body={"username": username, "password": password, "force": force},
-            timeout=11,
-        )
-    except Exception as exc:
-        raise RuntimeError(f"连不上 horizon 自动登录服务：{exc}") from exc
-    payload = _json(text) or {}
-    if payload.get("pending"):
-        raise RuntimeError("hdhaven 正在自动登录（过人机验证中），请稍后再试")
-    if not payload.get("ok") or not payload.get("cookie"):
-        raise RuntimeError(payload.get("error") or f"hdhaven 自动登录失败（HTTP {status}）")
-    _hdhaven_cookie_cache[username] = payload["cookie"]
-    return payload["cookie"]
+    raise RuntimeError("未填 hdhaven Cookie 或账号密码，请在视界设置里填写")
 
 
 def _hdhaven_call(params, method, path, body=None):
@@ -647,7 +544,7 @@ def _unlock_hdhaven(ref, declared_points, query, params):
         if cost > 0 and cost > cap:
             raise RuntimeError(
                 f"该资源需 {cost} 积分，超过插件单条解锁上限 {cap}，"
-                "请在 TTD 我的插件里调高上限后再转存"
+                "请在视界设置里调高上限后再转存"
             )
         if cost > declared_points:
             raise RuntimeError(f"该资源实际需 {cost} 积分，与确认的 {declared_points} 不符，已停止解锁")
@@ -655,56 +552,184 @@ def _unlock_hdhaven(ref, declared_points, query, params):
     return {"items": [_hdhaven_item(share, url, password, True)]}
 
 
-# ==================== 插件入口 ====================
 
-_UNLOCK_RE = re.compile(r"^horizon-unlock:(.+):(\d+)$")
+# ==================== 凭据存储（视界 config 目录，0600） ====================
 
-
-def search_resources(query, params, context):
-    source_id = query.get("source_id")
-    title = str(query.get("title") or "")
-    match = _UNLOCK_RE.match(title.strip())
-    if match:
-        ref, declared = match.group(1), int(match.group(2))
-        if source_id == "dian115":
-            return _unlock_dian115(ref, declared, query, params)
-        if source_id == "hdhaven":
-            return _unlock_hdhaven(ref, declared, query, params)
-        raise RuntimeError(f"未知站点 {source_id}")
-    if source_id == "dian115":
-        return _search_dian115(query, params)
-    if source_id == "hdhaven":
-        return _search_hdhaven(query, params)
-    raise RuntimeError(f"未知站点 {source_id}")
+CREDENTIAL_KEYS = [
+    "dian115_email", "dian115_password", "dian115_cookie",
+    "hdhaven_username", "hdhaven_password", "hdhaven_cookie",
+    "re0_username", "re0_password", "re0_cookie",
+    "re0_client_secret", "re0_access_token", "re0_refresh_token",
+    "max_unlock_points",
+]
 
 
-def run(params, context):
-    lines = ["视界双站点：dian115 + hdhaven，默认不花积分。"]
-    dian_client = _dian_client(params)
-    if dian_client.has_auth:
-        try:
-            payload = dian_client.call("GET", "/api/portal/me")
-            user = payload.get("user") or {}
-            lines.append(
-                f"dian115 登录有效：{user.get('nickname') or ''}，积分 {user.get('points')}"
-            )
-        except Exception as exc:
-            lines.append(f"dian115 登录检查失败：{exc}")
-    else:
-        lines.append("dian115 未填邮箱密码：能看列表，免费/已解锁转存需填。")
-    if _cookie(params, "hdhaven_cookie") or (
-        str(params.get("hdhaven_username") or "").strip()
-        and str(params.get("hdhaven_password") or "")
-    ):
-        try:
-            payload = _hdhaven_call(params, "GET", "/api/auth/me")
-            data = payload.get("data") or {}
-            user = data.get("user") if isinstance(data.get("user"), dict) else data
-            name = user.get("nickname") or user.get("username") or ""
-            lines.append(f"hdhaven 登录有效：{name}，积分 {user.get('points')}")
-        except Exception as exc:
-            lines.append(f"hdhaven 登录检查失败：{exc}")
-    else:
-        lines.append("hdhaven 未填用户名密码：无法检索。")
-    lines.append(f"单条付费解锁上限：{_max_points(params)} 积分（0 = 不花积分）。")
-    return "\n".join(lines)
+def load_credentials(path) -> dict:
+    try:
+        data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: data.get(k, "") for k in CREDENTIAL_KEYS} if isinstance(data, dict) else {}
+
+
+def save_credentials(path, updates: dict) -> dict:
+    current = load_credentials(path)
+    for key in CREDENTIAL_KEYS:
+        if key in updates:
+            value = updates[key]
+            # 空串/掩码表示未改，保留旧值；显式 null 表示清除
+            if value is None:
+                current[key] = ""
+            elif str(value).strip() and str(value).strip() != "********":
+                current[key] = value if key == "max_unlock_points" else str(value).strip()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    return current
+
+
+def masked_credentials(path) -> dict:
+    creds = load_credentials(path)
+    out = {}
+    for key in CREDENTIAL_KEYS:
+        value = creds.get(key, "")
+        if key == "max_unlock_points":
+            out[key] = int(value or 0)
+            out[key + "_configured"] = True
+        elif key.endswith(("_email", "_username")):
+            out[key] = str(value or "")
+            out[key + "_configured"] = bool(str(value or "").strip())
+        else:
+            out[key] = ""
+            out[key + "_configured"] = bool(str(value or "").strip())
+    return out
+
+
+def search_site(site: str, media_type: str, tmdb_id: int, params: dict) -> list[dict]:
+    query = {"media_type": media_type, "tmdb_id": tmdb_id}
+    if site == "dian115":
+        return _search_dian115(query, params)["items"]
+    if site == "hdhaven":
+        return _search_hdhaven(query, params)["items"]
+    raise RuntimeError(f"未知站点 {site}")
+
+
+def unlock_site(site: str, ref: str, declared_points: int, media_type: str, tmdb_id: int, params: dict) -> dict:
+    query = {"media_type": media_type, "tmdb_id": tmdb_id}
+    if site == "dian115":
+        return _unlock_dian115(ref, declared_points, query, params)["items"][0]
+    if site == "hdhaven":
+        return _unlock_hdhaven(ref, declared_points, query, params)["items"][0]
+    raise RuntimeError(f"未知站点 {site}")
+
+
+# ==================== Re0（HDHive）直连 ====================
+
+RE0_BASE = os.environ.get("RE0_BASE_URL", "https://re0.me").rstrip("/")
+
+
+def _re0_headers(params: dict) -> dict:
+    headers = {"User-Agent": UA, "Accept": "application/json"}
+    secret = str(params.get("re0_client_secret") or "").strip()
+    token = str(params.get("re0_access_token") or "").strip()
+    if secret:
+        headers["X-API-Key"] = secret
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    cookie = _cookie(params, "re0_cookie")
+    if cookie:
+        headers["Cookie"] = cookie
+    return headers
+
+
+def re0_configured(params: dict) -> bool:
+    return bool(
+        (str(params.get("re0_client_secret") or "").strip() and str(params.get("re0_access_token") or "").strip())
+        or _cookie(params, "re0_cookie")
+    )
+
+
+def _re0_call(params: dict, method: str, path: str, body=None, timeout: float = 30) -> dict:
+    if not re0_configured(params):
+        raise RuntimeError("Re0 未配置：请在视界设置里填 OpenAPI Secret+Token 或网页 Cookie")
+    headers = _re0_headers(params)
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(RE0_BASE + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        payload = _json(exc.read().decode("utf-8", "replace")) or {}
+        msg = payload.get("message") or payload.get("description") or payload.get("code") or f"HTTP {exc.code}"
+        raise RuntimeError(f"Re0 接口失败：{msg}"[:200]) from exc
+    if isinstance(payload, dict) and payload.get("success") is False:
+        raise RuntimeError(f"Re0 接口失败：{payload.get('message') or payload.get('code') or '未知错误'}"[:200])
+    return payload if isinstance(payload, dict) else {"data": payload}
+
+
+def re0_me(params: dict) -> dict:
+    payload = _re0_call(params, "GET", "/api/open/me")
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    return data
+
+
+def re0_search(params: dict, media_type: str, tmdb_id: int) -> list[dict]:
+    payload = _re0_call(params, "GET", f"/api/open/resources/{media_type}/{tmdb_id}", timeout=60)
+    data = payload.get("data")
+    rows = data if isinstance(data, list) else (data.get("items") if isinstance(data, dict) else [])
+    return [row for row in rows or [] if isinstance(row, dict)]
+
+
+def re0_unlock(params: dict, slug: str) -> dict:
+    payload = _re0_call(params, "POST", "/api/open/resources/unlock", body={"slug": slug}, timeout=60)
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    url = str(data.get("full_url") or data.get("url") or "").strip()
+    return {"share_url": url, "password": str(data.get("access_code") or ""), "already_owned": bool(data.get("already_owned"))}
+
+
+# ==================== 115 分享直转（视界自己的 115 Cookie） ====================
+
+def parse_115_share(url: str, password: str = "") -> tuple[str, str]:
+    parsed = urllib.parse.urlparse(str(url or ""))
+    match = re.search(r"/s/([A-Za-z0-9]+)", parsed.path)
+    code = match.group(1) if match else ""
+    query = urllib.parse.parse_qs(parsed.query)
+    receive = password or (query.get("password") or query.get("pwd") or [""])[0]
+    return code, str(receive or "")
+
+
+def receive_115_share(cookie: str, share_url: str, password: str, folder_id: str, timeout: float = 60) -> dict:
+    """把 115 分享保存到目标目录（file_id=0 全部）。重复接收视为已存在。"""
+    code, receive = parse_115_share(share_url, password)
+    if not code:
+        raise RuntimeError("不是有效的 115 分享链接")
+    if not cookie or not folder_id:
+        raise RuntimeError("视界未配置 115 Cookie 或转存目录")
+    body = urllib.parse.urlencode({
+        "share_code": code, "receive_code": receive,
+        "file_id": "0", "cid": str(folder_id), "is_check": "0",
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        "https://webapi.115.com/share/receive", data=body, method="POST",
+        headers={
+            "Cookie": cookie, "User-Agent": UA,
+            "Referer": "https://115.com/",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"115 转存失败（HTTP {exc.code}）") from exc
+    if payload.get("state"):
+        return {"ok": True, "already": False, "result": payload}
+    error = str(payload.get("error") or payload.get("message") or "")
+    if "重复" in error or "已存在" in error:
+        return {"ok": True, "already": True, "result": payload}
+    raise RuntimeError(f"115 转存失败：{error or payload.get('errno') or '未知错误'}"[:200])

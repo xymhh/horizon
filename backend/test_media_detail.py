@@ -91,7 +91,7 @@ class MediaDetailTests(unittest.TestCase):
             return {"EMBY_HOST": "http://embyserver:8096", "EMBY_API_KEY": "k"}
 
         with patch.dict("os.environ", {"EMBY_WEB_URL": "https://emby.example.org/"}), \
-             patch.object(main, "read_ttd_user_env", fake_env), \
+             patch.object(main, "read_horizon_env", fake_env), \
              patch.object(main.httpx, "AsyncClient",
                           side_effect=lambda *a, **kw: real(*a, transport=httpx.MockTransport(handler), **kw)):
             result = asyncio.run(main.get_emby_missing_data("movie", 9))

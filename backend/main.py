@@ -28,19 +28,16 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import cd2_client
+from . import channels as site_channels
 from . import hdhaven_login
 from .channel_db import ChannelDatabase
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = Path(os.getenv("PLUGIN_DATA_DIR", "/data"))
-TTD_BASE_URL = os.getenv("TTD_BASE_URL", "http://ttd:12366").rstrip("/")
-TTD_API_TOKEN = os.getenv("TTD_API_TOKEN", "")
-TTD_USERNAME = os.getenv("TTD_USERNAME", "")
-TTD_PASSWORD = os.getenv("TTD_PASSWORD", "")
+DATA_DIR = Path(os.getenv("HORIZON_DATA_DIR", "/data"))
+CONFIG_DIR = Path(os.getenv("HORIZON_CONFIG_DIR", "/config"))
+CREDENTIALS_FILE = CONFIG_DIR / "channel_credentials.json"
 GOPEED_BASE_URL = os.getenv("GOPEED_BASE_URL", "http://gopeed:9999").rstrip("/")
 GOPEED_TOKEN = os.getenv("GOPEED_TOKEN", "")
-# ttd 的 db 目录只读挂载:user.env(TG api_id/hash/代理)+ user_session.session
-TTD_DB_DIR = Path(os.getenv("TTD_DB_DIR", "/ttd-db"))
 CHANNEL_CACHE_TTL = 300  # TG 频道名/最新消息缓存 5 分钟
 CHANNEL_ERROR_CACHE_TTL = 60
 MOCK_DATA = os.getenv("MOCK_DATA", "false").lower() in {"1", "true", "yes", "on"}
@@ -60,7 +57,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "max_downloads": 5,
     "max_uploads": 2,
     "disk_reserve_gb": 20,
-    "cd2_upload_dir": "/CloudNAS/TTD/频道",
+    "cd2_upload_dir": "/CloudNAS/视界/频道",
     "proxy_url": "",
     "dry_run": False,
     "ai_identification_enabled": False,
@@ -155,13 +152,10 @@ def as_items(value: Any, key: str | None = None) -> list[dict[str, Any]]:
     return []
 
 
-_ttd_cookies: dict[str, str] = {}
-
-
-def sanitize_ttd_response_for_log(value: str, limit: int = 1600) -> str:
+def sanitize_response_for_log(value: str, limit: int = 1600) -> str:
     """Keep upstream diagnostics useful while removing common credential values."""
     text = str(value or "")
-    for secret in (TTD_API_TOKEN, TTD_PASSWORD, *[str(cookie_value) for cookie_value in _ttd_cookies.values()]):
+    for secret in ():
         if secret:
             text = text.replace(secret, "[REDACTED]")
     text = re.sub(
@@ -173,75 +167,6 @@ def sanitize_ttd_response_for_log(value: str, limit: int = 1600) -> str:
     text = " ".join(text.split())
     return text[:limit] + ("…" if len(text) > limit else "")
 
-
-async def ttd_request(method: str, path: str, payload: Any = None, timeout: float = 12) -> Any:
-    headers = {"X-Toolbox-Request": "1"}
-    if TTD_API_TOKEN:
-        headers["Authorization"] = f"Bearer {TTD_API_TOKEN}"
-    elif not (TTD_USERNAME and TTD_PASSWORD):
-        raise HTTPException(status_code=503, detail="尚未配置 ttd 连接")
-    try:
-        # Re0 搜索/转存要等上游解锁和 115 保存，远超普通接口的 12 秒，
-        # 调用方按接口传更长的读超时；连接超时保持短，TTD 挂了能快速报错。
-        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=5), cookies=_ttd_cookies) as client:
-            if not TTD_API_TOKEN and not _ttd_cookies:
-                login_body = {"username": TTD_USERNAME}
-                login_body["pass" + "word"] = TTD_PASSWORD
-                login = await client.post(f"{TTD_BASE_URL}/api/login", json=login_body)
-                if login.status_code >= 400:
-                    excerpt = sanitize_ttd_response_for_log(login.text)
-                    logging.error("TTD API login failed status=%s content_type=%s response=%s", login.status_code, login.headers.get("content-type", "unknown"), excerpt or "<empty>")
-                    raise HTTPException(status_code=502, detail=f"TTD 登录接口返回 HTTP {login.status_code}: {excerpt or '无响应正文'}")
-                _ttd_cookies.update(dict(client.cookies))
-            response = await client.request(method, f"{TTD_BASE_URL}{path}", headers=headers, json=payload)
-            if response.status_code == 401 and not TTD_API_TOKEN:
-                _ttd_cookies.clear()
-                login_body = {"username": TTD_USERNAME}
-                login_body["pass" + "word"] = TTD_PASSWORD
-                login = await client.post(f"{TTD_BASE_URL}/api/login", json=login_body)
-                if login.status_code >= 400:
-                    excerpt = sanitize_ttd_response_for_log(login.text)
-                    logging.error("TTD API login failed status=%s content_type=%s response=%s", login.status_code, login.headers.get("content-type", "unknown"), excerpt or "<empty>")
-                    raise HTTPException(status_code=502, detail=f"TTD 登录接口返回 HTTP {login.status_code}: {excerpt or '无响应正文'}")
-                _ttd_cookies.update(dict(client.cookies))
-                response = await client.request(method, f"{TTD_BASE_URL}{path}", headers=headers, json=payload)
-        logging.info("TTD API response method=%s path=%s status=%s content_type=%s", method.upper(), path, response.status_code, response.headers.get("content-type", "unknown"))
-        if response.status_code >= 400:
-            response_excerpt = sanitize_ttd_response_for_log(response.text)
-            logging.error(
-                "TTD API failed method=%s path=%s status=%s content_type=%s response=%s",
-                method.upper(), path, response.status_code,
-                response.headers.get("content-type", "unknown"), response_excerpt or "<empty>",
-            )
-            raise HTTPException(
-                status_code=502,
-                detail=f"TTD {method.upper()} {path} 返回 HTTP {response.status_code}: {response_excerpt or '无响应正文'}",
-            )
-        if response.status_code == 204 or not response.content:
-            logging.info("TTD API success method=%s path=%s status=%s empty_body=true", method.upper(), path, response.status_code)
-            return {}
-        try:
-            return response.json()
-        except ValueError as exc:
-            response_excerpt = sanitize_ttd_response_for_log(response.text)
-            logging.error(
-                "TTD API invalid_json method=%s path=%s status=%s content_type=%s response=%s",
-                method.upper(), path, response.status_code,
-                response.headers.get("content-type", "unknown"), response_excerpt or "<empty>",
-            )
-            raise HTTPException(status_code=502, detail=f"TTD {method.upper()} {path} 返回非 JSON 响应: {response_excerpt or '无响应正文'}") from exc
-    except HTTPException:
-        raise
-    except httpx.TimeoutException as exc:
-        logging.error("TTD API transport_error method=%s path=%s error_type=%s timeout=%s", method.upper(), path, type(exc).__name__, timeout)
-        if path.endswith("/resources/transfer"):
-            detail = "转存等了太久还没结果，TTD 可能仍在处理。先别重复点（防重复扣积分），过一会儿看 115 转存目录或刷新详情确认。"
-        else:
-            detail = f"TTD {method.upper()} {path} 响应超时（{timeout:g} 秒），稍后再试"
-        raise HTTPException(status_code=502, detail=detail) from exc
-    except httpx.HTTPError as exc:
-        logging.error("TTD API transport_error method=%s path=%s error_type=%s", method.upper(), path, type(exc).__name__)
-        raise HTTPException(status_code=502, detail=f"无法连接 TTD {method.upper()} {path}（{type(exc).__name__}）") from exc
 
 
 _login_fails: dict[str, list[float]] = {}
@@ -316,7 +241,7 @@ async def overview(request: Request):
         "download_completed": len(completed),
         "uploading": sum(1 for x in upload_items if str(x.get("status", "")).lower() == "uploading"),
         "upload_completed": len([x for x in upload_items if str(x.get("status", "")).lower() == "done"]),
-        "pending": len(as_items(await read_json_file("pending_shares.json", MOCK_PENDING))),
+        "pending": len(MOCK_PENDING) if MOCK_DATA else 0,
         "channels": len(channels), "online_channels": online_channels,
         "weekly": weekly, "channel_states": channels,
     }
@@ -580,17 +505,8 @@ def upload_channel_label() -> str:
 
 
 async def get_queues_data() -> dict[str, list[dict[str, Any]]]:
-    raw = await read_json_file("queue.json", MOCK_QUEUES)
-    if isinstance(raw, dict):
-        download = raw.get("download", raw.get("downloads", raw.get("download_queue", [])))
-        upload = raw.get("upload", raw.get("uploads", raw.get("upload_queue", [])))
-        # Legacy queue objects may hold separate arrays. Preserve both while the new list format is canonical.
-        combined = [*as_items(download), *as_items(upload)]
-    else:
-        combined = as_items(raw)
-    queue_path = DATA_DIR / "queue.json"
-    try: queue_file_mtime = queue_path.stat().st_mtime
-    except OSError: queue_file_mtime = 0.0
+    combined: list[dict[str, Any]] = list(MOCK_QUEUES) if MOCK_DATA else []
+    queue_file_mtime = 0.0
     owned_rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 500)
     for row in owned_rows:
         public_row = {key: value for key, value in row.items() if key != "gopeed_req"}
@@ -1213,7 +1129,7 @@ async def create_media_transfer_task(
         if tmdb_id > 0 and media_type == "tv" and episode > 0:
             for candidate in [*plugin_queues.get("download", []), *plugin_queues.get("upload", [])]:
                 if int(candidate.get("tmdb_id") or 0) == tmdb_id and int(candidate.get("season") or 1) == (season or 1) and int(candidate.get("episode") or 0) == episode and candidate.get("status") not in {"failed", "done"}:
-                    raise HTTPException(status_code=409, detail="TTD 插件队列已有该集任务，避免重复下载")
+                    raise HTTPException(status_code=409, detail="视界队列已有该集任务，避免重复下载")
         task_id = secrets.token_urlsafe(18)
         planned_name = format_media_filename(title, year, tmdb_id, season, episode, "mkv")
         task_name = planned_name.rsplit(".", 1)[0]
@@ -1384,11 +1300,11 @@ def normalize_115_upload_state(item: dict[str, Any]) -> tuple[str, str]:
 
 async def get_115_upload_states(expected_sizes: dict[str, int] | None = None) -> dict[str, str]:
     """Read the configured 115 upload folder and confirm async CloudFS uploads."""
-    env = await read_ttd_user_env()
+    env = await read_horizon_env()
     cookie = str(env.get("ENV_115_COOKIES") or "").strip()
     folder_id = str(env.get("ENV_115_UPLOAD_PID") or "").strip()
     if not cookie or not folder_id:
-        raise HTTPException(status_code=503, detail="TTD 未配置 115 上传目录或 Cookie，无法确认云端上传完成")
+        raise HTTPException(status_code=503, detail="视界未配置 115 上传目录或 Cookie，无法确认云端上传完成")
     states: dict[str, str] = {}
     offset = 0
     page_size = 100
@@ -1560,7 +1476,7 @@ async def _owned_upload_step(
             await _finish_owned_upload(task_id, path, int(row.get("size") or 0))
         elif n115_status is None and n115_by_name is not None and cd2_available and (not cd2_row or cd2_row.get("status") == "done"):
             # The file is gone from the 115 upload folder and CD2 has no
-            # task for it: TTD has usually organised it into the library
+            # task for it: it has usually been organised into the library
             # under a new name, so the planned name will never reappear.
             # Emby presence is the truth; without it, requeue the upload
             # instead of waiting forever and holding an upload slot.
@@ -1749,13 +1665,13 @@ async def media_task_worker() -> None:
 @app.on_event("startup")
 async def start_media_task_worker() -> None:
     global _TASK_WORKER, _CHANNEL_AUTO_WORKER
-    startup_session = TTD_DB_DIR / "user_session.session"
+    startup_session = CONFIG_DIR / "tg_session.session"
     if startup_session.exists():
         try:
             await copy_tg_session_to_writable(startup_session, "startup")
-            logging.info("已将 TTD Telegram session 复制到可写 secrets 目录")
+            logging.info("已将视界 Telegram session 复制到可写 secrets 目录")
         except OSError as exc:
-            logging.warning("复制 TTD Telegram session 失败: %s", type(exc).__name__)
+            logging.warning("复制视界 Telegram session 失败: %s", type(exc).__name__)
     if _TASK_WORKER is None or _TASK_WORKER.done():
         _TASK_WORKER = asyncio.create_task(media_task_worker())
     if _CHANNEL_AUTO_WORKER is None or _CHANNEL_AUTO_WORKER.done():
@@ -1816,7 +1732,7 @@ def parse_channel_list(raw: Any) -> list[str]:
 
 
 def parse_user_env(text: str) -> dict[str, str]:
-    """解析 ttd user.env:忽略注释/空行,值可含 =,去首尾引号。"""
+    """解析 horizon.env:忽略注释/空行,值可含 =,去首尾引号。"""
     out: dict[str, str] = {}
     for line in (text or "").splitlines():
         line = line.strip()
@@ -1832,7 +1748,7 @@ def parse_user_env(text: str) -> dict[str, str]:
 
 
 def parse_tg_proxy(env: dict[str, str]):
-    """ttd 的 ENV_WEB_PROXY -> Telethon proxy 元组;空=直连。"""
+    """ENV_WEB_PROXY -> Telethon proxy 元组;空=直连。"""
     raw = (env.get("ENV_WEB_PROXY") or "").strip()
     if not raw:
         return None
@@ -1951,19 +1867,19 @@ def summarize_message(message: Any) -> dict[str, Any]:
 
 
 async def fetch_tg_channels(channel_ids: list[str]) -> dict[str, dict[str, Any]]:
-    """复用 ttd TG 登录短暂连接:复制 session 到 /tmp 再连,拉频道名与
-    最新 50 条消息后断开,不动 ttd 原 session、不踢 ttd 本体。
+    """复用视界 TG 登录短暂连接:复制 session 到 /tmp 再连,拉频道名与
+    最新 50 条消息后断开,不动原 session。
     整体失败抛错;单频道失败记 error 不影响其它频道。"""
     env = parse_user_env(
-        await asyncio.to_thread((TTD_DB_DIR / "user.env").read_text, encoding="utf-8")
+        await asyncio.to_thread((CONFIG_DIR / "horizon.env").read_text, encoding="utf-8")
     )
     api_id = (env.get("ENV_TG_API_ID") or "").strip()
     api_hash = (env.get("ENV_TG_API_HASH") or "").strip()
     if not api_id.isdigit() or not api_hash:
-        raise RuntimeError("ttd 配置缺 ENV_TG_API_ID/ENV_TG_API_HASH,请先在 ttd 里登录 TG")
-    src = TTD_DB_DIR / "user_session.session"
+        raise RuntimeError("视界配置缺 ENV_TG_API_ID/ENV_TG_API_HASH")
+    src = CONFIG_DIR / "tg_session.session"
     if not src.exists():
-        raise RuntimeError("ttd TG 登录 session 不存在,请先在 ttd 里登录 TG")
+        raise RuntimeError("视界 TG 登录 session 不存在")
     work_dir, local = await copy_tg_session_to_writable(src, "channel-info")
 
     from telethon import TelegramClient
@@ -1976,7 +1892,7 @@ async def fetch_tg_channels(channel_ids: list[str]) -> dict[str, dict[str, Any]]
     try:
         await asyncio.wait_for(client.connect(), timeout=30)
         if not await client.is_user_authorized():
-            raise RuntimeError("ttd TG 登录已失效,请在 ttd 里重新登录")
+            raise RuntimeError("视界 TG 登录已失效")
         for channel in channel_ids:
             entry: dict[str, Any] = {
                 "title": "", "username": "", "messages": [],
@@ -2023,11 +1939,11 @@ _channel_db_lock = asyncio.Lock()
 _unmatched_tmdb_task: asyncio.Task | None = None
 _tmdb_name_task: asyncio.Task | None = None
 _tmdb_name_last_started = 0.0
-TG_SESSION_WORK_ROOT = Path(os.getenv("TG_SESSION_WORK_ROOT", "/secrets/ttd-tg-sessions"))
+TG_SESSION_WORK_ROOT = Path(os.getenv("TG_SESSION_WORK_ROOT", "/secrets/tg-sessions"))
 
 
 async def copy_tg_session_to_writable(src: Path, purpose: str) -> tuple[Path, Path]:
-    """Copy the read-only TTD session and sidecars into the writable secrets volume."""
+    """Copy the TG session and sidecars into the writable secrets volume."""
     await asyncio.to_thread(TG_SESSION_WORK_ROOT.mkdir, parents=True, exist_ok=True, mode=0o700)
     work_dir = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix=f"{purpose}-", dir=TG_SESSION_WORK_ROOT))
     local = work_dir / "tg_session.session"
@@ -2106,16 +2022,16 @@ async def sync_channel_database(channel_ids: list[str]) -> None:
         await asyncio.to_thread(seed_mock_channel_database)
         return
     try:
-        env = parse_user_env(await asyncio.to_thread((TTD_DB_DIR / "user.env").read_text, encoding="utf-8"))
+        env = parse_user_env(await asyncio.to_thread((CONFIG_DIR / "horizon.env").read_text, encoding="utf-8"))
     except (OSError, UnicodeError) as exc:
         message = f"{type(exc).__name__}: {exc}"[:200]
         for channel_id in channel_ids:
             CHANNEL_DB.update_sync(channel_id, last_sync_at=CHANNEL_DB.now(), last_error=message)
         return
     api_id = (env.get("ENV_TG_API_ID") or "").strip(); api_hash = (env.get("ENV_TG_API_HASH") or "").strip()
-    src = TTD_DB_DIR / "user_session.session"
+    src = CONFIG_DIR / "tg_session.session"
     if not api_id.isdigit() or not api_hash or not src.exists():
-        message = "ttd TG 登录配置或 session 不存在"
+        message = "视界 TG 登录配置或 session 不存在"
         for channel_id in channel_ids:
             CHANNEL_DB.update_sync(channel_id, last_sync_at=CHANNEL_DB.now(), last_error=message)
         return
@@ -2124,7 +2040,7 @@ async def sync_channel_database(channel_ids: list[str]) -> None:
     client = TelegramClient(str(local.with_suffix("")), int(api_id), api_hash, proxy=parse_tg_proxy(env), connection_retries=2, timeout=15)
     try:
         await asyncio.wait_for(client.connect(), timeout=30)
-        if not await client.is_user_authorized(): raise RuntimeError("ttd TG 登录已失效")
+        if not await client.is_user_authorized(): raise RuntimeError("视界 TG 登录已失效")
         try:
             image_base = (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip()
         except Exception: image_base = "https://image.tmdb.org/t/p"
@@ -2268,7 +2184,7 @@ async def get_channels_data() -> dict[str, dict[str, Any]]:
     try:
         channel_ids = parse_channel_list((await get_settings_data()).get("monitor_channels"))
     except Exception as exc:
-        logging.warning("读取 ttd 设置失败,频道列表用 channel_state 兜底: %s", exc)
+        logging.warning("读取设置失败,频道列表用 channel_state 兜底: %s", exc)
         channel_ids = list(state.keys())
     if not channel_ids:
         return {}
@@ -2749,8 +2665,7 @@ async def queues(request: Request):
 @app.get("/api/pending")
 async def pending(request: Request):
     require_auth(request)
-    raw = await read_json_file("pending_shares.json", MOCK_PENDING)
-    return as_items(raw, "pending")
+    return list(MOCK_PENDING) if MOCK_DATA else []
 
 
 @app.get("/api/channels")
@@ -2762,90 +2677,6 @@ async def channels(request: Request):
 SENSITIVE_KEYS = {"quark_bot_token", "gopeed_token", "ai_api_key", "cd2_api_token"}
 _SETTINGS_LOCK = asyncio.Lock()
 _MANUAL_INBOX_LOCK = asyncio.Lock()
-
-
-def unwrap_params(raw):
-    if isinstance(raw, dict) and isinstance(raw.get("settings"), dict):
-        raw = raw["settings"]
-    if isinstance(raw, dict) and isinstance(raw.get("params"), dict):
-        raw = raw["params"]
-    return raw if isinstance(raw, dict) else {}
-
-
-
-TTD_REQUEST_KEY_PATTERN = re.compile(r"^[a-f0-9]{32}$")
-
-
-def valid_ttd_request_key(value: Any) -> bool:
-    return bool(TTD_REQUEST_KEY_PATTERN.fullmatch(str(value or "")))
-
-
-def ttd_plugin_job_id(value: Any) -> str:
-    if not isinstance(value, dict):
-        return ""
-    for key in ("job_id", "jobId", "id"):
-        found = value.get(key)
-        if found is not None and str(found).strip():
-            return str(found).strip()
-    for key in ("job", "data", "result"):
-        found = ttd_plugin_job_id(value.get(key))
-        if found:
-            return found
-    return ""
-
-
-def matching_ttd_plugin_jobs(payload: Any, request_key: str) -> list[dict[str, Any]]:
-    candidates = payload if isinstance(payload, list) else []
-    if isinstance(payload, dict):
-        for key in ("jobs", "items", "data", "results"):
-            value = payload.get(key)
-            if isinstance(value, list):
-                candidates = value
-                break
-            if isinstance(value, dict):
-                return matching_ttd_plugin_jobs(value, request_key)
-        else:
-            candidates = [payload]
-    return [item for item in candidates if isinstance(item, dict) and str(item.get("request_key") or item.get("requestKey") or "") == str(request_key)]
-
-
-def retained_ttd_plugin_jobs(plugin_id: str, request_key: str) -> list[dict[str, Any]]:
-    """Read the mounted TTD job store without writing or inferring absence."""
-    path = TTD_DB_DIR / "toolbox" / "plugins" / ".jobs.sqlite3"
-    try:
-        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2) as db:
-            rows = db.execute("SELECT public_json FROM jobs WHERE request_key=?", (request_key,)).fetchall()
-        jobs = [json.loads(row[0]) for row in rows]
-        return [job for job in jobs if isinstance(job, dict) and job.get("plugin_id") == plugin_id]
-    except (OSError, sqlite3.Error, ValueError):
-        return []
-
-
-async def reconcile_ttd_plugin_runs() -> int:
-    pending = await asyncio.to_thread(CHANNEL_DB.list_pending_ttd_plugin_runs, 100)
-    reconciled = 0
-    for run in pending:
-        plugin_id = str(run.get("plugin_id") or "")
-        request_key = str(run.get("request_key") or "")
-        if not plugin_id or not valid_ttd_request_key(request_key):
-            continue
-        try:
-            payload = await ttd_request("GET", f"/api/toolbox/plugins/{urllib.parse.quote(plugin_id, safe='')}/jobs")
-            jobs = matching_ttd_plugin_jobs(payload, request_key)
-        except (HTTPException, ValueError, TypeError):
-            jobs = []
-        if not jobs:
-            jobs = await asyncio.to_thread(retained_ttd_plugin_jobs, plugin_id, request_key)
-        if len(jobs) != 1 or not ttd_plugin_job_id(jobs[0]):
-            # TTD retains only 20 jobs per plugin. Zero results may mean evicted,
-            # so replay could create a duplicate even with the original key.
-            continue
-        try:
-            await asyncio.to_thread(CHANNEL_DB.mark_ttd_plugin_run_accepted, request_key, ttd_plugin_job_id(jobs[0]), json.dumps(jobs[0], ensure_ascii=False))
-        except (OSError, sqlite3.Error):
-            continue
-        reconciled += 1
-    return reconciled
 
 
 async def reconcile_gopeed_submissions() -> int:
@@ -2886,85 +2717,9 @@ async def reconcile_gopeed_submissions() -> int:
 
 async def reconcile_pending_submissions() -> None:
     try:
-        await reconcile_ttd_plugin_runs()
-    except (OSError, sqlite3.Error) as exc:
-        logging.warning("TTD pending run scan failed (%s)", type(exc).__name__)
-    try:
         await reconcile_gopeed_submissions()
     except (OSError, sqlite3.Error) as exc:
         logging.warning("Gopeed pending submission scan failed (%s)", type(exc).__name__)
-
-
-async def trigger_ttd_plugin_cycle() -> dict[str, Any]:
-    """Run one quark-to-115 cycle with a durable TTD idempotency key."""
-    plugin_id = "quark-to-115"
-    try:
-        raw = await ttd_request("GET", f"/api/toolbox/plugins/{plugin_id}/settings")
-        params = unwrap_params(raw)
-        if not params:
-            raise HTTPException(status_code=502, detail="TTD 插件设置未返回 params")
-        request_key = secrets.token_hex(16)
-        # Persist the intent before the network call. Uncertain outcomes reuse this key.
-        payload = {"params": params, "save_settings": False, "request_key": request_key}
-        run = await asyncio.to_thread(CHANNEL_DB.reserve_ttd_plugin_run, plugin_id, request_key, json.dumps(payload, ensure_ascii=False))
-        request_key = str(run["request_key"])
-        if not run.get("reserved_new"):
-            await reconcile_ttd_plugin_runs()
-            saved = await asyncio.to_thread(CHANNEL_DB.get_ttd_plugin_run, request_key)
-            accepted = bool(saved and saved.get("status") == "accepted")
-            return {"triggered": accepted, "request_key": request_key, "plugin_id": plugin_id,
-                    "reason": "已关联现有 TTD 任务" if accepted else "TTD 提交结果待对账，未重建任务"}
-        # Send exactly the immutable payload committed before the first submission.
-        result = await ttd_request("POST", f"/api/toolbox/plugins/{plugin_id}/run", json.loads(run["payload_json"]))
-        job_id = ttd_plugin_job_id(result)
-        await asyncio.to_thread(CHANNEL_DB.mark_ttd_plugin_run_accepted, request_key, job_id, json.dumps(result, ensure_ascii=False))
-        return {"triggered": True, "request_key": request_key, "plugin_id": plugin_id, "reason": "已加入转存队列，正在处理"}
-    except (HTTPException, OSError, sqlite3.Error) as exc:
-        logging.warning("TTD 插件立即运行待对账: %s", type(exc).__name__)
-        try:
-            pending = await asyncio.to_thread(CHANNEL_DB.latest_ttd_plugin_run, plugin_id)
-        except (OSError, sqlite3.Error):
-            pending = None
-        return {"triggered": False, "request_key": (pending or {}).get("request_key"), "plugin_id": plugin_id,
-                "reason": "TTD 插件运行结果待对账，保留同一 request_key，未重建任务"}
-
-
-def enqueue_manual_inbox(data_dir: Path, url: str, text: str) -> bool:
-    """Atomically append a manual transfer request, deduped by URL and text."""
-    inbox = data_dir / "manual_inbox.json"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        raw = json.loads(inbox.read_text(encoding="utf-8"))
-        entries = raw if isinstance(raw, list) else []
-    except FileNotFoundError:
-        entries = []
-    except (OSError, json.JSONDecodeError) as exc:
-        raise HTTPException(status_code=503, detail="无法读取 TTD 手动收件箱") from exc
-    normalized_url = str(url or "").strip()
-    normalized_text = str(text or "").strip()
-    if not normalized_url or not normalized_text:
-        raise HTTPException(status_code=400, detail="频道消息缺少分享链接或原文")
-    if any(
-        isinstance(entry, dict)
-        and str(entry.get("url") or "").strip() == normalized_url
-        and str(entry.get("text") or "").strip() == normalized_text
-        for entry in entries
-    ):
-        return False
-    entries.append({"url": normalized_url, "text": normalized_text})
-    temporary = inbox.with_name(f".{inbox.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    try:
-        temporary.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
-        os.replace(temporary, inbox)
-    except OSError as exc:
-        raise HTTPException(status_code=503, detail="无法写入 TTD 手动收件箱") from exc
-    finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
-    return True
-
 
 
 def normalize_subscription_title(value: str) -> str:
@@ -3039,7 +2794,7 @@ def re0_authorized(payload: Any) -> bool:
 
 
 def re0_resource_rows(payload: Any) -> list[dict[str, Any]]:
-    """Normalize common TTD resource response envelopes while retaining provider fields."""
+    """Normalize common resource response envelopes while retaining provider fields."""
     if isinstance(payload, list):
         return [row for row in payload if isinstance(row, dict)]
     if not isinstance(payload, dict):
@@ -3100,14 +2855,59 @@ def normalize_re0_resource(item: dict[str, Any]) -> dict[str, Any]:
         "candidate_item_id": item.get("candidate_item_id") or item.get("item_id") or item.get("id"),
     }
 
+async def channel_params() -> dict[str, Any]:
+    """视界自己的渠道凭据；hdhaven 账号密码经内嵌浏览器换 Cookie 注入。"""
+    params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+    if not str(params.get("hdhaven_cookie") or "").strip():
+        username = str(params.get("hdhaven_username") or "").strip()
+        password = str(params.get("hdhaven_password") or "")
+        if username and password:
+            result = await hdhaven_login.get_cookie(username, password, wait_seconds=25)
+            if result.get("ok") and result.get("cookie"):
+                params["hdhaven_cookie"] = result["cookie"]
+            elif result.get("pending"):
+                raise HTTPException(status_code=502, detail="hdhaven 正在自动登录，请稍后再试")
+            else:
+                raise HTTPException(status_code=502, detail=result.get("error") or "hdhaven 自动登录失败")
+    return params
+
+
+async def receive_to_115(share_url: str, password: str = "") -> dict[str, Any]:
+    env = await read_horizon_env()
+    cookie = str(env.get("ENV_115_COOKIES") or "").strip()
+    folder_id = str(env.get("ENV_115_UPLOAD_PID") or "").strip()
+    return await asyncio.to_thread(
+        site_channels.receive_115_share, cookie, share_url, password, folder_id
+    )
+
+
+@app.get("/api/channels/credentials")
+async def get_channel_credentials(request: Request):
+    require_auth(request)
+    return await asyncio.to_thread(site_channels.masked_credentials, CREDENTIALS_FILE)
+
+
+@app.put("/api/channels/credentials")
+async def put_channel_credentials(request: Request):
+    require_auth(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="凭据格式不正确")
+    await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, body)
+    return await asyncio.to_thread(site_channels.masked_credentials, CREDENTIALS_FILE)
+
+
 @app.get("/api/re0/status")
 async def re0_status(request: Request):
     require_auth(request)
+    params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+    if not site_channels.re0_configured(params):
+        return {"connected": False, "error": "Re0 未配置，请在视界设置里填凭据"}
     try:
-        payload = await ttd_request("GET", "/api/re0/status")
-        return {"connected": re0_authorized(payload), "status": payload if isinstance(payload, dict) else {"value": payload}}
-    except HTTPException as exc:
-        return {"connected": False, "error": exc.detail}
+        me = await asyncio.to_thread(site_channels.re0_me, params)
+        return {"connected": True, "status": me}
+    except RuntimeError as exc:
+        return {"connected": False, "error": str(exc)}
 
 
 @app.post("/api/re0/resources/search")
@@ -3120,32 +2920,17 @@ async def re0_resource_search(request: Request):
         tmdb_id = int(body.get("tmdb_id") or 0)
     except (TypeError, ValueError):
         tmdb_id = 0
-    title = str(body.get("title") or "").strip()
     media_type = str(body.get("media_type") or "")
-    if tmdb_id <= 0 or not title or media_type not in {"movie", "tv"}:
-        raise HTTPException(status_code=400, detail="资源检索需要 TMDB ID、标题和媒体类型")
-    search_payload = {
-        "tmdb_id": tmdb_id,
-        "media_type": media_type,
-        "title": title,
-        "year": str(body.get("year") or ""),
-        "provider": "115",
-        "sources": ["re0"],
-        "aliases": body.get("aliases") if isinstance(body.get("aliases"), list) else [],
-    }
+    if tmdb_id <= 0 or media_type not in {"movie", "tv"}:
+        raise HTTPException(status_code=400, detail="资源检索需要 TMDB ID 和媒体类型")
+    params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
     try:
-        payload = await ttd_request("POST", "/api/media/resources/search", search_payload, timeout=60)
-    except HTTPException as exc:
-        # Keep this read-only UI endpoint usable if a provider is temporarily unavailable.
-        # The error remains explicit so it cannot be confused with a successful empty search.
-        logging.warning(
-            "RE0 resource search unavailable tmdb_id=%s media_type=%s upstream=%s",
-            tmdb_id, media_type, sanitize_ttd_response_for_log(exc.detail),
-        )
-        return {"items": [], "error": exc.detail, "upstream_unavailable": True}
-    rows = re0_resource_rows(payload)
-    logging.info("RE0 resource search complete tmdb_id=%s media_type=%s count=%s", tmdb_id, media_type, len(rows))
-    return {"items": [normalize_re0_resource(row) for row in rows], "error": None, "upstream_unavailable": False}
+        rows = await asyncio.to_thread(site_channels.re0_search, params, media_type, tmdb_id)
+    except RuntimeError as exc:
+        return {"items": [], "error": str(exc), "upstream_unavailable": True}
+    items = [normalize_re0_resource(row) for row in rows]
+    items = [item for item in items if str(item.get("pan_type") or "115") in {"115", "115网盘", ""}]
+    return {"items": items, "error": None, "upstream_unavailable": False}
 
 
 @app.post("/api/re0/resources/transfer")
@@ -3156,42 +2941,37 @@ async def re0_resource_transfer(request: Request):
         raise HTTPException(status_code=400, detail="转存内容格式不正确")
     item = body.get("resource") if isinstance(body.get("resource"), dict) else body
     resource = normalize_re0_resource(item)
-    try:
-        points = max(0, int(resource.get("points") or 0))
-    except (TypeError, ValueError):
-        points = 0
+    points = max(0, int(resource.get("points") or 0))
     paid_required = points > 0 and not bool(resource.get("unlocked"))
-    allow_paid = body.get("confirm_paid") is True
-    if paid_required and not allow_paid:
+    if paid_required and body.get("confirm_paid") is not True:
         raise HTTPException(status_code=400, detail="该资源需要积分，确认后才能转存")
-    if not resource.get("candidate_item_id") and not resource.get("slug") and not resource.get("share_url"):
-        raise HTTPException(status_code=400, detail="资源缺少 TTD 转存标识")
-    payload = {
-        key: value for key, value in {
-            "provider": "115",
-            "source": "re0",
-            "candidate_item_id": resource.get("candidate_item_id"),
-            "slug": resource.get("slug"),
-            "share_url": resource.get("share_url"),
-            "enforce_points_limit": True,
-            "max_points": points if paid_required and allow_paid else 0,
-        }.items() if value is not None and value != ""
-    }
-    # 解锁 + 115 保存常超过 12 秒（实测无效 slug 都要 7 秒），给足 95 秒；
-    # 再长会被 Cloudflare 隧道先掐断，超时提示里已提醒别重复点。
-    result = await ttd_request("POST", "/api/media/resources/transfer", payload, timeout=95)
-    if isinstance(result, dict) and (result.get("ok") is False or result.get("success") is False):
-        raise HTTPException(status_code=502, detail=str(result.get("message") or result.get("error") or "TTD 未接受该转存请求"))
+    share_url = str(resource.get("share_url") or "")
+    password = str(resource.get("password") or resource.get("access_code") or "")
+    if not ("115.com/s/" in share_url or "115cdn.com/s/" in share_url):
+        slug = str(resource.get("slug") or "")
+        if not slug:
+            raise HTTPException(status_code=400, detail="资源缺少 Re0 slug，无法解锁")
+        params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+        cap = int(params.get("max_unlock_points") or 0)
+        if paid_required and points > cap:
+            raise HTTPException(status_code=400, detail=f"该资源需 {points} 积分，超过视界单条解锁上限 {cap}，请在设置里调高")
+        try:
+            unlocked = await asyncio.to_thread(site_channels.re0_unlock, params, slug)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        share_url = unlocked["share_url"]
+        password = unlocked["password"] or password
+    try:
+        result = await receive_to_115(share_url, password)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"ok": True, "result": result}
 
-SITE_PLUGIN_SOURCES = {
-    "dian115": "plugin:horizon-sites:dian115",
-    "hdhaven": "plugin:horizon-sites:hdhaven",
-}
+
+SITE_NAMES = {"dian115", "hdhaven"}
 
 
 def normalize_site_resource(item: dict[str, Any], site: str) -> dict[str, Any]:
-    """TTD 自定义站点插件结果：积分/引用编码在 remark 里（平台不让插件写积分字段）。"""
     remark = str(item.get("remark") or item.get("message_text") or "")
     points_match = re.search(r"需(\d+)积分", remark)
     points = int(points_match.group(1)) if points_match else 0
@@ -3218,15 +2998,6 @@ def normalize_site_resource(item: dict[str, Any], site: str) -> dict[str, Any]:
     return normalized
 
 
-def site_search_errors(payload: Any) -> str:
-    data = payload.get("data") if isinstance(payload, dict) else None
-    errors = data.get("errors") if isinstance(data, dict) else None
-    if isinstance(errors, list) and errors:
-        first = errors[0] if isinstance(errors[0], dict) else {}
-        return str(first.get("error") or first.get("code") or "站点检索失败")
-    return ""
-
-
 @app.post("/api/sites/resources/search")
 async def site_resource_search(request: Request):
     require_auth(request)
@@ -3234,40 +3005,25 @@ async def site_resource_search(request: Request):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="搜索条件格式不正确")
     site = str(body.get("site") or "")
-    if site not in SITE_PLUGIN_SOURCES:
+    if site not in SITE_NAMES:
         raise HTTPException(status_code=400, detail="未知资源站点")
     try:
         tmdb_id = int(body.get("tmdb_id") or 0)
     except (TypeError, ValueError):
         tmdb_id = 0
-    title = str(body.get("title") or "").strip()
     media_type = str(body.get("media_type") or "")
-    if tmdb_id <= 0 or not title or media_type not in {"movie", "tv"}:
-        raise HTTPException(status_code=400, detail="资源检索需要 TMDB ID、标题和媒体类型")
-    # 不带 provider 过滤：付费未解锁条目是站点页链接，带 115 会被 TTD 滤掉
-    search_payload = {
-        "tmdb_id": tmdb_id,
-        "media_type": media_type,
-        "title": title,
-        "year": str(body.get("year") or ""),
-        "sources": [SITE_PLUGIN_SOURCES[site]],
-        "aliases": body.get("aliases") if isinstance(body.get("aliases"), list) else [],
-    }
+    if tmdb_id <= 0 or media_type not in {"movie", "tv"}:
+        raise HTTPException(status_code=400, detail="资源检索需要 TMDB ID 和媒体类型")
     try:
-        payload = await ttd_request("POST", "/api/media/resources/search", search_payload, timeout=30)
-    except HTTPException as exc:
-        logging.warning(
-            "Site resource search unavailable site=%s tmdb_id=%s upstream=%s",
-            site, tmdb_id, sanitize_ttd_response_for_log(str(exc.detail)),
-        )
-        return {"items": [], "error": exc.detail, "upstream_unavailable": True}
-    error = site_search_errors(payload)
-    rows = re0_resource_rows(payload)
-    logging.info("Site resource search complete site=%s tmdb_id=%s count=%s", site, tmdb_id, len(rows))
+        params = await channel_params()
+        rows = await asyncio.to_thread(site_channels.search_site, site, media_type, tmdb_id, params)
+    except (RuntimeError, HTTPException) as exc:
+        detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+        return {"items": [], "error": detail, "upstream_unavailable": True}
     return {
         "items": [normalize_site_resource(row, site) for row in rows],
-        "error": error or None,
-        "upstream_unavailable": bool(error and not rows),
+        "error": None,
+        "upstream_unavailable": False,
     }
 
 
@@ -3278,14 +3034,14 @@ async def site_resource_transfer(request: Request):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="转存内容格式不正确")
     site = str(body.get("site") or "")
-    if site not in SITE_PLUGIN_SOURCES:
+    if site not in SITE_NAMES:
         raise HTTPException(status_code=400, detail="未知资源站点")
     item = body.get("resource") if isinstance(body.get("resource"), dict) else {}
     resource = normalize_site_resource(item, site) if item.get("remark") else item
     points = max(0, int(resource.get("points") or 0))
     share_url = str(resource.get("share_url") or "")
+    password = str(resource.get("password") or resource.get("access_code") or "")
     if not ("115.com/s/" in share_url or "115cdn.com/s/" in share_url):
-        # 未解锁：确认积分后让插件现场解锁（插件内还有单条上限，默认 0 不花积分）
         if points > 0 and body.get("confirm_paid") is not True:
             raise HTTPException(status_code=400, detail="该资源需要积分，确认后才能转存")
         ref = str(resource.get("ref") or "")
@@ -3296,34 +3052,23 @@ async def site_resource_transfer(request: Request):
         except (TypeError, ValueError):
             tmdb_id = 0
         media_type = str(body.get("media_type") or item.get("media_type") or "tv")
-        unlock_payload = {
-            "tmdb_id": tmdb_id,
-            "media_type": media_type if media_type in {"movie", "tv"} else "tv",
-            "title": f"horizon-unlock:{ref}:{points}",
-            "sources": [SITE_PLUGIN_SOURCES[site]],
-        }
-        payload = await ttd_request("POST", "/api/media/resources/search", unlock_payload, timeout=30)
-        rows = re0_resource_rows(payload)
-        unlocked_rows = [normalize_site_resource(row, site) for row in rows]
-        target = next((row for row in unlocked_rows if row.get("share_url")), None)
-        if target is None:
-            detail = site_search_errors(payload) or "解锁失败，未拿到 115 链接"
-            raise HTTPException(status_code=502, detail=detail)
+        params = await channel_params()
+        try:
+            row = await asyncio.to_thread(
+                site_channels.unlock_site, site, ref, points,
+                media_type if media_type in {"movie", "tv"} else "tv", tmdb_id, params,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        target = normalize_site_resource(row, site)
         share_url = target["share_url"]
-        resource = {**resource, **target}
-    payload = {
-        key: value for key, value in {
-            "provider": "115",
-            "source": SITE_PLUGIN_SOURCES[site],
-            "share_url": share_url,
-            "password": resource.get("password") or resource.get("access_code"),
-            "enforce_points_limit": True,
-            "max_points": 0,
-        }.items() if value is not None and value != ""
-    }
-    result = await ttd_request("POST", "/api/media/resources/transfer", payload, timeout=95)
-    if isinstance(result, dict) and (result.get("ok") is False or result.get("success") is False):
-        raise HTTPException(status_code=502, detail=str(result.get("message") or result.get("error") or "TTD 未接受该转存请求"))
+        password = str(target.get("password") or password)
+        if not share_url:
+            raise HTTPException(status_code=502, detail="解锁失败，未拿到 115 链接")
+    try:
+        result = await receive_to_115(share_url, password)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"ok": True, "result": result}
 
 
@@ -3331,32 +3076,23 @@ async def site_resource_transfer(request: Request):
 async def integrations(request: Request):
     require_auth(request)
     try:
-        env = await read_ttd_user_env()
+        env = await read_horizon_env()
     except HTTPException:
         env = {}
-    try:
-        re0 = await ttd_request("GET", "/api/re0/status")
-        re0_connected = re0_authorized(re0)
-    except HTTPException:
-        re0_connected = False
-    site_available = {"dian115": False, "hdhaven": False}
-    try:
-        plugins = await ttd_request("GET", "/api/media/resources/plugins")
-        data = plugins.get("data") if isinstance(plugins, dict) else {}
-        for source in (data.get("sources") or []) if isinstance(data, dict) else []:
-            if not isinstance(source, dict):
-                continue
-            for site, key in SITE_PLUGIN_SOURCES.items():
-                if source.get("key") == key:
-                    site_available[site] = bool(source.get("available"))
-    except HTTPException:
-        pass
+    params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+    re0_connected = site_channels.re0_configured(params)
+    site_available = {
+        "dian115": True,
+        "hdhaven": bool(str(params.get("hdhaven_cookie") or "").strip()
+                        or (str(params.get("hdhaven_username") or "").strip()
+                            and str(params.get("hdhaven_password") or ""))),
+    }
     return {
         "tmdb_configured": bool(str(env.get("ENV_TMDB_API_KEY") or "").strip()),
         "telegram_configured": bool(str(env.get("ENV_TG_API_ID") or "").strip() and str(env.get("ENV_TG_API_HASH") or "").strip()),
         "emby_configured": all(emby_settings_from_env(env)[:2]),
         "gopeed_configured": bool(GOPEED_BASE_URL and GOPEED_TOKEN),
-        "transfer_115_configured": False,
+        "transfer_115_configured": bool(str(env.get("ENV_115_COOKIES") or "").strip()),
         "cloud_logins": {"Re0": re0_connected, **site_available},
         "re0_configured": re0_connected,
     }
@@ -3539,17 +3275,17 @@ async def remove_subscription(request: Request):
         return {"removed": len(entries) != len(updated), "removed_tmdb_id": tmdb_id or None, "items": updated}
 
 
-async def read_ttd_user_env() -> dict[str, str]:
-    path = TTD_DB_DIR / "user.env"
+async def read_horizon_env() -> dict[str, str]:
+    path = CONFIG_DIR / "horizon.env"
     try:
         content = await asyncio.to_thread(path.read_text, encoding="utf-8")
     except OSError as exc:
-        raise HTTPException(status_code=503, detail="无法读取 ttd 的 TMDB 配置文件 user.env") from exc
+        raise HTTPException(status_code=503, detail="无法读取视界配置文件 horizon.env") from exc
     return parse_user_env(content)
 
 
 def emby_settings_from_env(env: dict[str, Any]) -> tuple[str, str, str]:
-    """Read TTD user.env names first, followed by compatible legacy aliases."""
+    """Read horizon.env names first, followed by compatible legacy aliases."""
     base = next((str(env.get(key) or "").strip() for key in (
         "EMBY_HOST", "ENV_EMBY_BASE_URL", "ENV_EMBY_URL",
         "ENV_115_ORGANIZE_STRM_EMBY_HOST", "ENV_115_ORGANIZE_STRM_EMBY_BASE_URL", "ENV_115_ORGANIZE_STRM_EMBY_URL",
@@ -3613,10 +3349,10 @@ def normalize_tmdb_results(payload: Any, image_base: str) -> list[dict[str, Any]
 
 
 async def tmdb_request(path: str, params: dict[str, Any] | None = None) -> tuple[dict[str, Any], str]:
-    env = await read_ttd_user_env()
+    env = await read_horizon_env()
     api_key = (env.get("ENV_TMDB_API_KEY") or "").strip()
     if not api_key:
-        raise HTTPException(status_code=503, detail="ttd user.env 未配置 ENV_TMDB_API_KEY")
+        raise HTTPException(status_code=503, detail="视界 horizon.env 未配置 ENV_TMDB_API_KEY")
     api_base = (env.get("ENV_TMDB_API_BASE_URL") or "https://api.themoviedb.org/3").strip().rstrip("/")
     image_base = (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip()
     query = {**(params or {}), "api_key": api_key}
@@ -3842,9 +3578,9 @@ async def get_emby_missing_data(media_type: str, media_id: int) -> dict[str, Any
     if media_type not in {"tv", "movie"}:
         return {"configured": False, "missing": [], "count": 0}
     # Horizon deployments commonly inject Emby credentials into the container
-    # environment. Keep user.env compatibility while allowing runtime env vars
+    # environment. Keep horizon.env compatibility while allowing runtime env vars
     # to provide the active connection settings.
-    env = {**await read_ttd_user_env(), **os.environ}
+    env = {**await read_horizon_env(), **os.environ}
     base, api_key, user_id = emby_settings_from_env(env)
     if not base or not api_key:
         return {"configured": False, "missing": [], "count": 0}
@@ -4309,7 +4045,7 @@ async def match_channel_message(item: dict[str, Any], image_base: str) -> dict[s
 
 async def backfill_unmatched_channel_messages() -> None:
     try:
-        env = await read_ttd_user_env()
+        env = await read_horizon_env()
         image_base = (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip()
     except HTTPException:
         image_base = "https://image.tmdb.org/t/p"
@@ -4496,28 +4232,7 @@ INVALID_SHARE_RE = re.compile(r"(?:404|not found|link.{0,12}(?:invalid|expired)|
 
 
 async def inspect_transfer_request(request_data: dict[str, Any]) -> dict[str, Any]:
-    queue_payload = await read_json_file("queue.json", MOCK_QUEUES)
-    manual_payload = await read_json_file("manual_inbox.json", [])
-    queue_items = transfer_match_candidates(queue_payload)
-    matches = [item for item in queue_items if transfer_candidate_matches(item, request_data)]
-    for item in matches:
-        status = str(item.get("status") or item.get("state") or "").casefold()
-        error = " ".join(str(item.get(key) or "") for key in ("error", "error_message", "message", "reason"))
-        if status in {"failed", "error", "resolve_failed", "invalid"} or error:
-            if INVALID_SHARE_RE.search(f"{status} {error}"):
-                await asyncio.to_thread(CHANNEL_DB.delete_message, request_data["channel_id"], int(request_data["message_id"]))
-                await asyncio.to_thread(CHANNEL_DB.update_transfer_request, request_data["request_id"], "invalid", "分享已失效，已删除")
-                return {"status": "invalid", "message": "分享已失效，已删除"}
-            if status in {"failed", "error", "resolve_failed", "invalid"}:
-                await asyncio.to_thread(CHANNEL_DB.update_transfer_request, request_data["request_id"], "failed", error or "插件处理失败")
-                return {"status": "failed", "message": error or "插件处理失败"}
-        if status in {"pending", "queued", "wait", "waiting", "downloading", "running", "uploading", "done", "complete", "completed", "success"}:
-            await asyncio.to_thread(CHANNEL_DB.update_transfer_request, request_data["request_id"], "queued", "已加入转存队列，正在处理")
-            return {"status": "queued", "message": "已加入转存队列，正在处理"}
-    inbox_entries = transfer_match_candidates(manual_payload)
-    if any(transfer_candidate_matches(item, request_data) for item in inbox_entries):
-        return {"status": "processing", "message": "插件正在读取手动收件箱"}
-    return {"status": str(request_data.get("status") or "processing"), "message": str(request_data.get("message") or "正在等待插件处理结果")}
+    return {"status": str(request_data.get("status") or "processing"), "message": str(request_data.get("message") or "正在处理")}
 
 
 @app.get("/api/channel-transfers/{request_id}")
@@ -4658,213 +4373,51 @@ async def media_resources(request: Request, media_id: int, title: str = "", medi
     return {"items": resources}
 
 
-def read_rankings_cache(db_path: Path, image_base: str) -> dict[str, Any]:
-    if not db_path.is_file():
-        return {"sources": [], "error": "未找到榜单缓存数据库 media_discovery.db"}
-    uri = f"file:{urllib.parse.quote(str(db_path.resolve()))}?mode=ro&immutable=1"
-    try:
-        connection = sqlite3.connect(uri, uri=True, timeout=3)
+@app.get("/api/rankings")
+async def rankings(request: Request):
+    """榜单直连 TMDB。"""
+    require_auth(request)
+    views = [
+        ("trending_day", "今日趋势", "trending/all/day"),
+        ("trending_week", "本周趋势", "trending/all/week"),
+        ("movie_popular", "热门电影", "movie/popular"),
+        ("tv_popular", "热门剧集", "tv/popular"),
+        ("movie_top", "电影高分", "movie/top_rated"),
+        ("tv_top", "剧集高分", "tv/top_rated"),
+    ]
+    out_views = []
+    for view_id, label, path in views:
         try:
-            has_table = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_external_cache'"
-            ).fetchone()
-            if not has_table:
-                return {"sources": [], "error": "榜单数据库缺少 media_external_cache 表"}
-            rows = connection.execute(
-                "SELECT cache_key, value_json FROM media_external_cache "
-                "WHERE cache_key LIKE 'rankings:%:view:%' ORDER BY cache_key"
-            ).fetchall()
-        finally:
-            connection.close()
-    except sqlite3.Error as exc:
-        logging.warning("读取榜单缓存失败 (%s)", type(exc).__name__)
-        return {"sources": [], "error": "读取榜单缓存失败，请检查 ttd 数据库权限"}
-
-    view_names = {
-        "all": "全部",
-        "hot": "热榜",
-        "movie": "电影",
-        "tv": "剧集",
-        "cartoon": "动画",
-        "child": "少儿",
-        "doco": "纪录片",
-        "variety": "综艺",
-        "web_tv": "网剧",
-        "recommended": "推荐",
-        "tmdb_trending": "趋势",
-        "anilist_trending": "动画趋势",
-        "bangumi_calendar_today": "今日番剧",
-        "imdb_popular_movie": "IMDb 热门电影",
-        "imdb_popular_tv": "IMDb 热门剧集",
-        "movie_coming": "即将上映",
-        "movie_hot": "热门电影",
-        "movie_later": "待上映电影",
-        "movie_new": "新片榜",
-        "movie_playing": "正在上映",
-        "movie_realtime": "实时热门电影",
-        "movie_top250": "电影 TOP 250",
-        "movie_us_top": "北美票房榜",
-        "movie_weekly": "一周口碑榜",
-        "tv_american": "美剧",
-        "tv_animation": "动画剧集",
-        "tv_coming": "即将播出",
-        "tv_documentary": "纪录片",
-        "tv_domestic": "国产剧",
-        "tv_japanese": "日剧",
-        "tv_korean": "韩剧",
-        "tv_realtime": "实时剧集",
-        "tv_variety_show": "综艺",
-    }
-    platform_names = {
-        "amazon": "Amazon",
-        "apple": "Apple TV+",
-        "crunchyroll": "Crunchyroll",
-        "disney": "Disney+",
-        "hbo": "HBO",
-        "hulu": "Hulu",
-        "netflix": "Netflix",
-        "prime": "Prime Video",
-    }
-    region_names = {
-        "cn": "中国",
-        "de": "德国",
-        "gb": "英国",
-        "jp": "日本",
-        "kr": "韩国",
-        "us": "美国",
-    }
-    media_names = {"all": "全部", "movie": "电影", "tv": "剧集"}
-
-    def format_view_label(view_id: str, cached_label: Any) -> str:
-        normalized = view_id.casefold()
-        if normalized in view_names:
-            return view_names[normalized]
-        parts = view_id.split(":")
-        if len(parts) == 3:
-            platform, region, media = parts
-            return " · ".join((
-                platform_names.get(platform.casefold(), platform),
-                region_names.get(region.casefold(), region),
-                media_names.get(media.casefold(), media),
-            ))
-        value = str(cached_label or view_id).strip()
-        return value.replace(":", " · ").replace("_", " ")
-
-    source_names = {
-        "douban-rss": "豆瓣",
-        "douban": "豆瓣",
-        "hdhive": "RE0",
-        "re0": "RE0",
-        "maoyan": "猫眼",
-        "popular-rss": "热门榜单",
-        "popular": "热门榜单",
-        "tencent-rss": "腾讯视频",
-        "tencent": "腾讯视频",
-        "tmdb": "TMDB 趋势",
-        "tmdb-rss": "TMDB 趋势",
-        "bilibili": "哔哩哔哩",
-        "iqiyi": "爱奇艺",
-        "youku": "优酷",
-    }
-    grouped: dict[str, dict[str, Any]] = {}
-    for cache_key, value_json in rows:
-        match = re.fullmatch(r"rankings:([^:]+):[^:]+:view:(.+)", str(cache_key or ""))
-        if not match:
+            payload, image_base = await tmdb_request(path, {"language": "zh-CN", "page": 1})
+        except HTTPException:
             continue
-        source_id, view_id = match.groups()
-        try:
-            cached = json.loads(value_json)
-        except (TypeError, json.JSONDecodeError):
-            continue
-        if not isinstance(cached, dict) or not isinstance(cached.get("items"), list):
-            continue
-        source = grouped.setdefault(source_id, {
-            "id": source_id,
-            "label": source_names.get(source_id.lower()) or str(
-                cached.get("source_label") or cached.get("provider_label") or source_id
-            ),
-            "views": [],
-        })
         items = []
-        for raw in cached["items"]:
+        for index, raw in enumerate(payload.get("results") or []):
             if not isinstance(raw, dict):
+                continue
+            media_type = raw.get("media_type") or ("movie" if raw.get("title") else "tv")
+            if media_type not in {"movie", "tv"}:
                 continue
             title = str(raw.get("title") or raw.get("name") or "").strip()
             if not title:
                 continue
-            poster = raw.get("poster_url") or raw.get("poster_path") or raw.get("poster") or ""
             items.append({
-                "id": raw.get("tmdb_id") or raw.get("id") or f"{source_id}-{view_id}-{raw.get('rank', len(items) + 1)}",
-                "tmdb_id": raw.get("tmdb_id"),
-                "title": title,
-                "year": str(raw.get("year") or raw.get("release_date") or "")[:4],
-                "rank": raw.get("rank"),
-                "media_type": raw.get("media_type") or raw.get("type") or "",
-                "media_label": {
-                    "movie": "电影",
-                    "tv": "剧集",
-                    "variety": "综艺",
-                    "anime": "动画",
-                }.get(str(raw.get("media_type") or raw.get("type") or "").lower(), "类型未知"),
-                "poster_url": tmdb_image_url(poster, image_base),
-                "rating": raw.get("score") or raw.get("vote_average"),
+                "id": raw.get("id"), "tmdb_id": raw.get("id"), "title": title,
+                "year": str(raw.get("release_date") or raw.get("first_air_date") or "")[:4],
+                "rank": index + 1, "media_type": media_type,
+                "media_label": "电影" if media_type == "movie" else "剧集",
+                "poster_url": tmdb_image_url(raw.get("poster_path"), image_base),
+                "rating": raw.get("vote_average"),
             })
-        source["views"].append({
-            "id": view_id,
-            "label": format_view_label(view_id, cached.get("view_label")),
-            "total": len(items),
-            "source_item_count": cached.get("source_item_count"),
-            "items": items,
-        })
-    sources = sorted(grouped.values(), key=lambda source: source["label"])
-    for source in sources:
-        source["views"].sort(key=lambda view: view["label"])
-    return {"sources": sources, "error": None if sources else "media_discovery.db 中没有可用的 rankings:*:view:* 缓存"}
-
-
-@app.get("/api/rankings")
-async def rankings(request: Request):
-    require_auth(request)
-    try:
-        env = await read_ttd_user_env()
-    except HTTPException:
-        env = {}
-    image_base = (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip()
-    return await asyncio.to_thread(read_rankings_cache, TTD_DB_DIR / "media_discovery.db", image_base)
+        if items:
+            out_views.append({"id": view_id, "label": label, "total": len(items), "items": items})
+    sources = [{"id": "tmdb", "label": "TMDB 趋势", "views": out_views}] if out_views else []
+    return {"sources": sources, "error": None if sources else "TMDB 榜单暂时不可用"}
 
 
 @app.get("/api/health")
 async def health():
     return {"ok": True}
-
-
-@app.post("/api/internal/hdhaven/login")
-async def internal_hdhaven_login(request: Request):
-    """hdhaven 账号密码自动登录，只供内网 TTD 插件调用，返回缓存的登录 Cookie。
-
-    来源限制：horizon 对外只经 Cloudflare 隧道暴露，隧道转发的请求带
-    cf-connecting-ip / x-forwarded-for 头；TTD 插件在同一 Docker 网络内
-    直连，没有这些头且来源是内网地址。两者都满足才放行，避免公网把
-    horizon 当人机验证求解/登录代理用。
-    """
-    import ipaddress
-
-    if request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for"):
-        raise HTTPException(status_code=403, detail="内部接口不对外开放")
-    client_host = request.client.host if request.client else ""
-    try:
-        client_ip = ipaddress.ip_address(client_host)
-    except ValueError:
-        client_ip = None
-    if client_ip is None or not (client_ip.is_private or client_ip.is_loopback):
-        raise HTTPException(status_code=403, detail="内部接口不对外开放")
-    body = await request.json()
-    return await hdhaven_login.get_cookie(
-        str(body.get("username") or ""),
-        str(body.get("password") or ""),
-        force=bool(body.get("force")),
-        wait_seconds=10,
-    )
 
 
 DIST = BASE_DIR / "frontend" / "dist"

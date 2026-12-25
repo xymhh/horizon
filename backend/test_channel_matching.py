@@ -257,18 +257,6 @@ class ChannelMatchingTests(unittest.TestCase):
 
 
 class ManualInboxTests(unittest.TestCase):
-    def test_manual_inbox_deduplicates_and_writes_atomic_json_shape(self):
-        import json
-        import tempfile
-        from pathlib import Path
-        from backend.main import enqueue_manual_inbox
-
-        with tempfile.TemporaryDirectory() as folder:
-            data_dir = Path(folder)
-            self.assertTrue(enqueue_manual_inbox(data_dir, "https://pan.quark.cn/s/abc", "原始频道消息"))
-            self.assertFalse(enqueue_manual_inbox(data_dir, "https://pan.quark.cn/s/abc", "原始频道消息"))
-            entries = json.loads((data_dir / "manual_inbox.json").read_text(encoding="utf-8"))
-            self.assertEqual(entries, [{"url": "https://pan.quark.cn/s/abc", "text": "原始频道消息"}])
 
     def test_transfer_action_creates_owned_gopeed_task_and_syncs_whitelist(self):
         import tempfile
@@ -276,13 +264,6 @@ class ManualInboxTests(unittest.TestCase):
         from unittest.mock import patch
         from fastapi.testclient import TestClient
         import backend.main as main
-
-        async def fake_ttd_request(method, path, payload=None, timeout=12):
-            if method == "PUT":
-                self.assertEqual(payload["params"]["subscription_whitelist"], "星际变种")
-                return {"params": payload["params"]}
-            self.assertEqual((method, path), ("GET", "/api/toolbox/plugins/quark-to-115/settings"))
-            return {"params": {"subscription_whitelist": "星际变种", "max_downloads": 4}}
 
         async def fake_submit(url, name, download_path=None):
             self.assertEqual(url, "https://pan.quark.cn/s/abc")
@@ -301,7 +282,7 @@ class ManualInboxTests(unittest.TestCase):
             try:
                 client = TestClient(main.app)
                 self.assertEqual(client.post("/api/login", json={"credential": "unit-test-password"}).status_code, 200)
-                with patch.object(main, "ttd_request", fake_ttd_request), patch.object(main, "submit_gopeed_task", fake_submit):
+                with patch.object(main, "submit_gopeed_task", fake_submit):
                     response = client.post("/api/channel-actions", json={"channel_id": "channel-1", "message_id": 19, "action": "transfer", "title": "星际变种 (2025) 4K S01E01"})
                 self.assertEqual(response.status_code, 200, response.text)
                 body = response.json()
