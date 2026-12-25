@@ -1010,6 +1010,52 @@ class TransferPolicyTests(unittest.TestCase):
             finally:
                 main.CHANNEL_DB=old_db
 
+    def test_copy_blocked_duplicate_finishes_immediately_via_emby(self):
+        import asyncio
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old_db=main.CHANNEL_DB
+            main.CHANNEL_DB=ChannelDatabase(Path(folder)/"tasks.sqlite")
+            source=Path(folder)/"episode.mkv"; source.write_bytes(b"ready")
+            main.CHANNEL_DB.create_media_task({
+                "task_id":"dup-1","dedupe_key":"tmdb:254364:s1:e14","source_url":"https://pan.quark.cn/s/x",
+                "tmdb_id":254364,"media_type":"tv","title":"隐瞒之事","season":1,"episode":14,
+                "planned_name":"episode.mkv","download_path":str(source),"size":source.stat().st_size,
+                "status":"pending_upload","stage":"cd2_copy",
+                "error":"挂载写入结果待对账（FileExistsError），保留本地文件，禁止自动覆盖",
+            })
+            try:
+                emby={"configured":True,"matched":True,"missing":[],"transferable_missing":[]}
+                with patch.object(main,"get_emby_missing_data",AsyncMock(return_value=emby)):
+                    row=main.CHANNEL_DB.get_media_task("dup-1")
+                    asyncio.run(main._owned_upload_step(row,asyncio.Semaphore(1),{},{},True))
+                row=main.CHANNEL_DB.get_media_task("dup-1")
+                self.assertEqual((row["status"],row["stage"]),("done","done"))
+                self.assertFalse(source.exists())
+            finally:
+                main.CHANNEL_DB=old_db
+
+    def test_auto_transfer_skips_recently_done_episode(self):
+        import asyncio
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old_db=main.CHANNEL_DB
+            main.CHANNEL_DB=ChannelDatabase(Path(folder)/"tasks.sqlite")
+            main.CHANNEL_DB.create_media_task({"task_id":"old","dedupe_key":"tmdb:77:s1:e1","source_url":"https://old","tmdb_id":77,"media_type":"tv","title":"剧集","season":1,"episode":1,"status":"done","stage":"done","planned_name":"old.mkv"})
+            files=[{"name":"S01E01.mkv","size":10,"req":{"url":"https://file/new"}}]
+            try:
+                with patch.object(main,"get_emby_missing_data",AsyncMock(return_value={"configured":True,"matched":True,"missing":[{"season":1,"episode":1}]})), \
+                     patch.object(main,"submit_gopeed_resolved_file",AsyncMock(return_value="fresh")) as submit:
+                    result=asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/new",title="剧集",tmdb_id=77,year="2024",channel_id="-1",message_id=2,source="auto",resolved_files=files))
+                self.assertEqual(result["created_count"],0)
+                submit.assert_not_awaited()
+            finally:
+                main.CHANNEL_DB=old_db
+
 
 
 class TaskActionApiTests(unittest.TestCase):

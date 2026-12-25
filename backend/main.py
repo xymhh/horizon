@@ -1195,10 +1195,22 @@ async def enqueue_episode_share(
     if emby_missing is _FETCH_EMBY_MISSING:
         emby_missing = await require_emby_missing(tmdb_id)
     rows = await asyncio.to_thread(CHANNEL_DB.list_media_tasks, 2000)
+    def _recently_done(item: dict[str, Any]) -> bool:
+        # 自动转存：刚上传完的集整理进 Emby 有延迟，缺集门还会放行，
+        # 2 小时内同集 done 视为已处理，不重复下载（手动重转不受限）。
+        if source != "auto" or item.get("status") != "done":
+            return False
+        stamp = parse_task_time(item.get("updated_at"))
+        if not stamp:
+            return False
+        try:
+            return time.time() - datetime.fromisoformat(stamp).timestamp() < 7200
+        except (TypeError, ValueError, OverflowError):
+            return False
     active_by_episode = {
         (int(item.get("season") or 1), int(item.get("episode") or 0)): item
         for item in rows
-        if int(item.get("tmdb_id") or 0) == tmdb_id and (item.get("status") not in {"done", "failed"} or (item.get("status") == "done" and item.get("source_url") == source_url))
+        if int(item.get("tmdb_id") or 0) == tmdb_id and (item.get("status") not in {"done", "failed"} or (item.get("status") == "done" and item.get("source_url") == source_url) or _recently_done(item))
     }
     # Resolve duplicates inside this share first, then merge against candidates already
     # waiting in the five-minute comparison window for the same tmdb/season/episode.
@@ -1775,7 +1787,10 @@ async def _owned_upload_step(
                     age = time.time() - datetime.fromisoformat(updated).timestamp()
                 except (TypeError, ValueError, OverflowError):
                     age = 0.0
-            if age >= 600 and int(row.get("episode") or 0) > 0 and int(row.get("tmdb_id") or 0) > 0:
+            # 复制撞上已存在目标（pending_upload+cd2_copy）多半是同集重复任务：
+            # 立刻对账，不等 10 分钟；Emby 已有就收尾，缺集且目标已消失就重传。
+            copy_blocked = str(row.get("status") or "") == "pending_upload"
+            if (copy_blocked or age >= 600) and int(row.get("episode") or 0) > 0 and int(row.get("tmdb_id") or 0) > 0:
                 emby = await get_emby_missing_data("tv", int(row["tmdb_id"]))
                 if emby.get("configured") and not emby.get("error"):
                     missing = {
@@ -1785,7 +1800,7 @@ async def _owned_upload_step(
                     }
                     if emby.get("matched") and (int(row.get("season") or 1), int(row["episode"])) not in missing:
                         await _finish_owned_upload(task_id, path, int(row.get("size") or 0))
-                    elif age >= 3600 and path.is_file():
+                    elif (copy_blocked or age >= 3600) and path.is_file():
                         await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error="115 上传目录无此文件且 Emby 未入库，等待重新上传")
         elif n115_status in {"failed", "size_mismatch"}:
             # 进恢复流程：保留旧目标后重抄，不再停在cd2_copy死等。
