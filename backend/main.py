@@ -1943,7 +1943,7 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
     submitted: list[dict[str, Any]] = []
     # 按剧预检：缺集已齐、或缺集已被活跃/刚完成任务覆盖的，整批标记不解析分享。
     # 否则积压的几百条重复消息每条解析几十秒，一轮跑不完，新集一直等。
-    covered_tmdb: set[int] = set()
+    covered_tmdb: dict[int, tuple[int, int]] = {}
     tv_ids = {int(r.get("tmdb_id") or 0) for r in rows if str(r.get("media_type") or "") == "tv"} & subscribed_ids
     if tv_ids:
         try:
@@ -1952,13 +1952,17 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
             all_tasks = []
         for tid in tv_ids:
             try:
-                missing = await require_emby_missing(tid)
+                # 用已播缺集判断：transferable 含未播未来集，永远不齐，
+                # 拿它做覆盖判断整批都盖不住。
+                emby = await get_emby_missing_data("tv", tid)
             except Exception:
                 continue
-            if missing is None:
+            if not emby.get("configured") or emby.get("error"):
                 continue
+            missing = {(int(i.get("season") or 0), int(i.get("episode") or 0)) for i in emby.get("missing", []) if isinstance(i, dict)}
+            aired_max = max(missing | {(int(i.get("season") or 0), int(i.get("episode") or 0)) for i in emby.get("present", []) if isinstance(i, dict)}, default=(0, 0))
             if not missing:
-                covered_tmdb.add(tid)
+                covered_tmdb[tid] = aired_max
                 continue
             active_eps = set()
             for item in all_tasks:
@@ -1974,7 +1978,7 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
                     except (TypeError, ValueError, OverflowError):
                         pass
             if missing <= active_eps:
-                covered_tmdb.add(tid)
+                covered_tmdb[tid] = aired_max
     attempts: dict[int, int] = {}
     submitted_tmdb: set[int] = set()
     for row in rows:
@@ -1984,7 +1988,9 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
             tmdb_id = 0
         if tmdb_id <= 0 or tmdb_id not in subscribed_ids:
             continue
-        if tmdb_id in covered_tmdb or (tmdb_id in submitted_tmdb and attempts.get(tmdb_id, 0) >= 3):
+        _s, _e = parse_media_episode(str(row.get("title") or ""))
+        _covered = tmdb_id in covered_tmdb and not (_e and (_s or 1, _e) > covered_tmdb[tmdb_id])
+        if _covered or (tmdb_id in submitted_tmdb and attempts.get(tmdb_id, 0) >= 3):
             await asyncio.to_thread(CHANNEL_DB.mark_auto_processed, str(row.get("channel_id") or ""), int(row.get("message_id") or 0))
             continue
         attempts[tmdb_id] = attempts.get(tmdb_id, 0) + 1
