@@ -10,6 +10,9 @@ FROM python:3.12-slim
 # 跑 hdhaven 人机验证（Turnstile）自动登录用。
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
         fonts-liberation2 fonts-crosextra-carlito fonts-crosextra-caladea fontconfig \
+        fonts-noto-color-emoji fonts-freefont-ttf fonts-unifont \
+        fonts-ipafont-gothic fonts-wqy-zenhei fonts-tlwg-loma-otf \
+    && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 CLOAKBROWSER_AUTO_UPDATE=false
