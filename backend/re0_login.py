@@ -152,3 +152,94 @@ def login_and_verify(username: str, password: str) -> tuple[str, dict]:
 
 def login_cookie(username: str, password: str) -> str:
     return login_and_verify(username, password)[0]
+
+
+def _unlock_flow(cookie: str, slug: str) -> dict:
+    """网页 Cookie 解锁：浏览器注入 Cookie 打开资源页，点解锁后提取 115 链接。
+
+    只在上层已确认积分且未超上限时调用；免费/已解锁同样走这里拿链接。
+    """
+    import re as _re
+    try:
+        from cloakbrowser import launch_context
+    except ImportError as exc:
+        raise Re0LoginError("视界镜像未安装浏览器组件，无法解锁 Re0 资源") from exc
+    context = None
+    try:
+        try:
+            context = launch_context(headless=True, humanize=True)
+        except Exception as exc:
+            raise Re0LoginError(f"Re0 解锁浏览器启动失败：{exc}") from exc
+        cookies = []
+        for part in cookie.split(";"):
+            if "=" in part:
+                name, value = part.split("=", 1)
+                if name.strip():
+                    cookies.append({"name": name.strip(), "value": value.strip(),
+                                    "url": RE0_BASE})
+        if cookies:
+            context.add_cookies(cookies)
+        page = context.new_page()
+        page.set_default_timeout(30000)
+        page.goto(f"{RE0_BASE}/resource/115/{slug}", wait_until="domcontentloaded", timeout=30000)
+
+        def find_link() -> str:
+            try:
+                html = page.content()
+            except Exception:
+                return ""
+            match = _re.search(r"https?://(?:115|115cdn)\.com/s/[A-Za-z0-9]+(?:\?[^\"'<>\s]*)?", html)
+            return match.group(0) if match else ""
+
+        link = find_link()
+        if not link:
+            clicked = False
+            for selector in ("button:has-text('解锁')", "button:has-text('获取链接')",
+                             "button:has-text('查看链接')", "button:has-text('立即查看')"):
+                loc = page.locator(selector).first
+                try:
+                    if loc.count() and loc.is_visible():
+                        loc.click()
+                        clicked = True
+                        break
+                except Exception:
+                    continue
+            if not clicked:
+                raise Re0LoginError("Re0 资源页没找到解锁按钮，登录可能已失效或站点改版")
+            # 确认弹窗（若有）
+            page.wait_for_timeout(800)
+            for selector in ("button:has-text('确认解锁')", "button:has-text('确认')",
+                             "button:has-text('确定')"):
+                loc = page.locator(selector).last
+                try:
+                    if loc.count() and loc.is_visible():
+                        loc.click()
+                        break
+                except Exception:
+                    continue
+            deadline = time.monotonic() + LOGIN_TIMEOUT
+            while time.monotonic() < deadline and not link:
+                page.wait_for_timeout(700)
+                link = find_link()
+        if not link:
+            raise Re0LoginError("Re0 解锁后没拿到 115 链接，请到 Re0 站内确认")
+        password = ""
+        match = _re.search(r"[?&](?:password|pwd)=([^&]+)", link)
+        if match:
+            password = match.group(1)
+        return {"share_url": link, "password": password, "already_owned": False}
+    finally:
+        if context is not None:
+            try:
+                context.close()
+            except Exception:
+                pass
+
+
+def unlock_resource(cookie: str, slug: str) -> dict:
+    slug = str(slug or "").strip()
+    if not cookie or not slug:
+        raise Re0LoginError("Re0 解锁缺少登录态或资源标识")
+    with _lock:
+        future = _executor.submit(_unlock_flow, cookie, slug)
+        return future.result(timeout=LOGIN_TIMEOUT + 60)

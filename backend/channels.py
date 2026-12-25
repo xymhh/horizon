@@ -673,12 +673,127 @@ def _re0_call(params: dict, method: str, path: str, body=None, timeout: float = 
 
 
 def re0_me(params: dict) -> dict:
+    if not (str(params.get("re0_client_secret") or "").strip()
+            and str(params.get("re0_access_token") or "").strip()):
+        # 网页 Cookie 没有 API Key，调 /api/open/me 必报 API Key is required；
+        # 用详情页探活：没被踢回登录页即登录态有效
+        cookie = _cookie(params, "re0_cookie")
+        if not cookie:
+            raise RuntimeError("Re0 未配置：请在视界设置里填账号密码登录")
+        page = _re0_fetch_page(cookie, "/tmdb/tv/106449")
+        if "<title>登录" in page:
+            raise RuntimeError("Re0 登录已失效，请在视界设置里重新登录")
+        return {"username": str(params.get("re0_username") or "")}
     payload = _re0_call(params, "GET", "/api/open/me")
     data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
     return data
 
 
+def _re0_open_configured(params: dict) -> bool:
+    return bool(str(params.get("re0_client_secret") or "").strip()
+                and str(params.get("re0_access_token") or "").strip())
+
+
+_RE0_REDIRECT_RE = re.compile(
+    r"NEXT_REDIRECT;(?:replace|push);"
+    r"((?:\\/|/)(?:resource(?:\\/|/)[A-Za-z0-9_-]+(?:\\/|/)[A-Za-z0-9_-]+|"
+    r"resource(?:\\/|/)[A-Za-z0-9_-]+|movie(?:\\/|/)[A-Za-z0-9_-]+|"
+    r"tv(?:\\/|/)[A-Za-z0-9_-]+));[0-9]{3};", re.I)
+_RE0_SCRIPT_RE = re.compile(r"self\.__next_f\.push\((\[.*?\])\)</script>", re.S)
+
+
+def _re0_fetch_page(cookie: str, path: str) -> str:
+    request = urllib.request.Request(
+        RE0_BASE + path,
+        headers={"Cookie": cookie, "User-Agent": UA, "Accept": "text/html",
+                 "Referer": RE0_BASE + "/"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as resp:
+            return resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"Re0 网页搜索失败（HTTP {exc.code}），登录可能已失效，请重新登录") from exc
+
+
+def _re0_group_data(page_text: str) -> dict | None:
+    decoder = json.JSONDecoder()
+    for script_match in _RE0_SCRIPT_RE.finditer(page_text or ""):
+        try:
+            payload = json.loads(script_match.group(1))
+        except (TypeError, ValueError):
+            continue
+        for fragment in (payload if isinstance(payload, list) else [payload]):
+            if not isinstance(fragment, str) or "groupData" not in fragment:
+                continue
+            for start, char in enumerate(fragment):
+                if char not in "[{":
+                    continue
+                try:
+                    parsed, _ = decoder.raw_decode(fragment, start)
+                except ValueError:
+                    continue
+                stack = [parsed]
+                while stack:
+                    current = stack.pop()
+                    if isinstance(current, dict):
+                        if isinstance(current.get("groupData"), dict):
+                            return current["groupData"]
+                        stack.extend(current.values())
+                    elif isinstance(current, list):
+                        stack.extend(current)
+    return None
+
+
+def _tag_list(value) -> list:
+    if isinstance(value, list):
+        return [str(v) for v in value if str(v or "").strip()]
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    return []
+
+
+def _re0_web_row(row: dict) -> dict:
+    user = row.get("user") if isinstance(row.get("user"), dict) else {}
+    return {
+        **row,
+        "pan_type": "115",
+        "size": row.get("share_size") or "",
+        "published_at": row.get("submitted_at") or row.get("created_at") or "",
+        "sharer": str(user.get("username") or user.get("name") or user.get("nickname") or ""),
+        "resolution_tags": _tag_list(row.get("video_resolution")),
+        "subtitle_languages": _tag_list(row.get("subtitle_language")),
+        "subtitle_types": _tag_list(row.get("subtitle_type")),
+        "source_tags": _tag_list(row.get("source")),
+    }
+
+
+def _re0_web_search(params: dict, media_type: str, tmdb_id: int) -> list[dict]:
+    """账号登录只有网页 Cookie 时走详情页内嵌 groupData（只取 115 组）。
+
+    /api/open/* 需要 API Key，网页 Cookie 调它必然报 API Key is required。
+    """
+    cookie = _cookie(params, "re0_cookie")
+    entry = _re0_fetch_page(cookie, f"/tmdb/{media_type}/{tmdb_id}")
+    if "<title>登录" in entry:
+        raise RuntimeError("Re0 登录已失效，请在视界设置里重新登录")
+    group = _re0_group_data(entry)
+    if group is None:
+        match = _RE0_REDIRECT_RE.search(entry)
+        if not match:
+            return []
+        detail = _re0_fetch_page(cookie, match.group(1).replace("\\/", "/"))
+        if "<title>登录" in detail:
+            raise RuntimeError("Re0 登录已失效，请在视界设置里重新登录")
+        group = _re0_group_data(detail)
+    rows = (group or {}).get("115") or []
+    return [_re0_web_row(row) for row in rows if isinstance(row, dict)]
+
+
 def re0_search(params: dict, media_type: str, tmdb_id: int) -> list[dict]:
+    if not _re0_open_configured(params):
+        if _cookie(params, "re0_cookie"):
+            return _re0_web_search(params, media_type, tmdb_id)
+        raise RuntimeError("Re0 未配置：请在视界设置里填账号密码登录")
     payload = _re0_call(params, "GET", f"/api/open/resources/{media_type}/{tmdb_id}", timeout=60)
     data = payload.get("data")
     rows = data if isinstance(data, list) else (data.get("items") if isinstance(data, dict) else [])
@@ -686,6 +801,16 @@ def re0_search(params: dict, media_type: str, tmdb_id: int) -> list[dict]:
 
 
 def re0_unlock(params: dict, slug: str) -> dict:
+    if not _re0_open_configured(params):
+        cookie = _cookie(params, "re0_cookie")
+        if not cookie:
+            raise RuntimeError("Re0 未配置：请在视界设置里填账号密码登录")
+        # 网页 Cookie 解锁走内嵌浏览器点资源页解锁按钮（确认/上限已在上层把关）
+        try:
+            from . import re0_login
+        except ImportError:
+            import re0_login  # type: ignore
+        return re0_login.unlock_resource(cookie, slug)
     payload = _re0_call(params, "POST", "/api/open/resources/unlock", body={"slug": slug}, timeout=60)
     data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
     url = str(data.get("full_url") or data.get("url") or "").strip()
@@ -735,40 +860,100 @@ def receive_115_share(cookie: str, share_url: str, password: str, folder_id: str
     raise RuntimeError(f"115 转存失败：{error or payload.get('errno') or '未知错误'}"[:200])
 
 
-def verify_channel(site: str, params: dict) -> dict:
-    """弹窗登录验证：成功返回账号信息，失败抛人话错误。"""
+def _points_value(value) -> int | None:
+    if isinstance(value, dict):
+        value = value.get("available", value.get("points", value.get("balance")))
+    try:
+        return max(0, int(value)) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _profile(account="", points=None, level="", vip=False) -> dict:
+    out = {"account": str(account or "")}
+    if points is not None:
+        out["points"] = points
+    if level:
+        out["level"] = str(level)
+    if vip:
+        out["vip"] = True
+    return out
+
+
+def channel_profile(site: str, params: dict) -> dict:
+    """渠道个人信息与积分；失败抛人话错误，调用方按渠道单独展示。"""
     if site == "dian115":
         client = _dian_client(params)
         if not client.has_auth:
-            raise RuntimeError("请填写 dian115 邮箱和密码")
-        if client.email and client.password:
-            client._login()
-        return {"account": client.email or "Cookie 登录"}
+            raise RuntimeError("未登录")
+        payload = client.call("GET", "/api/portal/me")
+        user = payload.get("user") if isinstance(payload.get("user"), dict) else {}
+        if not user:
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            user = data.get("user") if isinstance(data.get("user"), dict) else data
+        return _profile(
+            user.get("nickname") or user.get("username") or user.get("email") or client.email,
+            _points_value(user.get("points")),
+            user.get("role") or "",
+            bool(user.get("vip")),
+        )
     if site == "hdhaven":
         if not _cookie(params, "hdhaven_cookie"):
-            raise RuntimeError("hdhaven 未拿到登录态，请重试或改用 Cookie")
-        _hdhaven_shares(params, "tv", 106449)
-        return {"account": str(params.get("hdhaven_username") or "Cookie 登录")}
+            raise RuntimeError("未拿到登录态，点这里登录或改填 Cookie")
+        payload = _hdhaven_call(params, "GET", "/api/auth/me")
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        level = data.get("level") if isinstance(data.get("level"), dict) else {}
+        return _profile(
+            data.get("nickname") or data.get("username") or data.get("email")
+            or params.get("hdhaven_username"),
+            _points_value(data.get("points")),
+            "VIP" if data.get("is_member") else (level.get("name") or level.get("key") or ""),
+            bool(data.get("is_member")),
+        )
     if site == "re0":
-        if not re0_configured(params):
-            raise RuntimeError("请填写 Re0 用户名和密码，或改填 Cookie")
-        try:
+        if _re0_open_configured(params):
             me = re0_me(params)
-        except RuntimeError:
-            # 账号登录换来的网页 Cookie 走网页当前用户接口验证
-            payload = _re0_call(params, "GET", "/api/customer/user/current")
-            me = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+            vip = bool(me.get("is_vip") or me.get("is_active_vip"))
+            return _profile(
+                me.get("nickname") or me.get("username") or me.get("name") or me.get("email"),
+                _points_value(me.get("points", me.get("balance", me.get("score")))),
+                "VIP" if vip else "", vip,
+            )
+        cookie = _cookie(params, "re0_cookie")
+        if not cookie:
+            raise RuntimeError("未登录")
+        page = _re0_fetch_page(cookie, "/")
+        if "<title>登录" in page:
+            raise RuntimeError("Re0 登录已失效，请重新登录")
+        decoded = page.replace('\\"', '"')
+        points = None
+        match = re.search(r'"user_meta"\s*:\s*\{[^}]*"points"\s*:\s*(\d+)', decoded)
+        if match:
+            points = int(match.group(1))
+        head = decoded[:match.start()] if match else decoded
         account = ""
-        if isinstance(me, dict):
-            account = str(me.get("username") or me.get("name") or me.get("email") or "")
-            points = me.get("points") or me.get("balance") or me.get("score")
-        else:
-            points = None
-        out = {"account": account or str(params.get("re0_username") or "已登录")}
-        if points is not None:
-            out["points"] = points
-        return out
+        for field in ("nickname", "username"):
+            found = re.findall(rf'"{field}"\s*:\s*"([^"]*)"', head)
+            if found and found[-1]:
+                account = found[-1]
+                break
+        vip = bool(re.search(r'"is_(?:active_)?vip"\s*:\s*true', head))
+        return _profile(account or params.get("re0_username"), points,
+                        "VIP" if vip else "", vip)
     raise RuntimeError(f"未知渠道 {site}")
+
+
+def verify_channel(site: str, params: dict) -> dict:
+    """弹窗登录验证：成功返回账号信息与积分，失败抛人话错误。"""
+    if site == "dian115" and not _dian_client(params).has_auth:
+        raise RuntimeError("请填写 dian115 邮箱和密码")
+    if site == "hdhaven" and not _cookie(params, "hdhaven_cookie"):
+        raise RuntimeError("hdhaven 未拿到登录态，请重试或改用 Cookie")
+    if site == "re0" and not re0_configured(params):
+        raise RuntimeError("请填写 Re0 用户名和密码，或改填 Cookie")
+    if site not in ("dian115", "hdhaven", "re0"):
+        raise RuntimeError(f"未知渠道 {site}")
+    return channel_profile(site, params)
 
 
 CHANNEL_KEYS = {

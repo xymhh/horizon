@@ -2868,10 +2868,11 @@ def hdhaven_login_error(result: dict[str, Any]) -> str:
     return error or "hdhaven 登录验证失败，请改用 Cookie 登录"
 
 
-async def channel_params() -> dict[str, Any]:
-    """视界自己的渠道凭据；hdhaven 账号密码经内嵌浏览器换 Cookie 注入。"""
+async def channel_params(site: str = "") -> dict[str, Any]:
+    """视界自己的渠道凭据；只有 hdhaven 搜索/转存才经内嵌浏览器换 Cookie，
+    不能让 hdhaven 登录失败连带 dian115 搜索一起报错。"""
     params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
-    if not str(params.get("hdhaven_cookie") or "").strip():
+    if site == "hdhaven" and not str(params.get("hdhaven_cookie") or "").strip():
         username = str(params.get("hdhaven_username") or "").strip()
         password = str(params.get("hdhaven_password") or "")
         if username and password:
@@ -2960,6 +2961,33 @@ async def channel_logout(site: str, request: Request):
         raise HTTPException(status_code=404, detail="未知渠道")
     await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {k: None for k in site_channels.CHANNEL_KEYS[site]})
     return {"ok": True, "site": site}
+
+
+@app.get("/api/channels/status")
+async def channels_status(request: Request):
+    """三渠道个人信息与积分；单渠道失败只报该行，不连带其它渠道，
+    也不在打开设置时触发 hdhaven 浏览器登录。"""
+    require_auth(request)
+    params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+
+    async def one(site: str) -> dict[str, Any]:
+        configured = {
+            "re0": site_channels.re0_configured(params),
+            "dian115": bool(str(params.get("dian115_email") or "").strip()
+                            or str(params.get("dian115_cookie") or "").strip()),
+            "hdhaven": bool(str(params.get("hdhaven_cookie") or "").strip()
+                            or str(params.get("hdhaven_username") or "").strip()),
+        }[site]
+        if not configured:
+            return {"logged": False}
+        try:
+            profile = await asyncio.to_thread(site_channels.channel_profile, site, params)
+            return {"logged": True, **profile}
+        except Exception as exc:  # 单渠道失败不拖垮整页
+            return {"logged": False, "configured": True, "error": str(exc)[:160]}
+
+    re0, dian, haven = await asyncio.gather(one("re0"), one("dian115"), one("hdhaven"))
+    return {"re0": re0, "dian115": dian, "hdhaven": haven}
 
 
 @app.get("/api/re0/status")
@@ -3080,7 +3108,7 @@ async def site_resource_search(request: Request):
     if tmdb_id <= 0 or media_type not in {"movie", "tv"}:
         raise HTTPException(status_code=400, detail="资源检索需要 TMDB ID 和媒体类型")
     try:
-        params = await channel_params()
+        params = await channel_params(site)
         rows = await asyncio.to_thread(site_channels.search_site, site, media_type, tmdb_id, params)
     except (RuntimeError, HTTPException) as exc:
         detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
@@ -3117,7 +3145,7 @@ async def site_resource_transfer(request: Request):
         except (TypeError, ValueError):
             tmdb_id = 0
         media_type = str(body.get("media_type") or item.get("media_type") or "tv")
-        params = await channel_params()
+        params = await channel_params(site)
         try:
             row = await asyncio.to_thread(
                 site_channels.unlock_site, site, ref, points,

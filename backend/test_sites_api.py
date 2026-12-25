@@ -54,3 +54,58 @@ class SitesApiTests(unittest.TestCase):
         self.assertEqual(body["dian115_password"],""); self.assertTrue(body["dian115_password_configured"])
         self.assertEqual(body["max_unlock_points"],20)
 if __name__=="__main__": unittest.main()
+
+class ChannelIsolationTests(unittest.TestCase):
+    def test_dian_search_not_blocked_by_hdhaven_login(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch as _patch
+        creds = {"hdhaven_username": "u", "hdhaven_password": "p", "hdhaven_cookie": ""}
+        with _patch.object(main.site_channels, "load_credentials", return_value=dict(creds)), \
+             _patch.object(main.hdhaven_login, "get_cookie", new=AsyncMock(side_effect=AssertionError("不应触发 hdhaven 登录"))):
+            params = asyncio.run(main.channel_params("dian115"))
+        self.assertEqual(params["hdhaven_username"], "u")
+
+    def test_re0_cookie_search_uses_web_group_data(self):
+        import json as _json
+        from backend import channels
+        group = {"115": [{"slug": "abc", "title": "凡人", "remark": "4K", "unlock_points": 4,
+                          "is_unlocked": False, "share_size": "10GB", "website": "115",
+                          "video_resolution": ["4K"], "subtitle_language": ["简中"],
+                          "subtitle_type": ["内封"], "source": "WEB-DL",
+                          "user": {"username": "花满楼"}, "submitted_at": "2026-01-01"}],
+                 "quark": [{"slug": "q1"}]}
+        fragment = _json.dumps({"groupData": group}, ensure_ascii=False)
+        page = "<script>self.__next_f.push(" + _json.dumps([1, fragment], ensure_ascii=False) + ")</script>"
+        entry = 'NEXT_REDIRECT;replace;/tv/xyz123;307;'
+        pages = {"/tmdb/tv/106449": entry, "/tv/xyz123": page}
+        with patch.object(channels, "_re0_fetch_page", side_effect=lambda c, p: pages[p]), \
+             patch.object(channels, "_re0_call", side_effect=AssertionError("不应调 OpenAPI")):
+            rows = channels.re0_search({"re0_cookie": "token=x"}, "tv", 106449)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["slug"], rows[0]["sharer"], rows[0]["resolution_tags"]), ("abc", "花满楼", ["4K"]))
+
+class ChannelStatusTests(unittest.TestCase):
+    def test_status_isolates_channel_errors(self):
+        from fastapi.testclient import TestClient as _TC
+        old = (main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE)
+        main.ADMIN_PASSWORD = "test-admin"; main.MOCK_DATA = False
+        try:
+            client = _TC(main.app)
+            client.post("/api/login", json={"credential": "test-admin"})
+            creds = {"re0_cookie": "x=1", "dian115_email": "a@b.c",
+                     "hdhaven_username": "u", "hdhaven_password": "p"}
+            def fake_profile(site, params):
+                if site == "hdhaven":
+                    raise RuntimeError("未拿到登录态")
+                return {"account": site + "-user", "points": 123}
+            with patch.object(main.site_channels, "load_credentials", return_value=creds), \
+                 patch.object(main.site_channels, "channel_profile", side_effect=fake_profile):
+                r = client.get("/api/channels/status")
+            self.assertEqual(r.status_code, 200, r.text)
+            body = r.json()
+            self.assertEqual(body["re0"]["points"], 123)
+            self.assertTrue(body["dian115"]["logged"])
+            self.assertFalse(body["hdhaven"]["logged"])
+            self.assertIn("登录态", body["hdhaven"]["error"])
+        finally:
+            main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE = old
