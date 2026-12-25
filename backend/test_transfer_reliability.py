@@ -294,6 +294,25 @@ class TransferRecoveryTests(unittest.TestCase):
             states = asyncio.run(main.get_115_upload_states({'Wrong.mkv': 4, 'Both.mkv': 4, 'Good.mkv': 4}))
         self.assertEqual(states, {'Wrong.mkv': 'size_mismatch', 'Both.mkv': 'uploading', 'Good.mkv': 'done'})
 
+    def test_upload_folder_resolved_from_cd2_path_not_stale_pid(self):
+        # 改上传目录后手填 ENV_115_UPLOAD_PID 没同步时，对账必须按
+        # cd2_upload_dir 路径在 115 里解析，不能查旧目录卡 0%。
+        listings = {
+            'root': [{'n': '视界', 'cid': 'shijie'}],
+            'shijie': [{'n': '频道', 'cid': 'pindao'}],
+        }
+        class Response:
+            def __init__(self, cid): self.cid = cid
+            def raise_for_status(self): pass
+            def json(self): return {'state': True, 'data': listings[self.cid]}
+        client = AsyncMock()
+        client.get.side_effect = lambda url, params: Response(params['cid'])
+        env = {'ENV_115_UPLOAD_PID': 'stale-ttd-folder', 'ENV_115_CLOUDNAS_PID': 'root'}
+        main._115_folder_id_cache.clear()
+        with patch.object(main, 'get_settings_data', AsyncMock(return_value={'cd2_upload_dir': '/CloudNAS/视界/频道'})):
+            folder_id = asyncio.run(main.resolve_115_upload_folder_id(env, client))
+        self.assertEqual(folder_id, 'pindao')
+
     def test_two_session_copies_cannot_unlink_an_active_database(self):
         source = self.root / 'source.session'
         with sqlite3.connect(source) as db:

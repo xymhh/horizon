@@ -1483,18 +1483,72 @@ def normalize_115_upload_state(item: dict[str, Any]) -> tuple[str, str]:
     return name, "done"
 
 
+_115_folder_id_cache: dict[str, str] = {}
+
+
+async def _115_list_rows(client: httpx.AsyncClient, folder_id: str) -> list[dict[str, Any]]:
+    response = await client.get(
+        "https://webapi.115.com/files",
+        params={"aid": 1, "cid": folder_id, "limit": 100, "offset": 0, "count_folders": 1, "show_dir": 1},
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or not payload.get("state"):
+        raise HTTPException(status_code=502, detail="115 文件列表未确认上传状态")
+    return [item for item in (payload.get("data") or []) if isinstance(item, dict)]
+
+
+async def resolve_115_upload_folder_id(env: dict[str, str], client: httpx.AsyncClient) -> str:
+    """上传目录以 cd2_upload_dir 为准，按路径在 115 里逐级解析目录 ID。
+
+    ENV_115_UPLOAD_PID 是旧的手填 ID，改上传目录后容易忘记同步，
+    导致对账查错目录、任务永远卡在上传 0%。配置了
+    ENV_115_CLOUDNAS_PID（/CloudNAS 挂载根在 115 的目录 ID）时
+    优先按路径解析，手填 ID 只作兜底。
+    """
+    fallback = str(env.get("ENV_115_UPLOAD_PID") or "").strip()
+    root_id = str(env.get("ENV_115_CLOUDNAS_PID") or "").strip()
+    if not root_id:
+        return fallback
+    try:
+        upload_dir = str((await get_settings_data()).get("cd2_upload_dir") or DEFAULT_SETTINGS["cd2_upload_dir"])
+    except Exception:
+        upload_dir = DEFAULT_SETTINGS["cd2_upload_dir"]
+    parts = [part for part in Path(upload_dir).parts if part not in {"/", ""}]
+    if not parts or parts[0] != "CloudNAS":
+        return fallback
+    cache_key = f"{root_id}:{upload_dir}"
+    if cache_key in _115_folder_id_cache:
+        return _115_folder_id_cache[cache_key]
+    folder_id = root_id
+    for segment in parts[1:]:
+        match = next(
+            (str(item.get("cid") or "") for item in await _115_list_rows(client, folder_id)
+             if str(item.get("n") or "") == segment and item.get("cid")),
+            "",
+        )
+        if not match:
+            logging.warning("115 上传目录 %s 在 115 中找不到 %s，回退手填目录 ID", upload_dir, segment)
+            return fallback
+        folder_id = match
+    _115_folder_id_cache[cache_key] = folder_id
+    return folder_id
+
+
 async def get_115_upload_states(expected_sizes: dict[str, int] | None = None) -> dict[str, str]:
     """Read the configured 115 upload folder and confirm async CloudFS uploads."""
     env = await read_horizon_env()
     cookie = str(env.get("ENV_115_COOKIES") or "").strip()
-    folder_id = str(env.get("ENV_115_UPLOAD_PID") or "").strip()
-    if not cookie or not folder_id:
+    if not cookie:
         raise HTTPException(status_code=503, detail="视界未配置 115 上传目录或 Cookie，无法确认云端上传完成")
     states: dict[str, str] = {}
     offset = 0
     page_size = 100
     headers = {"Cookie": cookie, "User-Agent": "Mozilla/5.0", "Referer": "https://115.com/"}
     async with httpx.AsyncClient(timeout=20, headers=headers) as client:
+        folder_id = await resolve_115_upload_folder_id(env, client)
+        if not folder_id:
+            raise HTTPException(status_code=503, detail="视界未配置 115 上传目录或 Cookie，无法确认云端上传完成")
         while True:
             response = await client.get(
                 "https://webapi.115.com/files",
@@ -3082,7 +3136,9 @@ async def channel_params(site: str = "") -> dict[str, Any]:
 async def receive_to_115(share_url: str, password: str = "") -> dict[str, Any]:
     env = await read_horizon_env()
     cookie = str(env.get("ENV_115_COOKIES") or "").strip()
-    folder_id = str(env.get("ENV_115_UPLOAD_PID") or "").strip()
+    headers = {"Cookie": cookie, "User-Agent": "Mozilla/5.0", "Referer": "https://115.com/"}
+    async with httpx.AsyncClient(timeout=20, headers=headers) as client:
+        folder_id = await resolve_115_upload_folder_id(env, client)
     return await asyncio.to_thread(
         site_channels.receive_115_share, cookie, share_url, password, folder_id
     )
