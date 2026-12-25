@@ -12,10 +12,12 @@ hdhaven.com/login，渲染官方组件求一次性 token，再 POST /api/auth/lo
 
 只供内网（TTD 插件）调用，接口层做来源限制，见 main.py。
 
-实测（2026-12-25，bero 直连与 WARP 出口都试过）：cloakbrowser 免费版
-旧二进制（Chromium 146/148）已被 hdhaven 的 Turnstile 识别，验证一律
-600010；新版二进制需要免费 license key（CLOAKBROWSER_LICENSE_KEY），
-没 key 时登录会报人话提示，Cookie 方式不受影响。
+实测（2026-12-25）：license key 已填（.env 的 CLOAKBROWSER_LICENSE_KEY），
+新版 pro 二进制（Chromium 159）能下载运行，但 bero 直连、mihomo WARP
+出口（HDHAVEN_PROXY=http://mihomo:7890，mihomo 规则 hdhaven.com 与
+challenges.cloudflare.com 走 115 组）、补基线+微软字体后，Turnstile
+仍一律 600010，真实登录页同样拿不到 token。没 key 时登录会报人话提示，
+Cookie 方式不受影响；自动登录待换出口（fastxy/其它 VPS）再试。
 """
 
 from __future__ import annotations
