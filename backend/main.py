@@ -2897,6 +2897,43 @@ async def put_channel_credentials(request: Request):
     return await asyncio.to_thread(site_channels.masked_credentials, CREDENTIALS_FILE)
 
 
+@app.post("/api/channels/{site}/login")
+async def channel_login(site: str, request: Request):
+    require_auth(request)
+    if site not in site_channels.CHANNEL_KEYS:
+        raise HTTPException(status_code=404, detail="未知渠道")
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="登录内容格式不正确")
+    updates = {k: body[k] for k in site_channels.CHANNEL_KEYS[site] if k in body}
+    await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, updates)
+    params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+    if site == "hdhaven" and not str(params.get("hdhaven_cookie") or "").strip():
+        username = str(params.get("hdhaven_username") or "").strip()
+        password = str(params.get("hdhaven_password") or "")
+        if username and password:
+            result = await hdhaven_login.get_cookie(username, password, wait_seconds=60)
+            if result.get("ok") and result.get("cookie"):
+                await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"hdhaven_cookie": result["cookie"]})
+                params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+            else:
+                raise HTTPException(status_code=502, detail=result.get("error") or "hdhaven 登录验证失败，请改用 Cookie 登录")
+    try:
+        info = await asyncio.to_thread(site_channels.verify_channel, site, params)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"ok": True, "site": site, **info}
+
+
+@app.delete("/api/channels/{site}/login")
+async def channel_logout(site: str, request: Request):
+    require_auth(request)
+    if site not in site_channels.CHANNEL_KEYS:
+        raise HTTPException(status_code=404, detail="未知渠道")
+    await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {k: None for k in site_channels.CHANNEL_KEYS[site]})
+    return {"ok": True, "site": site}
+
+
 @app.get("/api/re0/status")
 async def re0_status(request: Request):
     require_auth(request)

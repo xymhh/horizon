@@ -426,3 +426,12 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .d-res-title-link:active b{color:var(--gold)}
 .horizon-toast{padding-right:38px!important}
 .horizon-toast-close{left:auto!important;right:8px!important;top:8px!important;transform:none!important}
+.channel-login-row{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel-raised,#1a1f28);color:inherit;text-align:left;cursor:pointer}
+.channel-login-row span:first-child{display:flex;flex-direction:column;gap:2px;min-width:0}
+.channel-login-row b{font-size:13px}.channel-login-row small{color:var(--muted);font-size:11px;white-space:normal;word-break:break-all}
+.login-state{flex:none;font-size:11px;color:var(--gold);border:1px solid var(--line);padding:5px 10px;border-radius:999px}
+.login-state.on{color:var(--green)}
+.login-modal{display:flex;flex-direction:column;gap:13px}
+.login-modal h2{margin:0;font-size:17px}
+.login-error{margin:0;color:var(--red);font-size:12px}
+.login-actions{justify-content:flex-end;flex-wrap:wrap}

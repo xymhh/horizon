@@ -733,3 +733,42 @@ def receive_115_share(cookie: str, share_url: str, password: str, folder_id: str
     if "重复" in error or "已存在" in error:
         return {"ok": True, "already": True, "result": payload}
     raise RuntimeError(f"115 转存失败：{error or payload.get('errno') or '未知错误'}"[:200])
+
+
+def verify_channel(site: str, params: dict) -> dict:
+    """弹窗登录验证：成功返回账号信息，失败抛人话错误。"""
+    if site == "dian115":
+        client = _dian_client(params)
+        if not client.has_auth:
+            raise RuntimeError("请填写 dian115 邮箱和密码")
+        if client.email and client.password:
+            client._login()
+        return {"account": client.email or "Cookie 登录"}
+    if site == "hdhaven":
+        if not _cookie(params, "hdhaven_cookie"):
+            raise RuntimeError("hdhaven 未拿到登录态，请重试或改用 Cookie")
+        _hdhaven_shares(params, "tv", 106449)
+        return {"account": str(params.get("hdhaven_username") or "Cookie 登录")}
+    if site == "re0":
+        if not re0_configured(params):
+            raise RuntimeError("请填写 Re0 Cookie 或 OpenAPI Secret+Token")
+        me = re0_me(params)
+        account = ""
+        if isinstance(me, dict):
+            account = str(me.get("username") or me.get("name") or me.get("email") or "")
+            points = me.get("points") or me.get("balance") or me.get("score")
+        else:
+            points = None
+        out = {"account": account or "已登录"}
+        if points is not None:
+            out["points"] = points
+        return out
+    raise RuntimeError(f"未知渠道 {site}")
+
+
+CHANNEL_KEYS = {
+    "dian115": ["dian115_email", "dian115_password", "dian115_cookie"],
+    "hdhaven": ["hdhaven_username", "hdhaven_password", "hdhaven_cookie"],
+    "re0": ["re0_username", "re0_password", "re0_cookie",
+            "re0_client_secret", "re0_access_token", "re0_refresh_token"],
+}
