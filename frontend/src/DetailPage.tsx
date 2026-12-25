@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import {
-  ChevronLeft, Film, Heart, LoaderCircle, Play, RefreshCw, Star,
+  ChevronLeft, CircleDot, Clock, FileVideo, Film, Globe, HardDrive, Heart, Layers, LoaderCircle, MonitorPlay, Play, RefreshCw, Star,
 } from "lucide-react";
 import { Button } from "./components/ui/button";
 
@@ -33,6 +33,17 @@ function pointsOf(resource: Row): number | null {
 function isFree(resource: Row) {
   const points = pointsOf(resource);
   return points === null || points === 0 || !!resource.unlocked;
+}
+
+function tagList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(v => String(v).trim()).filter(Boolean);
+  const text = String(value || "").trim();
+  return text ? [text] : [];
+}
+function dateText(value: unknown) {
+  const text = String(value || "").trim();
+  const m = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  return m ? `${m[1]}/${m[2].padStart(2, "0")}/${m[3].padStart(2, "0")}` : text;
 }
 function transferStateKey(resource: Row) {
   // Must match the keys App.tsx writes into transferStates.
@@ -323,20 +334,38 @@ export default function DetailPage(props: DetailPageProps) {
             const points = pointsOf(resource);
             const key = transferStateKey(resource);
             const state = props.transferStates[key];
+            const isRe0 = channel === "Re0";
             const meta = [
               resource.channel_title || resource.channel_id || channel,
               resource.episode_range && resource.episode_range !== "未识别" ? resource.episode_range : "",
               sizeText(resource.size),
             ].filter(Boolean).join(" · ");
+            const subtitle = [...tagList(resource.subtitle_languages), ...tagList(resource.subtitle_types)].join(" · ");
+            const re0Tags: Array<[string, any]> = isRe0 ? [
+              ...tagList(resource.resolution_tags).map(t => [t, MonitorPlay] as [string, any]),
+              ...(subtitle ? [[subtitle, Globe] as [string, any]] : []),
+              ...tagList(resource.source_tags).map(t => [t, CircleDot] as [string, any]),
+              ...(sizeText(resource.size) ? [[sizeText(resource.size), HardDrive] as [string, any]] : []),
+              ["115 分享", Layers],
+              ...(resource.episode_range && resource.episode_range !== "未识别" ? [[String(resource.episode_range), FileVideo] as [string, any]] : []),
+            ] : [];
             return <article className="d-res-row" key={`${channel}-${resource.channel_id || ""}-${resource.message_id || resource.id || index}`}>
               <div className="d-res-copy">
+                {isRe0 && (resource.sharer || resource.published_at || resource.date) &&
+                  <span className="d-res-sharer">
+                    {resource.sharer && <b>{resource.sharer}</b>}
+                    {(resource.published_at || resource.date) &&
+                      <i><Clock />发布于 {dateText(resource.published_at || resource.date)}</i>}
+                  </span>}
                 <b>{resource.title || resource.matched_title || "未命名资源"}</b>
-                <span>{meta}</span>
+                {!isRe0 && <span>{meta}</span>}
                 <span className="d-res-tags">
-                  <em className="d-badge gold">{channel === "Telegram" ? "TG 频道 · 夸克" : `${channel} · 115`}</em>
+                  {!isRe0 && <em className="d-badge gold">{channel === "Telegram" ? "TG 频道 · 夸克" : `${channel} · 115`}</em>}
                   {points !== null && points > 0 && !resource.unlocked
                     ? <em className="d-badge gold">{points} 积分</em>
                     : <em className="d-badge green">{resource.unlocked && points ? "已解锁" : "免费"}</em>}
+                  {re0Tags.map(([label, Icon]) =>
+                    <em className="d-badge teal" key={label}><Icon />{label}</em>)}
                 </span>
               </div>
               <Button size="sm" className="d-res-transfer"

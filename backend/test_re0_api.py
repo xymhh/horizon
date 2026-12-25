@@ -227,7 +227,9 @@ class Re0ApiTests(unittest.TestCase):
                 "title": "凡人修仙传 (2020)", "remark": "S01E01-E202 4K WEB-DL",
                 "episode": {"source_text": "S01E01-E202"}, "size": "421.36GB",
                 "unlock_points": 4, "is_unlocked": False, "slug": "abc", "source": "re0",
-                "published_at": "2025-10-10 19:30:32",
+                "published_at": "2025-10-10 19:30:32", "sharer": "花满楼",
+                "resolution_tags": ["4K"], "subtitle_languages": ["简中"],
+                "subtitle_types": ["内封"], "source_tags": ["WEB-DL/WEBRip"],
             }]}}
         with patch.object(main, "ttd_request", fake_ttd):
             response = self.client.post("/api/re0/resources/search", json={"tmdb_id": 106449, "media_type": "tv", "title": "凡人修仙传", "year": "2020"})
@@ -237,6 +239,12 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual(item["episode_range"], "S01E01-E202")
         self.assertGreater(item["size"], 400 * 1024**3)
         self.assertIn("S01E01-E202", item["title"])
+        self.assertEqual(item["sharer"], "花满楼")
+        self.assertEqual(item["published_at"], "2025-10-10 19:30:32")
+        self.assertEqual(item["resolution_tags"], ["4K"])
+        self.assertEqual(item["subtitle_languages"], ["简中"])
+        self.assertEqual(item["subtitle_types"], ["内封"])
+        self.assertEqual(item["source_tags"], ["WEB-DL/WEBRip"])
 
     def test_transfer_rejects_paid_by_default_and_caps_free_at_zero_points(self):
         calls = []
