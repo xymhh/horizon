@@ -86,6 +86,17 @@ def _login_flow(username: str, password: str) -> str:
             if "/login" not in page.url and jar.get("token"):
                 cookie = "; ".join(f"{k}={v}" for k, v in jar.items())
                 break
+            # 登录页出现明确错误就提前结束，不等满超时
+            try:
+                text = page.locator("body").inner_text(timeout=1000)
+                for line in text.splitlines():
+                    line = line.strip()
+                    if any(w in line for w in ("密码错误", "账号不存在", "用户不存在", "登录失败", "验证失败")):
+                        raise Re0LoginError(f"Re0 登录没成功：{line[:80]}")
+            except Re0LoginError:
+                raise
+            except Exception:
+                pass
             page.wait_for_timeout(500)
         if not cookie:
             hint = ""
