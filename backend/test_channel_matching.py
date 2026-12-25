@@ -202,6 +202,26 @@ class ChannelMatchingTests(unittest.TestCase):
             finally:
                 main.CHANNEL_DB = old
 
+    def test_double_name_title_retries_first_name_with_year(self):
+        import asyncio
+        from unittest.mock import patch
+        import backend.main as main
+        async def fake_tmdb(path, params=None):
+            if path == "search/multi":
+                if params["query"] != "明日乐园":
+                    return ({"results": []}, "https://image.tmdb.org/t/p")
+                return ({"results": [
+                    {"id": 294484, "name": "明日乐园", "first_air_date": "2026-01-01", "media_type": "tv", "genre_ids": [18]},
+                    {"id": 222, "name": "明日乐园", "first_air_date": "2020-01-01", "media_type": "tv", "genre_ids": [18]},
+                ]}, "https://image.tmdb.org/t/p")
+            ident = int(path.split("/")[-1])
+            return ({"id": ident, "name": "明日乐园", "first_air_date": "2026-01-01" if ident == 294484 else "2020-01-01", "number_of_episodes": 4}, "https://image.tmdb.org/t/p")
+        main._CHANNEL_MATCH_CACHE.clear()
+        with patch.object(main, "read_phase1_state", return_value={}), patch.object(main, "tmdb_request", fake_tmdb):
+            result = asyncio.run(main.match_channel_title("明日乐园 末日乐园(2026)【更04集】【钟楚曦/尹昉】", "https://image.tmdb.org/t/p"))
+        self.assertEqual(result["tmdb_id"], 294484)
+        self.assertEqual(result["match_status"], "matched")
+
     def test_title_year_is_part_of_match_cache_key(self):
         import asyncio
         from unittest.mock import patch

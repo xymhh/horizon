@@ -3935,17 +3935,24 @@ async def match_channel_title(title: str, image_base: str) -> dict[str, Any] | N
         compact = re.sub(r"[「」『』【】\[\]（）()·・:：,，。!！?？]+", " ", search_title).strip()
         if compact and compact not in variants:
             variants.append(compact)
+        # Double-name titles ("明日乐园 末日乐园(2026)"): retry with the first
+        # name only. Gated on an explicit year so a same-word music/book post
+        # without a year cannot fall into a TV match.
+        first_name = search_title.split()[0] if search_title.split() else ""
+        if explicit_title_year(title) and first_name and first_name not in variants:
+            variants.append(first_name)
         result_map: dict[tuple[str, int], dict[str, Any]] = {}
+        candidates: list[dict[str, Any]] = []
         for query in variants:
             payload, _ = await tmdb_request("search/multi", {"query": query, "language": "zh-CN", "include_adult": "false", "page": 1})
             for candidate in normalize_tmdb_results(payload, image_base):
                 result_map[(str(candidate.get("media_type") or ""), int(candidate.get("tmdb_id") or 0))] = candidate
-            if result_map:
+            results = list(result_map.values())
+            candidates = [candidate for candidate in results if normalize_media_name(candidate["title"]) == query_key]
+            if not candidates:
+                candidates = [candidate for candidate in results if normalize_media_name(candidate["title"]) in query_key or query_key in normalize_media_name(candidate["title"])]
+            if candidates:
                 break
-        results = list(result_map.values())
-        candidates = [candidate for candidate in results if normalize_media_name(candidate["title"]) == query_key]
-        if not candidates:
-            candidates = [candidate for candidate in results if normalize_media_name(candidate["title"]) in query_key or query_key in normalize_media_name(candidate["title"])]
         match = await resolve_channel_candidates(title, candidates, image_base)
     except HTTPException:
         match = None
