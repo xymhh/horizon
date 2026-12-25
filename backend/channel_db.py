@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sqlite3
 import json
 import re
@@ -497,6 +498,21 @@ class ChannelDatabase:
             row = db.execute("SELECT * FROM ttd_plugin_runs WHERE plugin_id=? AND status='pending_reconciliation' ORDER BY created_at DESC LIMIT 1", (str(plugin_id),)).fetchone()
         return dict(row) if row else None
 
+    def channel_label(self, channel_id: Any) -> str:
+        """频道名(@username) 供日志溯源；无名时退回 ID。"""
+        cid = str(channel_id or "").strip()
+        if not cid:
+            return "无频道"
+        try:
+            sync = self.get_sync(cid)
+        except Exception:
+            return cid
+        title = str(sync.get("title") or "").strip()
+        username = str(sync.get("username") or "").strip()
+        if title and username:
+            return f"{title}(@{username})"
+        return title or (f"@{username}" if username else cid)
+
     def create_media_task(self, task: dict[str, Any]) -> bool:
         now = self.now()
         with self._lock, self.connect() as db:
@@ -511,6 +527,12 @@ class ChannelDatabase:
                 (task_id,dedupe_key,source,source_url,channel_id,message_id,tmdb_id,media_type,title,year,season,episode,gopeed_task_id,gopeed_req,download_path,planned_name,size,downloaded,speed,status,stage,error,created_at,updated_at)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (str(task["task_id"]),str(task["dedupe_key"]),str(task.get("source") or "telegram"),str(task["source_url"]),str(task.get("channel_id") or ""),task.get("message_id"),task.get("tmdb_id"),str(task.get("media_type") or ""),str(task.get("title") or ""),str(task.get("year") or ""),int(task.get("season") or 0),int(task.get("episode") or 0),str(task.get("gopeed_task_id") or ""),str(task.get("gopeed_req") or ""),str(task.get("download_path") or ""),str(task.get("planned_name") or ""),int(task.get("size") or 0),int(task.get("downloaded") or 0),float(task.get("speed") or 0),str(task.get("status") or "downloading"),str(task.get("stage") or "download"),str(task.get("error") or ""),now,now),
+            )
+            logging.info(
+                "任务创建 title=%s S%02dE%02d source=%s channel=%s channel_id=%s message_id=%s tmdb_id=%s",
+                task.get("title") or "", int(task.get("season") or 0), int(task.get("episode") or 0),
+                task.get("source") or "", self.channel_label(task.get("channel_id")),
+                task.get("channel_id") or "", task.get("message_id"), task.get("tmdb_id"),
             )
             return True
 
@@ -547,7 +569,21 @@ class ChannelDatabase:
         values["updated_at"] = self.now()
         assignments = ",".join(f"{key}=?" for key in values)
         with self._lock, self.connect() as db:
+            before = None
+            if values.get("status") in {"failed", "done"}:
+                row = db.execute("SELECT * FROM media_transfer_tasks WHERE task_id=?", (str(task_id),)).fetchone()
+                before = dict(row) if row else None
             db.execute(f"UPDATE media_transfer_tasks SET {assignments} WHERE task_id=?", (*values.values(),str(task_id)))
+        if before and before.get("status") != values.get("status"):
+            log = logging.warning if values["status"] == "failed" else logging.info
+            log(
+                "任务%s title=%s S%02dE%02d source=%s channel=%s channel_id=%s message_id=%s stage=%s error=%s",
+                "失败" if values["status"] == "failed" else "完成",
+                before.get("title") or "", int(before.get("season") or 0), int(before.get("episode") or 0),
+                before.get("source") or "", self.channel_label(before.get("channel_id")),
+                before.get("channel_id") or "", before.get("message_id"),
+                values.get("stage") or before.get("stage") or "", values.get("error") or before.get("error") or "",
+            )
 
     def observe_task(self, task_key: str, observed_at: str | None = None) -> str:
         value = observed_at or self.now()

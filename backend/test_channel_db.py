@@ -341,6 +341,22 @@ class ChannelDatabaseTests(unittest.TestCase):
                 self.assertEqual(bad,0)
             finally: main.CHANNEL_DB=old
 
+    def test_task_logs_include_channel_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = ChannelDatabase(Path(folder) / "messages.db")
+            db.update_sync("-1001", title="夸克网盘", username="Quark_Movies")
+            with self.assertLogs(level="INFO") as logs:
+                db.create_media_task({"task_id": "t1", "dedupe_key": "k1", "source": "auto",
+                    "source_url": "https://pan.quark.cn/s/x", "channel_id": "-1001", "message_id": 42,
+                    "tmdb_id": 229192, "title": "沧元图", "season": 1, "episode": 82,
+                    "status": "pending_download", "stage": "compare"})
+                db.update_media_task("t1", status="failed", stage="naming", error="zip 失败")
+            joined = "\n".join(logs.output)
+            self.assertIn("任务创建 title=沧元图", joined)
+            self.assertIn("channel=夸克网盘(@Quark_Movies)", joined)
+            self.assertIn("任务失败 title=沧元图", joined)
+            self.assertEqual(db.channel_label(""), "无频道")
+
 
 if __name__ == "__main__":
     unittest.main()

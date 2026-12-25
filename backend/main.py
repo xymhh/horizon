@@ -1901,7 +1901,7 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
         if media_type != "tv":
             allowed, reason = await task_embl_missing_gate(tmdb_id, media_type, season, episode)
             if not allowed:
-                logging.info("自动转存跳过 tmdb_id=%s message_id=%s reason=%s", tmdb_id, row.get("message_id"), reason)
+                logging.info("自动转存跳过 title=%s channel=%s channel_id=%s tmdb_id=%s message_id=%s reason=%s", row.get("matched_title") or row.get("title") or "", CHANNEL_DB.channel_label(row.get("channel_id")), row.get("channel_id"), tmdb_id, row.get("message_id"), reason)
                 continue
         try:
             task = await create_media_transfer_task(
@@ -1912,9 +1912,9 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
             )
             submitted.append(task)
         except HTTPException as exc:
-            logging.info("自动转存跳过 channel=%s message_id=%s reason=%s", row.get("channel_id"), row.get("message_id"), exc.detail)
+            logging.info("自动转存跳过 title=%s channel=%s channel_id=%s message_id=%s reason=%s", row.get("matched_title") or row.get("title") or "", CHANNEL_DB.channel_label(row.get("channel_id")), row.get("channel_id"), row.get("message_id"), exc.detail)
         except Exception as exc:
-            logging.warning("自动转存处理失败 channel=%s message_id=%s error=%s", row.get("channel_id"), row.get("message_id"), type(exc).__name__)
+            logging.warning("自动转存处理失败 title=%s channel=%s channel_id=%s message_id=%s error=%s", row.get("matched_title") or row.get("title") or "", CHANNEL_DB.channel_label(row.get("channel_id")), row.get("channel_id"), row.get("message_id"), type(exc).__name__)
     return submitted
 
 
@@ -4718,7 +4718,7 @@ async def channel_actions(request: Request, background: BackgroundTasks):
                         channel_id=channel_id, message_id=int(message_id), source="telegram",
                     )
                 except Exception as exc:
-                    logging.warning("频道转存后台处理失败 title=%s error=%s", title, getattr(exc, "detail", type(exc).__name__))
+                    logging.warning("频道转存后台处理失败 title=%s channel=%s channel_id=%s message_id=%s error=%s", title, CHANNEL_DB.channel_label(channel_id), channel_id, message_id, getattr(exc, "detail", type(exc).__name__))
                 finally:
                     _TRANSFER_INFLIGHT.discard(inflight_key)
 
