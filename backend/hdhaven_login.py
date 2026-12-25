@@ -1,7 +1,7 @@
 """hdhaven 账号密码自动登录（移植自 CSX 的 hdhaven 实现）。
 
 hdhaven 登录强制 Cloudflare Turnstile 人机验证，账号密码无法直接程序登录。
-这里照 CSX 的做法：cloakbrowser 常驻浏览器会话把本地 Turnstile 挂载页注入
+这里照 CSX 的做法：cloakbrowser 临时浏览器会话把本地 Turnstile 挂载页注入
 hdhaven.com/login，渲染官方组件求一次性 token，再 POST /api/auth/login
 换 hdh_session cookie。
 
@@ -58,7 +58,6 @@ _HEADERS = {
 
 COOKIE_CACHE_TTL = 12 * 3600  # 登录 cookie 缓存 12 小时，失效由插件 force 刷新
 FAILURE_CACHE_TTL = 30  # 同一账号密码登录失败 30 秒内不重复求解，防打爆站点
-BROWSER_IDLE_SECONDS = 1800  # 常驻浏览器空闲回收阈值
 TOKEN_TIMEOUT = 40  # Turnstile 求解超时（秒），与 CSX 一致
 
 
@@ -130,8 +129,9 @@ def _mount_turnstile_page(page) -> None:
 
 
 class _BrowserSession:
-    """常驻 cloakbrowser 会话：浏览器只在会话线程内创建和使用
-    （Playwright 同步 API 有线程亲和性），空闲超时自动回收。"""
+    """临时 cloakbrowser 会话：单并发排队（executor 只有 1 个 worker，
+    后到的求解在队列里等），每次用完立刻关闭释放会话，不常驻、不预热。
+    浏览器只在会话线程内创建和使用（Playwright 同步 API 有线程亲和性）。"""
 
     def __init__(self) -> None:
         self._executor = ThreadPoolExecutor(
@@ -140,30 +140,22 @@ class _BrowserSession:
         self._context = None
         self._page = None
         self._lock = threading.RLock()
-        self._last_used = time.monotonic()
-        self._idle_timer: Optional[threading.Timer] = None
 
     def run(self, callback, wait_timeout: float):
-        self._cancel_idle_timer()
-        try:
-            future = self._executor.submit(self._run, callback)
-            return future.result(timeout=wait_timeout)
-        finally:
-            self._last_used = time.monotonic()
-            self._arm_idle_timer()
+        future = self._executor.submit(self._run, callback)
+        return future.result(timeout=wait_timeout)
 
     def _run(self, callback):
         with self._lock:
-            page = self._ensure_page()
             try:
+                page = self._ensure_page()
                 return callback(page)
-            except Exception:
+            finally:
+                # 登录求解结束（成功或失败）立刻释放浏览器会话，
+                # 免费版只有 1 个并发，常驻会把后续登录堵死。
                 self._close_locked()
-                raise
 
     def _ensure_page(self):
-        if self._page is not None and not self._page.is_closed():
-            return self._page
         self._close_locked()
         try:
             from cloakbrowser import launch_context
@@ -204,39 +196,12 @@ class _BrowserSession:
             except Exception:
                 pass
 
-    def _cancel_idle_timer(self) -> None:
-        with self._lock:
-            timer, self._idle_timer = self._idle_timer, None
-        if timer is not None:
-            timer.cancel()
-
-    def _arm_idle_timer(self) -> None:
-        timer = threading.Timer(float(BROWSER_IDLE_SECONDS), self._close_if_idle)
-        timer.daemon = True
-        with self._lock:
-            previous, self._idle_timer = self._idle_timer, timer
-        if previous is not None:
-            previous.cancel()
-        timer.start()
-
-    def _close_if_idle(self) -> None:
-        with self._lock:
-            if self._context is None:
-                return
-            if time.monotonic() - self._last_used < BROWSER_IDLE_SECONDS:
-                return
-        try:
-            self._executor.submit(self._close_locked).result(timeout=10)
-            logging.info("hdhaven Turnstile 浏览器空闲回收")
-        except Exception:
-            pass
-
 
 _SESSION = _BrowserSession()
 
 
 def _mint_turnstile_token(site_key: str) -> str:
-    """在常驻浏览器会话中渲染并执行 Turnstile，返回一次性 token。"""
+    """在临时浏览器会话中渲染并执行 Turnstile，返回一次性 token。"""
     started = time.monotonic()
 
     def _flow(page) -> str:
@@ -268,25 +233,13 @@ def _mint_turnstile_token(site_key: str) -> str:
     return token
 
 
-def prewarm() -> None:
-    """后台预热浏览器会话（挂载页就绪），让首次登录少等冷启动。"""
-
-    def _warm() -> None:
-        try:
-            _SESSION.run(lambda page: None, wait_timeout=90)
-            logging.info("hdhaven Turnstile 浏览器预热完成")
-        except Exception as exc:
-            logging.warning("hdhaven Turnstile 浏览器预热失败：%s", exc)
-
-    threading.Thread(target=_warm, name="hdhaven-prewarm", daemon=True).start()
-
-
 # ==================== 登录与 cookie 缓存 ====================
 
 _site_key = ""
 _cache: dict[str, dict[str, Any]] = {}
 _cache_lock = threading.Lock()
 _inflight: dict[str, asyncio.Task] = {}
+_login_queue = threading.Lock()  # 登录全局单并发排队，浏览器会话同一时刻只开一个
 
 
 def _cache_key(username: str, password: str) -> str:
@@ -294,6 +247,12 @@ def _cache_key(username: str, password: str) -> str:
 
 
 def _login_sync(username: str, password: str) -> str:
+    # 单并发排队：后到的登录等前一个释放浏览器会话后再开始，不并发抢会话。
+    with _login_queue:
+        return _login_sync_locked(username, password)
+
+
+def _login_sync_locked(username: str, password: str) -> str:
     """完整登录链路（同步，跑在线程里）：取 site key → 求 token → 登录换 cookie。"""
     global _site_key
     started = time.monotonic()

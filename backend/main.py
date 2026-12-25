@@ -1676,8 +1676,8 @@ async def start_media_task_worker() -> None:
         _TASK_WORKER = asyncio.create_task(media_task_worker())
     if _CHANNEL_AUTO_WORKER is None or _CHANNEL_AUTO_WORKER.done():
         _CHANNEL_AUTO_WORKER = asyncio.create_task(channel_auto_transfer_worker())
-    # 预热 hdhaven 人机验证浏览器，首次自动登录少等冷启动（后台线程，不阻塞启动）
-    hdhaven_login.prewarm()
+    # hdhaven 浏览器不预热：免费版只有 1 个并发会话，常驻预热会堵死登录；
+    # 登录时临时开、用完立刻释放（见 hdhaven_login._BrowserSession）。
 
 
 @app.on_event("shutdown")
