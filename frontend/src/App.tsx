@@ -661,10 +661,11 @@ function App() {
           <div className="message-copy"><b>{item.tmdb_id ? formatMatchedLabel(item) : item.title || item.name || "频道消息"}</b>
             {item.tmdb_id ? <span className="message-match">{item.title || item.name || ""}</span> : <span className="message-match confirmation-label">{item.match_status==="needs_confirmation"?`待确认版本 · ${item.match_reason||"同名多版本"}`:`未匹配${item.match_reason?` · ${item.match_reason}`:""}`}</span>}
             <small>{sources.length>1?sources.map(s=>s.channel_title||s.channel_id).join("、"):item.channel_title||item.channel_id} · {formatMessageTime(item.date)}</small>
-            <span className="message-tags">{item.processed?<em className="tag done">已处理</em>:subscribed?<em className="tag auto">已订阅 · 自动进队列</em>:item.tmdb_id?<em className="tag manual">未订阅 · 不自动转</em>:<em className="tag bind">点开手动绑定</em>}{sources.length>1&&<em className="tag">{sources.length} 个频道</em>}</span>
           </div>
-          {item.tmdb_id && !item.processed && <button type="button" className="message-transfer" disabled={["processing","queued","invalid"].includes(transferStates[key])} onClick={e=>{e.stopPropagation();void queueChannelTransfer(item).then(()=>loadChannelMessages(1));}}>{transferStates[key]==="processing"?"处理中":transferStates[key]==="queued"?"已入队":"转存"}</button>}
-          {subscribed&&<Heart className="message-heart" fill="currentColor" />}
+          <div className="message-side">
+            <span className="message-tags">{item.processed?<em className="tag done">已处理</em>:subscribed?<em className="tag auto"><Heart fill="currentColor" />已订阅 · 自动进队列</em>:item.tmdb_id?<em className="tag manual">未订阅 · 不自动转</em>:<em className="tag bind">点开手动绑定</em>}{sources.length>1&&<em className="tag">{sources.length} 个频道</em>}</span>
+            {item.tmdb_id && !item.processed && <button type="button" className="message-transfer" disabled={["processing","queued","invalid"].includes(transferStates[key])} onClick={e=>{e.stopPropagation();void queueChannelTransfer(item).then(()=>loadChannelMessages(1));}}>{transferStates[key]==="processing"?"处理中":transferStates[key]==="queued"?"已入队":"转存"}</button>}
+          </div>
         </div>;})}</div>)}</div> : !channelError && <EmptyState title={channelLoading?"正在读取频道消息":channelTab==="unmatched"?"暂无未匹配消息":channelTab==="processed"?"暂无已处理消息":channelTab==="transferable"?"暂无可转存消息":"暂无匹配消息"} detail={channelTab==="matched"?"默认只展示已匹配 TMDB 的消息，未匹配在未匹配页签里。":"换个页签或频道看看。"} />}
         {channelPage < channelPages && <Button className="channel-load-more" variant="outline" disabled={channelLoading} onClick={()=>void loadChannelMessages(channelPage+1,true)}>{channelLoading?"读取中…":`加载更多（共 ${channelTotal} 条）`}</Button>}
       </section>}
