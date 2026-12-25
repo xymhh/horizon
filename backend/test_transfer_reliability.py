@@ -81,7 +81,7 @@ class TransferRecoveryTests(unittest.TestCase):
 
     def test_gopeed_path_marker_binds_only_unique_remote_task(self):
         self.create_task(status='pending_reconciliation', stage='submit')
-        remote = {'id': 'remote', 'meta': {'opts': {'path': main.gopeed_reconciliation_path('local'), 'name': 'Film.mkv'}}}
+        remote = {'id': 'remote', 'meta': {'opts': {'path': main.horizon_download_path(), 'name': main.gopeed_reconciliation_name('local', 'Film.mkv')}}}
         network = AsyncMock(return_value=[remote, dict(remote, id='other')])
         with patch.object(main, 'gopeed_request', network):
             self.assertEqual(asyncio.run(main.reconcile_gopeed_submissions()), 0)
@@ -89,7 +89,8 @@ class TransferRecoveryTests(unittest.TestCase):
         with patch.object(main, 'gopeed_request', network):
             self.assertEqual(asyncio.run(main.reconcile_gopeed_submissions()), 1)
         self.assertEqual(self.database.get_media_task('local')['gopeed_task_id'], 'remote')
-        self.assertFalse(main.gopeed_reconciliation_matches({'meta': {'opts': {'path': '/app/Downloads/horizon-local-other'}}}, 'local'))
+        self.assertFalse(main.gopeed_reconciliation_matches({'meta': {'opts': {'path': '/app/Downloads/horizon', 'name': 'Film [horizon-other].mkv'}}}, 'local', 'Film.mkv'))
+        self.assertTrue(main.gopeed_reconciliation_matches({'meta': {'opts': {'path': '/app/Downloads/horizon-local', 'name': 'Film.mkv'}}}, 'local'))
 
     def test_download_subdirectory_uses_configured_root_mapping_and_legacy_fallback(self):
         downloads = self.root / 'horizon-downloads'
@@ -99,7 +100,7 @@ class TransferRecoveryTests(unittest.TestCase):
         source.write_bytes(b'media')
         task = {'meta': {'opts': {'path': '/gopeed/downloads/horizon-local', 'name': 'Film.mp4'}}}
         with patch.object(main, 'DOWNLOADS_DIR', downloads), patch.object(main, 'GOPEED_DOWNLOAD_PATH', '/gopeed/downloads'):
-            self.assertEqual(main.gopeed_reconciliation_path('local'), '/gopeed/downloads/horizon-local')
+            self.assertEqual(main.horizon_download_path(), '/gopeed/downloads/horizon')
             self.assertEqual(main.locate_gopeed_download(task, {'planned_name': 'Film.mp4'}), source)
             self.assertTrue(main.gopeed_reconciliation_matches(task, 'local'))
             legacy = downloads / 'Film [horizon-old].mkv'
@@ -107,6 +108,19 @@ class TransferRecoveryTests(unittest.TestCase):
             legacy_task = {'meta': {'opts': {'name': 'Film [horizon-old]'}}}
             self.assertTrue(main.gopeed_reconciliation_matches(legacy_task, 'old'))
             self.assertEqual(main.locate_gopeed_download(legacy_task, {}), legacy)
+            shared = downloads / 'horizon'
+            shared.mkdir()
+            tagged = shared / main.gopeed_reconciliation_name('local', 'Film.mp4')
+            tagged.write_bytes(b'media')
+            shared_task = {'meta': {'opts': {'path': '/gopeed/downloads/horizon', 'name': tagged.name}}}
+            self.assertEqual(main.locate_gopeed_download(shared_task, {'planned_name': 'Film.mp4'}), tagged)
+            self.assertTrue(main.gopeed_reconciliation_matches(shared_task, 'local', 'Film.mp4'))
+            main.remove_empty_legacy_task_dir(tagged)
+            self.assertTrue(shared.exists())
+            empty_legacy = downloads / 'horizon-done'
+            empty_legacy.mkdir()
+            main.remove_empty_legacy_task_dir(empty_legacy / 'Film.mp4')
+            self.assertFalse(empty_legacy.exists())
 
     def test_uncertain_gopeed_submissions_consume_download_slots(self):
         self.create_task(status='pending_reconciliation', stage='submit')

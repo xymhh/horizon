@@ -422,8 +422,10 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual(second.json()["task"]["skipped_count"], 1)
         submit.assert_awaited_once()
         self.assertEqual(submit.await_args.args[0], {"url": "https://file/8"})
-        self.assertEqual(submit.await_args.args[1], "信号 (2024) {tmdb-64840} S01E08.mkv")
-        self.assertIn("/horizon-", submit.await_args.args[2])
+        self.assertTrue(submit.await_args.args[1].startswith("信号 (2024) {tmdb-64840} S01E08 [horizon-"))
+        self.assertTrue(submit.await_args.args[1].endswith("].mkv"))
+        self.assertTrue(submit.await_args.args[2].endswith("/horizon"))
+        self.assertIn("[horizon-", submit.await_args.args[1])
 
     def test_manual_version_confirmation_persists_mapping_and_updates_pending_row(self):
         import backend.main as main
@@ -622,7 +624,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
                 self.assertEqual(sum(row["status"] == "downloading" for row in rows), 5)
                 self.assertEqual(sum(row["status"] == "pending_download" for row in rows), 100)
                 self.assertEqual(submitted[0][0], {"url": "https://file/101"})
-                self.assertEqual(submitted[0][1], "凡人修仙传 (2020) {tmdb-1234} S01E101.mkv")
+                self.assertTrue(submitted[0][1].startswith("凡人修仙传 (2020) {tmdb-1234} S01E101 [horizon-"))
                 self.assertEqual(rows[0]["planned_name"], "凡人修仙传 (2020) {tmdb-1234} S01E205.mkv")
             finally:
                 main.CHANNEL_DB = old_db
@@ -639,7 +641,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
         with patch.object(main, "gopeed_request", fake_request):
             result = asyncio.run(main.submit_gopeed_resolved_file(req, "剧名 (2024) {tmdb-9} S01E01.mkv"))
         self.assertEqual(result, "file-task")
-        self.assertEqual(calls, [("POST", "/api/v1/tasks", {"req": req, "opts": {"name": "剧名 (2024) {tmdb-9} S01E01.mkv", "path": "/app/Downloads"}})])
+        self.assertEqual(calls, [("POST", "/api/v1/tasks", {"req": req, "opts": {"name": "剧名 (2024) {tmdb-9} S01E01.mkv", "path": "/app/Downloads/horizon"}})])
 
     def test_unavailable_emby_blocks_share_safely(self):
         import asyncio

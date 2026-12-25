@@ -389,25 +389,51 @@ def flatten_gopeed_tasks(payload: Any) -> list[dict[str, Any]]:
 
 
 def gopeed_reconciliation_name(task_id: str, planned_name: str) -> str:
-    stem = Path(str(planned_name or "download")).stem
+    """Download filename in the shared horizon directory.
+
+    The unique [horizon-<task_id>] tag prevents same-name collisions and
+    identifies the Gopeed task for reconciliation. It is stripped when the
+    file is renamed to its final media name before upload.
+    """
+    planned = Path(str(planned_name or "download"))
     marker = re.sub(r"[^A-Za-z0-9_-]", "", str(task_id))
-    return f"{stem} [horizon-{marker}]"
+    return f"{planned.stem} [horizon-{marker}]{planned.suffix}"
 
 
-def gopeed_reconciliation_path(task_id: str) -> str:
-    return str(Path(GOPEED_DOWNLOAD_PATH) / f"horizon-{task_id}")
+def horizon_download_path() -> str:
+    """All Horizon downloads share one directory; the unique filename tag
+    prevents collisions, so no per-task folder is needed."""
+    return str(Path(GOPEED_DOWNLOAD_PATH) / "horizon")
 
 
-def gopeed_reconciliation_matches(task: dict[str, Any], task_id: str) -> bool:
+def gopeed_reconciliation_matches(task: dict[str, Any], task_id: str, planned_name: str = "") -> bool:
+
     meta = task.get("meta") if isinstance(task.get("meta"), dict) else {}
     opts = meta.get("opts") if isinstance(meta.get("opts"), dict) else {}
-    expected_path = gopeed_reconciliation_path(task_id)
-    if str(opts.get("path") or "").replace("\\", "/").rstrip("/") == expected_path:
+    path = str(opts.get("path") or "").replace("\\", "/").rstrip("/")
+    name = str(opts.get("name") or "")
+    # Current layout: shared horizon directory, identity is the unique tag
+    # in the download filename (planned name kept as a fallback).
+    if path == horizon_download_path():
+        marker = f"[horizon-{re.sub(r'[^A-Za-z0-9_-]', '', str(task_id))}]"
+        return marker in name or (bool(planned_name) and name == planned_name)
+    # Compatibility for tasks submitted by older Horizon versions, which
+    # used one horizon-<task_id> directory per download.
+    if path == str(Path(GOPEED_DOWNLOAD_PATH) / f"horizon-{task_id}"):
         return True
-    # Compatibility for tasks submitted by older Horizon versions.
     expected = f"[horizon-{re.sub(r'[^A-Za-z0-9_-]', '', str(task_id))}]"
-    name = str(opts.get("name") or task.get("name") or "")
-    return expected in name
+    return expected in (name or str(task.get("name") or ""))
+
+
+def remove_empty_legacy_task_dir(local_path: Path) -> None:
+    """Drop a now-empty legacy horizon-<task_id> folder; never the shared
+    horizon directory and never a folder that still holds files."""
+    parent = local_path.parent
+    if parent.name.startswith("horizon-"):
+        try:
+            parent.rmdir()
+        except OSError:
+            pass
 
 
 
@@ -906,7 +932,7 @@ async def resolve_gopeed_quark_share(source_url: str) -> tuple[str, list[dict[st
 
 
 async def submit_gopeed_resolved_task(resolved_id: str, name: str, download_path: str | None = None) -> str:
-    payload = {"rid": resolved_id, "opts": {"name": name, "path": download_path or GOPEED_DOWNLOAD_PATH}}
+    payload = {"rid": resolved_id, "opts": {"name": name, "path": download_path or horizon_download_path()}}
     result = await gopeed_request("POST", "/api/v1/tasks", payload, timeout=30)
     task_id = gopeed_task_id(result)
     if not task_id:
@@ -915,7 +941,7 @@ async def submit_gopeed_resolved_task(resolved_id: str, name: str, download_path
 
 
 async def submit_gopeed_resolved_file(req: Any, name: str, download_path: str | None = None) -> str:
-    result = await gopeed_request("POST", "/api/v1/tasks", {"req": req, "opts": {"name": name, "path": download_path or GOPEED_DOWNLOAD_PATH}}, timeout=30)
+    result = await gopeed_request("POST", "/api/v1/tasks", {"req": req, "opts": {"name": name, "path": download_path or horizon_download_path()}}, timeout=30)
     task_id = gopeed_task_id(result)
     if not task_id:
         raise HTTPException(status_code=502, detail="Gopeed 没有返回任务 ID")
@@ -1014,8 +1040,8 @@ async def _start_pending_episode_downloads_locked() -> int:
             # Persist the submission boundary before Gopeed can create a task.
             await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_reconciliation", stage="submit", error="Gopeed 提交中")
             started += 1
-            gopeed_name = str(row.get("planned_name") or "")
-            gopeed_id = await submit_gopeed_resolved_file(req, gopeed_name, gopeed_reconciliation_path(task_id))
+            gopeed_name = gopeed_reconciliation_name(task_id, str(row.get("planned_name") or ""))
+            gopeed_id = await submit_gopeed_resolved_file(req, gopeed_name, horizon_download_path())
             await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, gopeed_task_id=gopeed_id, status="downloading", stage="download", error="")
         except (json.JSONDecodeError, HTTPException, TypeError, OSError, sqlite3.Error) as exc:
             logging.warning("逐集 Gopeed 提交待对账 task=%s error=%s", task_id, type(exc).__name__)
@@ -1204,7 +1230,7 @@ async def create_media_transfer_task(
             existing = await asyncio.to_thread(CHANNEL_DB.active_media_task, key)
             return {**(existing or {}), "duplicate": True}
         try:
-            gopeed_id = await submit_gopeed_task(source_url, planned_name, gopeed_reconciliation_path(task_id))
+            gopeed_id = await submit_gopeed_task(source_url, gopeed_reconciliation_name(task_id, planned_name), horizon_download_path())
         except Exception as exc:
             await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_reconciliation", stage="submit", error=f"Gopeed 提交结果待对账（{type(exc).__name__}）")
             raise HTTPException(status_code=503, detail="Gopeed 提交结果待对账，避免重复创建任务") from exc
@@ -1217,7 +1243,7 @@ def locate_gopeed_download(task: dict[str, Any], local_task: dict[str, Any]) -> 
     opts = meta.get("opts") if isinstance(meta.get("opts"), dict) else {}
     names = [opts.get("name"), task.get("name"), local_task.get("planned_name"), local_task.get("title")]
     candidates: list[Path] = []
-    directories = [DOWNLOADS_DIR]
+    directories = [DOWNLOADS_DIR / "horizon", DOWNLOADS_DIR]
     try:
         remote = Path(str(opts.get("path") or GOPEED_DOWNLOAD_PATH))
         relative = remote.relative_to(Path(GOPEED_DOWNLOAD_PATH))
@@ -1322,6 +1348,7 @@ async def _finish_owned_upload(task_id: str, local_path: Path, size: int) -> Non
     try:
         if not preserve_source and local_path.is_file():
             await asyncio.to_thread(local_path.unlink)
+            await asyncio.to_thread(remove_empty_legacy_task_dir, local_path)
     except OSError as exc:
         await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="uploading", stage="cd2_copy", error=f"115 已完成但本地文件删除失败: {exc}")
         return
@@ -1505,7 +1532,9 @@ async def _owned_upload_step(
         if stage == "upload":
             if path.is_file():
                 # Older completed downloads did not persist ffprobe output.
-                if not row.get("media_metadata"):
+                # A still-tagged download name must also be renamed here so
+                # the [horizon-...] tag never reaches the upload.
+                if not row.get("media_metadata") or "[horizon-" in path.name:
                     try:
                         metadata = await ffprobe_metadata(path)
                         final_name = format_media_filename(row.get("title") or "", row.get("year"), row.get("tmdb_id"), int(row.get("season") or 0), int(row.get("episode") or 0), media_extension(metadata, path.suffix), metadata)
@@ -2602,6 +2631,7 @@ async def _delete_gopeed_task(task_id: str, task: dict[str, Any] | None, local_r
     local_file = safe_gopeed_local_file(task or {}, local_row)
     if local_file:
         await asyncio.to_thread(local_file.unlink)
+        await asyncio.to_thread(remove_empty_legacy_task_dir, local_file)
     if local_row and local_row.get("task_id"):
         await asyncio.to_thread(CHANNEL_DB.delete_media_task, str(local_row["task_id"]))
 
@@ -2824,7 +2854,7 @@ async def reconcile_gopeed_submissions() -> int:
         return 0
     reconciled = 0
     for row in pending:
-        matches = [task for task in tasks if gopeed_reconciliation_matches(task, str(row.get("task_id") or ""))]
+        matches = [task for task in tasks if gopeed_reconciliation_matches(task, str(row.get("task_id") or ""), str(row.get("planned_name") or ""))]
         if not matches and gopeed_submit_is_stale(row):
             # Gopeed answered and holds no such task: the submission never
             # landed. Fail it instead of parking a download slot forever.
