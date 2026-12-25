@@ -177,6 +177,8 @@ class ChannelDatabase:
                 db.execute("ALTER TABLE media_transfer_tasks ADD COLUMN media_metadata TEXT NOT NULL DEFAULT ''")
             if "manual_transfer_requested" not in message_columns:
                 db.execute("ALTER TABLE channel_messages ADD COLUMN manual_transfer_requested INTEGER NOT NULL DEFAULT 0")
+            if "auto_processed_at" not in message_columns:
+                db.execute("ALTER TABLE channel_messages ADD COLUMN auto_processed_at TEXT NOT NULL DEFAULT ''")
             db.execute(
                 "INSERT OR IGNORE INTO title_tmdb_mapping(normalized_title,title,tmdb_id,media_type,year,updated_at) VALUES(?,?,?,?,?,?)",
                 (normalize_search_name("凡人修仙传"), "凡人修仙传", 106449, "tv", "", self.now()),
@@ -767,11 +769,20 @@ class ChannelDatabase:
         if not ids: return []
         marks=",".join("?"*len(ids))
         with self._lock, self.connect() as db:
+            # 新消息优先：旧消息大多是已入库集的重复分享，跳过后不建任务，
+            # 若正序取前 N 条，每轮都会卡在同一批旧消息上，新集永远排不到。
+            # 已判定处理完（建了任务/集已齐）的打 auto_processed_at 标记不再重扫。
             rows=db.execute(f"""SELECT m.* FROM channel_messages m WHERE m.tmdb_id IN ({marks})
               AND m.link_status!='invalid' AND m.date >= datetime('now', ?)
+              AND COALESCE(m.auto_processed_at,'')=''
               AND NOT EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id)
-              ORDER BY m.date ASC LIMIT ?""", [*ids, f"-{max(1,int(days))} days", max(1,min(limit,500))]).fetchall()
+              ORDER BY m.date DESC, m.message_id DESC LIMIT ?""", [*ids, f"-{max(1,int(days))} days", max(1,min(limit,500))]).fetchall()
         return [dict(r) for r in rows]
+
+    def mark_auto_processed(self, channel_id: str, message_id: int) -> None:
+        with self._lock, self.connect() as db:
+            db.execute("UPDATE channel_messages SET auto_processed_at=? WHERE channel_id=? AND message_id=?",
+                       (self.now(), str(channel_id), int(message_id)))
 
     def delete_message(self, channel_id: str, message_id: int) -> bool:
         with self._lock, self.connect() as db:

@@ -1056,6 +1056,25 @@ class TransferPolicyTests(unittest.TestCase):
             finally:
                 main.CHANNEL_DB=old_db
 
+    def test_auto_scan_newest_first_and_marked_rows_not_rescanned(self):
+        # 回归：旧消息跳过后不建任务，正序扫描会每轮卡在同一批旧消息，
+        # 新集永远排不到（2026-12-25 新聊斋 E26 未自动转存）。
+        from backend.channel_db import ChannelDatabase
+        from datetime import datetime, timedelta, timezone
+        with tempfile.TemporaryDirectory() as folder:
+            db=ChannelDatabase(Path(folder)/"ch.sqlite")
+            now=datetime.now(timezone.utc)
+            for i in range(5):
+                db.upsert_message("c1",{"id":i+1,
+                    "date":(now-timedelta(days=5-i)).isoformat(),"text":"t",
+                    "link":"https://pan.quark.cn/s/x","link_type":"quark",
+                    "title":"剧集","matched_title":"剧集","tmdb_id":77,"media_type":"tv"})
+            rows=db.list_recent_subscribed_unprocessed([77],7,3)
+            self.assertEqual([r["message_id"] for r in rows],[5,4,3])
+            db.mark_auto_processed("c1",5)
+            rows=db.list_recent_subscribed_unprocessed([77],7,3)
+            self.assertEqual([r["message_id"] for r in rows],[4,3,2])
+
 
 
 class TaskActionApiTests(unittest.TestCase):

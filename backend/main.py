@@ -1339,6 +1339,12 @@ async def create_media_transfer_task(
             return {**existing, "duplicate": True}
         if media_type == "tv" and tmdb_id > 0:
             emby_missing = await require_emby_missing(tmdb_id)
+            if emby_missing is not None and not emby_missing:
+                # 库里已齐：不解析分享（解析要几十秒），直接报已齐。
+                return {"task_id": "", "source_url": source_url, "title": title, "tmdb_id": tmdb_id,
+                        "media_type": "tv", "status": "queued", "duplicate": False,
+                        "created_count": 0, "skipped_count": 0, "created_episodes": [],
+                        "skipped_episodes": [], "all_present": True}
             resolved_id, files = await resolve_gopeed_quark_share(source_url)
             try:
                 result = await enqueue_episode_share(
@@ -1959,6 +1965,9 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
                 message_id=int(row.get("message_id") or 0) or None, source="auto",
             )
             submitted.append(task)
+            # 建了任务或判定集已齐/重复：标记已处理，不再每轮重扫重解析。
+            # Emby 不可用(503)/解析失败走异常分支不标记，下轮重试。
+            await asyncio.to_thread(CHANNEL_DB.mark_auto_processed, str(row.get("channel_id") or ""), int(row.get("message_id") or 0))
         except HTTPException as exc:
             logging.info("自动转存跳过 title=%s channel=%s channel_id=%s message_id=%s reason=%s", row.get("matched_title") or row.get("title") or "", CHANNEL_DB.channel_label(row.get("channel_id")), row.get("channel_id"), row.get("message_id"), exc.detail)
         except Exception as exc:
