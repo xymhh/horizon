@@ -964,6 +964,13 @@ async def _start_pending_episode_downloads_locked() -> int:
     for row in rows:
         if row.get("stage") != "compare" or row.get("status") != "pending_download":
             continue
+        # The compare window only makes sense for auto transfers, where a
+        # better version of the same episode may still arrive from another
+        # channel. A manual transfer is an explicit choice: start at once.
+        if str(row.get("source") or "") != "auto":
+            await asyncio.to_thread(CHANNEL_DB.update_media_task, str(row["task_id"]), stage="download")
+            row["stage"] = "download"
+            continue
         created = parse_task_time(row.get("created_at"))
         if created:
             try:
@@ -1091,7 +1098,8 @@ async def enqueue_episode_share(
             "season": season, "episode": episode, "gopeed_task_id": "",
             "gopeed_req": json.dumps(file.get("req"), ensure_ascii=False), "download_path": "",
             "planned_name": planned_name, "size": int(file.get("size") or 0),
-            "downloaded": 0, "speed": 0, "status": "pending_download", "stage": "compare", "error": "",
+            "downloaded": 0, "speed": 0, "status": "pending_download",
+            "stage": "compare" if source == "auto" else "download", "error": "",
         }
         if await asyncio.to_thread(CHANNEL_DB.create_media_task, row):
             active_by_episode[(season, episode)] = row
@@ -1511,6 +1519,31 @@ async def _owned_upload_step(
             await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="failed", stage="cd2_copy", error=str(cd2_row.get("error") or "CD2 上传失败")[:500])
         elif n115_status == "done":
             await _finish_owned_upload(task_id, path, int(row.get("size") or 0))
+        elif n115_status is None and n115_by_name is not None and cd2_available and (not cd2_row or cd2_row.get("status") == "done"):
+            # The file is gone from the 115 upload folder and CD2 has no
+            # task for it: TTD has usually organised it into the library
+            # under a new name, so the planned name will never reappear.
+            # Emby presence is the truth; without it, requeue the upload
+            # instead of waiting forever and holding an upload slot.
+            updated = parse_task_time(row.get("updated_at"))
+            age = 0.0
+            if updated:
+                try:
+                    age = time.time() - datetime.fromisoformat(updated).timestamp()
+                except (TypeError, ValueError, OverflowError):
+                    age = 0.0
+            if age >= 600 and int(row.get("episode") or 0) > 0 and int(row.get("tmdb_id") or 0) > 0:
+                emby = await get_emby_missing_data("tv", int(row["tmdb_id"]))
+                if emby.get("configured") and not emby.get("error"):
+                    missing = {
+                        (int(item.get("season") or 0), int(item.get("episode") or 0))
+                        for item in (emby.get("transferable_missing") or emby.get("missing", []))
+                        if isinstance(item, dict)
+                    }
+                    if emby.get("matched") and (int(row.get("season") or 1), int(row["episode"])) not in missing:
+                        await _finish_owned_upload(task_id, path, int(row.get("size") or 0))
+                    elif age >= 3600 and path.is_file():
+                        await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="upload", error="115 上传目录无此文件且 Emby 未入库，等待重新上传")
         elif n115_status == "failed":
             await asyncio.to_thread(CHANNEL_DB.update_media_task, task_id, status="pending_upload", stage="cd2_copy", error="115 上传失败")
         elif n115_status == "size_mismatch":

@@ -1066,7 +1066,7 @@ class TransferPolicyTests(unittest.TestCase):
                      patch.object(main,"get_settings_data",AsyncMock(return_value={"max_downloads":1})), \
                      patch.object(main,"submit_gopeed_resolved_file",submit), \
                      patch.object(main.shutil,"disk_usage",return_value=type("Usage",(),{"free":100*1024**3})()):
-                    result=asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share",title="剧集",tmdb_id=77,year="2024",channel_id="",message_id=None,source="telegram",resolved_files=files))
+                    result=asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share",title="剧集",tmdb_id=77,year="2024",channel_id="",message_id=None,source="auto",resolved_files=files))
                     before=main.CHANNEL_DB.list_media_tasks()[0]
                     self.assertEqual(before["stage"],"compare")
                     self.assertEqual(before["size"],200)
@@ -1079,6 +1079,54 @@ class TransferPolicyTests(unittest.TestCase):
                 self.assertEqual(result["created_count"],1)
                 self.assertEqual(len(submitted),1)
                 self.assertEqual(submitted[0][0],{"url":"https://file/large"})
+            finally:
+                main.CHANNEL_DB=old_db
+
+    def test_manual_transfer_skips_compare_window_and_starts_now(self):
+        import asyncio
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old_db=main.CHANNEL_DB
+            main.CHANNEL_DB=ChannelDatabase(Path(folder)/"tasks.sqlite")
+            files=[{"name":"S01E01.mkv","size":100,"req":{"url":"https://file/1"}}]
+            try:
+                with patch.object(main,"get_emby_missing_data",AsyncMock(return_value={"configured":True,"matched":True,"missing":[{"season":1,"episode":1}],"transferable_missing":[{"season":1,"episode":1}]})), \
+                     patch.object(main,"get_settings_data",AsyncMock(return_value={"max_downloads":5})), \
+                     patch.object(main,"submit_gopeed_resolved_file",AsyncMock(return_value="gopeed-1")) as submit, \
+                     patch.object(main.shutil,"disk_usage",return_value=type("Usage",(),{"free":100*1024**3})()):
+                    result=asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share",title="剧集",tmdb_id=77,year="2024",channel_id="-1",message_id=1,source="telegram",resolved_files=files))
+                self.assertEqual(result["created_count"],1)
+                submit.assert_awaited_once()
+                row=main.CHANNEL_DB.list_media_tasks()[0]
+                self.assertEqual((row["status"],row["stage"],row["gopeed_task_id"]),("downloading","download","gopeed-1"))
+            finally:
+                main.CHANNEL_DB=old_db
+
+    def test_upload_organised_away_finishes_via_emby_presence(self):
+        import asyncio
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old_db=main.CHANNEL_DB
+            main.CHANNEL_DB=ChannelDatabase(Path(folder)/"tasks.sqlite")
+            source=Path(folder)/"episode.mkv"; source.write_bytes(b"ready")
+            main.CHANNEL_DB.create_media_task({
+                "task_id":"upload-3","dedupe_key":"upload-3","source_url":"https://pan.quark.cn/s/x",
+                "tmdb_id":106449,"media_type":"tv","title":"凡人修仙传","season":1,"episode":199,
+                "planned_name":"episode.mkv","download_path":str(source),"size":source.stat().st_size,
+                "status":"uploading","stage":"cd2_copy","error":"等待 115 云端上传完成",
+            })
+            try:
+                emby={"configured":True,"matched":True,"missing":[],"transferable_missing":[]}
+                with patch.object(main,"get_emby_missing_data",AsyncMock(return_value=emby)):
+                    row=main.CHANNEL_DB.get_media_task("upload-3"); row["updated_at"]="2020-01-01T00:00:00+00:00"
+                    asyncio.run(main._owned_upload_step(row,asyncio.Semaphore(1),{},{},True))
+                row=main.CHANNEL_DB.get_media_task("upload-3")
+                self.assertEqual((row["status"],row["stage"]),("done","done"))
+                self.assertFalse(source.exists())
             finally:
                 main.CHANNEL_DB=old_db
 
