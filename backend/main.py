@@ -3686,6 +3686,10 @@ def normalize_tmdb_results(payload: Any, image_base: str) -> list[dict[str, Any]
             continue
         media_type = item.get("media_type")
         if media_type not in {"movie", "tv"}:
+            if media_type:
+                # search/multi 的 person 等非影视结果不能按 name 猜成剧集，
+                # 否则音乐帖会匹配到人物 ID，每小时 TMDB 404。
+                continue
             if item.get("title") is not None:
                 media_type = "movie"
             elif item.get("name") is not None:
