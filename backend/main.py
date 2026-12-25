@@ -3013,8 +3013,10 @@ def re0_resource_rows(payload: Any) -> list[dict[str, Any]]:
 
 
 def normalize_re0_resource(item: dict[str, Any]) -> dict[str, Any]:
-    title = str(item.get("title") or item.get("name") or item.get("file_name") or item.get("resource_name") or "未命名资源")
-    raw_points = item.get("points", item.get("cost_points", item.get("required_points", item.get("price_points"))))
+    base_title = str(item.get("title") or item.get("name") or item.get("file_name") or item.get("resource_name") or "未命名资源")
+    remark = str(item.get("remark") or item.get("message_text") or "").strip()
+    title = remark or base_title
+    raw_points = item.get("unlock_points", item.get("points", item.get("cost_points", item.get("required_points", item.get("price_points")))))
     try:
         points = max(0, int(raw_points)) if raw_points is not None else None
     except (TypeError, ValueError):
@@ -3025,21 +3027,33 @@ def normalize_re0_resource(item: dict[str, Any]) -> dict[str, Any]:
     )
     if points == 0:
         unlocked = True
+    episode = item.get("episode") if isinstance(item.get("episode"), dict) else {}
+    episode_range = item.get("episode_range") or item.get("episodes") or item.get("episode_text") or item.get("episode_label") or episode.get("source_text") or ""
+    raw_size = item.get("size") or item.get("total_size") or item.get("file_size") or 0
+    if isinstance(raw_size, str):
+        match = re.fullmatch(r"\s*([0-9.]+)\s*([KMGT]?B?|G|M|K)?\s*", raw_size, re.I)
+        if match:
+            factor = {"": 1, "B": 1, "K": 1024, "KB": 1024, "M": 1024**2, "MB": 1024**2, "G": 1024**3, "GB": 1024**3, "T": 1024**4, "TB": 1024**4}.get((match.group(2) or "").upper(), 1)
+            size = int(float(match.group(1)) * factor)
+        else:
+            size = 0
+    else:
+        size = raw_size
     return {
         **item,
-        "id": str(item.get("candidate_item_id") or item.get("id") or item.get("item_id") or item.get("slug") or item.get("share_url") or title),
-        "source": "hdhive",
+        "id": str(item.get("candidate_item_id") or item.get("id") or item.get("item_id") or item.get("item_key") or item.get("slug") or item.get("share_url") or title),
+        "source": "re0",
         "provider": "115",
         "title": title,
-        "episode_range": item.get("episode_range") or item.get("episodes") or item.get("episode_text") or item.get("episode_label") or "",
-        "size": item.get("size") or item.get("total_size") or item.get("file_size") or 0,
+        "episode_range": episode_range,
+        "size": size,
         "points": points,
         "unlocked": unlocked,
+        "date": item.get("published_at") or item.get("date") or "",
         "share_url": item.get("share_url") or item.get("url") or item.get("share_link") or "",
         "slug": item.get("slug") or "",
         "candidate_item_id": item.get("candidate_item_id") or item.get("item_id") or item.get("id"),
     }
-
 
 @app.get("/api/re0/status")
 async def re0_status(request: Request):
@@ -3070,8 +3084,8 @@ async def re0_resource_search(request: Request):
         "media_type": media_type,
         "title": title,
         "year": str(body.get("year") or ""),
-        "provider": "hdhive",
-        "sources": ["hdhive"],
+        "provider": "115",
+        "sources": ["re0"],
         "aliases": body.get("aliases") if isinstance(body.get("aliases"), list) else [],
     }
     try:
@@ -3110,7 +3124,7 @@ async def re0_resource_transfer(request: Request):
     payload = {
         key: value for key, value in {
             "provider": "115",
-            "source": "hdhive",
+            "source": "re0",
             "candidate_item_id": resource.get("candidate_item_id"),
             "slug": resource.get("slug"),
             "share_url": resource.get("share_url"),

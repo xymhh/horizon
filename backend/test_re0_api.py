@@ -201,7 +201,7 @@ class Re0ApiTests(unittest.TestCase):
         finally:
             main.CHANNEL_DB = old_db
 
-    def test_search_uses_tmdb_and_hdhive_source_without_mutation(self):
+    def test_search_uses_tmdb_and_re0_source_without_mutation(self):
         calls = []
 
         async def fake_ttd(method, path, payload=None):
@@ -216,9 +216,27 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(calls[0][0:2], ("POST", "/api/media/resources/search"))
         self.assertEqual(calls[0][2]["tmdb_id"], 123)
-        self.assertEqual(calls[0][2]["sources"], ["hdhive"])
+        self.assertEqual(calls[0][2]["sources"], ["re0"])
+        self.assertEqual(calls[0][2]["provider"], "115")
         item = response.json()["items"][0]
-        self.assertEqual((item["source"], item["provider"], item["episode_range"], item["size"], item["points"]), ("hdhive", "115", "E01-E08", 1234, 0))
+        self.assertEqual((item["source"], item["provider"], item["episode_range"], item["size"], item["points"]), ("re0", "115", "E01-E08", 1234, 0))
+
+    def test_real_ttd_shape_unlock_points_and_size_string(self):
+        async def fake_ttd(method, path, payload=None):
+            return {"data": {"errors": [], "items": [{
+                "title": "凡人修仙传 (2020)", "remark": "S01E01-E202 4K WEB-DL",
+                "episode": {"source_text": "S01E01-E202"}, "size": "421.36GB",
+                "unlock_points": 4, "is_unlocked": False, "slug": "abc", "source": "re0",
+                "published_at": "2025-10-10 19:30:32",
+            }]}}
+        with patch.object(main, "ttd_request", fake_ttd):
+            response = self.client.post("/api/re0/resources/search", json={"tmdb_id": 106449, "media_type": "tv", "title": "凡人修仙传", "year": "2020"})
+        item = response.json()["items"][0]
+        self.assertEqual(item["points"], 4)
+        self.assertFalse(item["unlocked"])
+        self.assertEqual(item["episode_range"], "S01E01-E202")
+        self.assertGreater(item["size"], 400 * 1024**3)
+        self.assertIn("S01E01-E202", item["title"])
 
     def test_transfer_rejects_paid_by_default_and_caps_free_at_zero_points(self):
         calls = []
@@ -236,7 +254,7 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1], "/api/media/resources/transfer")
         self.assertEqual(calls[0][2]["provider"], "115")
-        self.assertEqual(calls[0][2]["source"], "hdhive")
+        self.assertEqual(calls[0][2]["source"], "re0")
         self.assertTrue(calls[0][2]["enforce_points_limit"])
         self.assertEqual(calls[0][2]["max_points"], 0)
 
