@@ -18,6 +18,34 @@ type Row = Record<string, any>;
 type Screen = "explore" | "channels" | "tasks" | "settings";
 type ExploreTab = "movie" | "tv" | "calendar" | "rankings" | "subscribed";
 type TaskGroup = "download" | "upload" | "failed";
+
+type ChannelTab = "matched" | "transferable" | "processed" | "unmatched";
+type Route = { screen: Screen; exploreTab: ExploreTab; taskGroup: TaskGroup; channelTab: ChannelTab; detail: { mediaType: string; tmdbId: number } | null };
+const SCREENS: Screen[] = ["explore", "channels", "tasks", "settings"];
+const EXPLORE_TABS: ExploreTab[] = ["movie", "tv", "calendar", "rankings", "subscribed"];
+const TASK_GROUPS: TaskGroup[] = ["download", "upload", "failed"];
+const CHANNEL_TABS: ChannelTab[] = ["matched", "transferable", "processed", "unmatched"];
+function parseRoute(hash: string): Route {
+  const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  const route: Route = { screen: "explore", exploreTab: "movie", taskGroup: "download", channelTab: "matched", detail: null };
+  if (parts[0] === "detail" && (parts[1] === "movie" || parts[1] === "tv") && Number(parts[2]) > 0) {
+    route.detail = { mediaType: parts[1], tmdbId: Number(parts[2]) };
+    return route;
+  }
+  if (SCREENS.includes(parts[0] as Screen)) route.screen = parts[0] as Screen;
+  if (route.screen === "explore" && EXPLORE_TABS.includes(parts[1] as ExploreTab)) route.exploreTab = parts[1] as ExploreTab;
+  if (route.screen === "tasks" && TASK_GROUPS.includes(parts[1] as TaskGroup)) route.taskGroup = parts[1] as TaskGroup;
+  if (route.screen === "channels" && CHANNEL_TABS.includes(parts[1] as ChannelTab)) route.channelTab = parts[1] as ChannelTab;
+  return route;
+}
+function routeHash(route: Route): string {
+  if (route.detail) return `#/detail/${route.detail.mediaType}/${route.detail.tmdbId}`;
+  if (route.screen === "explore") return `#/explore/${route.exploreTab}`;
+  if (route.screen === "tasks") return `#/tasks/${route.taskGroup}`;
+  if (route.screen === "channels") return `#/channels/${route.channelTab}`;
+  return "#/settings";
+}
+const INITIAL_ROUTE = typeof window !== "undefined" ? parseRoute(window.location.hash) : parseRoute("");
 const NAV: { id: Screen; label: string; icon: typeof Film }[] = [
   { id: "explore", label: "探索", icon: Search },
   { id: "channels", label: "频道", icon: Radio },
@@ -96,8 +124,8 @@ function App() {
   const [sessionChecked, setSessionChecked] = useState(false);
   const [adminPassword, setPassword] = useState("");
   const [loginError, setLoginError] = useState("");
-  const [screen, setScreen] = useState<Screen>("explore");
-  const [exploreTab, setExploreTab] = useState<ExploreTab>("movie");
+  const [screen, setScreen] = useState<Screen>(INITIAL_ROUTE.screen);
+  const [exploreTab, setExploreTab] = useState<ExploreTab>(INITIAL_ROUTE.exploreTab);
   const [search, setSearch] = useState("");
   const [items, setItems] = useState<Row[]>([]);
   const [total, setTotal] = useState(0);
@@ -113,7 +141,7 @@ function App() {
   const [rankSource, setRankSource] = useState("");
   const [rankMedia, setRankMedia] = useState("全部");
   const [rankView, setRankView] = useState("");
-  const [detail, setDetail] = useState<Row | null>(null);
+  const [detail, setDetail] = useState<Row | null>(INITIAL_ROUTE.detail ? { tmdb_id: INITIAL_ROUTE.detail.tmdbId, media_type: INITIAL_ROUTE.detail.mediaType, title: "" } : null);
   const [missing, setMissing] = useState<Row | null>(null);
   const [missingById, setMissingById] = useState<Record<string, number>>({});
   const [resources, setResources] = useState<Row[]>([]);
@@ -131,7 +159,7 @@ function App() {
   const [rematchResults, setRematchResults] = useState<Row[]>([]);
   const [rematching, setRematching] = useState(false);
   const [ignored, setIgnored] = useState<string[]>([]);
-  const [taskGroup, setTaskGroup] = useState<TaskGroup>("download");
+  const [taskGroup, setTaskGroup] = useState<TaskGroup>(INITIAL_ROUTE.taskGroup);
   const [taskPage, setTaskPage] = useState(1);
   const [taskData, setTaskData] = useState<Row>({ items: [], total: 0, pages: 0, counts: {} });
   const [taskActionBusy, setTaskActionBusy] = useState(false);
@@ -156,7 +184,7 @@ function App() {
   const [channelPages, setChannelPages] = useState(0);
   const [channelTotal, setChannelTotal] = useState(0);
   const [channelSync, setChannelSync] = useState<Row>({});
-  const [channelTab, setChannelTab] = useState<"matched" | "transferable" | "processed" | "unmatched">("matched");
+  const [channelTab, setChannelTab] = useState<ChannelTab>(INITIAL_ROUTE.channelTab);
   const [channelCounts, setChannelCounts] = useState<Row>({});
   const [channelOverview, setChannelOverview] = useState<Row>({});
   const [channelQuery, setChannelQuery] = useState("");
@@ -286,7 +314,7 @@ function App() {
       .then(data => { setRe0Resources(data.items || []); setRe0ResourceError(data.error || ""); })
       .catch(error => { setRe0Resources([]); setRe0ResourceError((error as Error).message); })
       .finally(() => setRe0ResourceLoading(false));
-  }, [detail?.tmdb_id, detail?.media_type, detailRefresh]);
+  }, [detail?.tmdb_id, detail?.media_type, detail?.title, detailRefresh]);
   useEffect(() => {
     if (!detail?.tmdb_id) return;
     const timer = window.setInterval(() => {
@@ -302,6 +330,33 @@ function App() {
     window.addEventListener("horizon-calendar-retry", retryCalendar);
     return () => { window.removeEventListener("horizon-toast", showToast); window.removeEventListener("horizon-calendar-retry", retryCalendar); };
   }, [loadCalendar]);
+
+
+  const routeSynced = useRef(false);
+  useEffect(() => {
+    const hash = routeHash({ screen, exploreTab, taskGroup, channelTab, detail: detail?.tmdb_id ? { mediaType: detail.media_type || "movie", tmdbId: Number(detail.tmdb_id) } : null });
+    if (window.location.hash === hash) { routeSynced.current = true; return; }
+    if (!routeSynced.current) { window.history.replaceState(null, "", hash); routeSynced.current = true; }
+    else window.history.pushState(null, "", hash);
+  }, [screen, exploreTab, taskGroup, channelTab, detail?.tmdb_id, detail?.media_type]);
+  useEffect(() => {
+    const apply = () => {
+      const route = parseRoute(window.location.hash);
+      setScreen(route.screen); setExploreTab(route.exploreTab); setTaskGroup(route.taskGroup); setChannelTab(route.channelTab);
+      if (route.detail) {
+        setDetail(current => current && Number(current.tmdb_id) === route.detail!.tmdbId && current.media_type === route.detail!.mediaType
+          ? current : { tmdb_id: route.detail!.tmdbId, media_type: route.detail!.mediaType, title: "" });
+      } else setDetail(null);
+    };
+    window.addEventListener("hashchange", apply);
+    return () => window.removeEventListener("hashchange", apply);
+  }, []);
+  useEffect(() => {
+    if (!logged || !detail?.tmdb_id || detail.title) return;
+    let active = true;
+    api(`/media/${detail.media_type}/${detail.tmdb_id}`).then(data => { if (active) setDetail(data); }).catch(e => { if (active) setError((e as Error).message); });
+    return () => { active = false; };
+  }, [logged, detail?.tmdb_id, detail?.media_type, detail?.title]);
 
   async function login(event: React.FormEvent) {
     event.preventDefault(); setLoginError("");
