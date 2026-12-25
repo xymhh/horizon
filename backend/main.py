@@ -1744,6 +1744,15 @@ async def sync_media_transfer_tasks() -> None:
             logging.warning("owned upload pipeline step failed (%s)", type(result).__name__)
 
 
+def _row_is_fresh(row: dict[str, Any]) -> bool:
+    try:
+        from datetime import datetime, timezone, timedelta
+        dt = datetime.fromisoformat(str(row.get("date") or "").replace("Z", "+00:00"))
+        return datetime.now(timezone.utc) - dt < timedelta(minutes=10)
+    except Exception:
+        return False
+
+
 async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Submit newly matched subscribed messages to the owned task chain."""
     if not rows:
@@ -1773,7 +1782,7 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
                 source_url=str(row.get("link") or ""), title=str(row.get("matched_title") or row.get("title") or ""),
                 tmdb_id=tmdb_id, media_type=str(row.get("media_type") or ""), year=str(row.get("matched_year") or ""),
                 season=season, episode=episode, channel_id=str(row.get("channel_id") or ""),
-                message_id=int(row.get("message_id") or 0) or None, source="auto",
+                message_id=int(row.get("message_id") or 0) or None, source="auto" if _row_is_fresh(row) else "telegram",
             )
             submitted.append(task)
         except HTTPException as exc:
@@ -1793,6 +1802,13 @@ async def channel_auto_transfer_worker() -> None:
             state = await asyncio.to_thread(read_phase1_state)
             settings = await get_settings_data()
             channel_ids = parse_channel_list(settings.get("monitor_channels"))
+            if auto_transfer_enabled(state):
+                current = await get_settings_data()
+                _, subs = await load_canonical_subscriptions(current)
+                sub_ids = [int(e.get("tmdb_id") or 0) for e in subs if int(e.get("tmdb_id") or 0) > 0]
+                pending = await asyncio.to_thread(CHANNEL_DB.list_recent_subscribed_unprocessed, sub_ids, 7, 100)
+                if pending:
+                    await auto_transfer_channel_rows(pending)
             if channel_ids and settings.get("enable_channel_monitor", True):
                 cursors = {channel_id: int(CHANNEL_DB.get_sync(channel_id).get("newest_message_id") or 0) for channel_id in channel_ids}
                 await sync_channel_database(channel_ids)
@@ -4594,6 +4610,12 @@ async def channel_actions(request: Request):
             await asyncio.to_thread(CHANNEL_DB.apply_manual_match, channel_id, int(message_id), matched)
             await asyncio.to_thread(CHANNEL_DB.save_tmdb_name_cache, media_type, tmdb_id, title, str(body.get("year") or ""))
     await asyncio.to_thread(write_phase1_state, state)
+    if action == "rematch":
+        row = await asyncio.to_thread(CHANNEL_DB.get_message, channel_id, int(message_id))
+        if row:
+            submitted = await auto_transfer_channel_rows([row])
+            if submitted:
+                return {"ok": True, "action": action, "queued": True, "message": "已绑定并加入下载队列"}
     return {"ok": True, "action": action}
 
 

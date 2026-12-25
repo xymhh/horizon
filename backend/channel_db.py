@@ -718,6 +718,17 @@ class ChannelDatabase:
             rows = db.execute(f"SELECT * FROM channel_messages {where} ORDER BY COALESCE(date,'') DESC, message_id DESC LIMIT ?", [*args, max(1, min(limit, 500))]).fetchall()
         return [dict(row) for row in rows]
 
+    def list_recent_subscribed_unprocessed(self, tmdb_ids: list[int], days: int = 7, limit: int = 100) -> list[dict[str, Any]]:
+        ids=[int(x) for x in tmdb_ids if int(x)>0]
+        if not ids: return []
+        marks=",".join("?"*len(ids))
+        with self._lock, self.connect() as db:
+            rows=db.execute(f"""SELECT m.* FROM channel_messages m WHERE m.tmdb_id IN ({marks})
+              AND m.link_status!='invalid' AND m.date >= datetime('now', ?)
+              AND NOT EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id)
+              ORDER BY m.date ASC LIMIT ?""", [*ids, f"-{max(1,int(days))} days", max(1,min(limit,500))]).fetchall()
+        return [dict(r) for r in rows]
+
     def delete_message(self, channel_id: str, message_id: int) -> bool:
         with self._lock, self.connect() as db:
             if self._fts_available:
