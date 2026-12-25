@@ -325,7 +325,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .d-act-btn.ghost:hover{background:rgba(10,12,16,.65)}
 .d-act-btn.sub-on svg{color:#ff4d5e}
 .d-act-link{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
-.d-grid{display:grid;grid-template-columns:1fr;column-gap:16px;grid-template-areas:"status" "syn" "cast" "eps" "res" "rel" "info"}
+.d-grid>*{min-width:0}.d-grid{display:grid;grid-template-columns:1fr;column-gap:16px;grid-template-areas:"status" "syn" "cast" "eps" "res" "rel" "info"}
 .d-status{grid-area:status}.d-syn{grid-area:syn}.d-cast{grid-area:cast}.d-eps{grid-area:eps}
 .d-res{grid-area:res;min-width:0}.d-info-card{grid-area:info}.d-rel{grid-area:rel;min-width:0}
 .d-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
@@ -344,7 +344,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .d-miss-chip.more{color:var(--muted);background:rgba(238,241,246,.05);border-color:var(--line)}
 .d-status-act{display:flex;gap:8px;margin-top:13px}
 .d-status-act .d-act-btn{flex:1;min-height:42px}
-.d-cast-row{display:flex;gap:14px;margin-top:13px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
+.d-cast-row{max-width:100%;display:flex;gap:14px;margin-top:13px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
 .d-cast-item{flex:none;width:64px;text-align:center}
 .d-face{width:52px;height:52px;margin:0 auto;border-radius:50%;object-fit:cover;display:block;border:1px solid rgba(238,241,246,.16);background:var(--panel-raised)}
 .d-face-fallback{display:grid;place-items:center;font-size:19px;font-weight:700;color:var(--gold)}

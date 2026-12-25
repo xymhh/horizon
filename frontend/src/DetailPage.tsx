@@ -243,7 +243,7 @@ export default function DetailPage(props: DetailPageProps) {
         <div className="d-cast-row">
           {people.map((person, i) => <div className="d-cast-item" key={`${person.name}-${i}`}>
             {person.profile_url
-              ? <img className="d-face" src={person.profile_url} alt={person.name} loading="lazy" />
+              ? <img className="d-face" src={person.profile_url} alt="" loading="lazy" />
               : <div className="d-face d-face-fallback">{String(person.name).slice(0, 1)}</div>}
             <b title={person.name}>{person.name}</b>
             {person.role && <small title={person.role}>{person.role}</small>}
@@ -376,7 +376,7 @@ export default function DetailPage(props: DetailPageProps) {
               onClick={() => props.onOpenRelated(item)} aria-label={`查看${item.title}`}>
               <div className="poster-frame">
                 {item.poster_url
-                  ? <img src={item.poster_url} alt={`${item.title}海报`} loading="lazy" />
+                  ? <img src={item.poster_url} alt="" loading="lazy" />
                   : <div className="poster-placeholder"><Film /></div>}
                 <div className="poster-shade" />
                 {Number(item.rating) > 0 && <span className="poster-rating"><Star />{Number(item.rating).toFixed(1)}</span>}
