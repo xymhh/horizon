@@ -624,14 +624,19 @@ function renderTaskRows(rows:Row[], expanded:string, setExpanded:(x:string)=>voi
       const key=String(unit.key||unit.id); const open=expanded===key;
       const items:Row[]=Array.isArray(unit.items)?unit.items:[];
       const ids=items.map(x=>String(x.gopeed_task_id||x.task_id||x.id)).filter(Boolean);
+      const epCode=(x:Row)=>Number(x.season||0)>0?`S${String(x.season).padStart(2,"0")}E${String(x.episode).padStart(2,"0")}`:`E${Number(x.episode||0)||"?"}`;
+      const seItems=items.filter(x=>Number(x.episode||0)>0);
+      const epRange=seItems.length?(seItems.length===1?epCode(seItems[0]):`${epCode(seItems[0])}–${epCode(seItems[seItems.length-1])}`):"";
+      const seasons=[...new Set(items.map(x=>Number(x.season||0)).filter(s=>s>0))].sort((a,b)=>a-b);
+      const seasonLabel=seasons.length?(seasons.length===1?`S${String(seasons[0]).padStart(2,"0")}`:`S${String(seasons[0]).padStart(2,"0")}–S${String(seasons[seasons.length-1]).padStart(2,"0")}`):"";
       return <>{header}<div className={`task-fold${open?" open":""}`} key={key}>
         <button type="button" className="task-fold-head" aria-expanded={open} onClick={()=>setExpanded(open?"":key)}>
           <span className="task-center-poster group-poster">{unit.poster_url?<img src={unit.poster_url} alt="" loading="lazy"/>:<Film/>}</span>
-          <span className="task-fold-copy"><b>{unit.title||"未命名任务"}{unit.year?<em>{unit.year}</em>:null}</b><small>{unit.episode_min?<strong>{unit.episode_min===unit.episode_max?`E${unit.episode_min}`:`E${unit.episode_min}–E${unit.episode_max}`}</strong>:null}{unit.episode_min?" · ":""}{unit.count} 集{Number(unit.total_size)>0?` · 约 ${size(unit.total_size).replace(".0 "," ")}`:""}</small></span>
+          <span className="task-fold-copy"><b>{unit.title||"未命名任务"}{unit.year?<em>{unit.year}</em>:null}{seasonLabel?<em className="task-fold-season">{seasonLabel}</em>:null}</b><small>{epRange?<strong>{epRange}</strong>:null}{epRange?" · ":""}{unit.count} 集{Number(unit.total_size)>0?` · 约 ${size(unit.total_size).replace(".0 "," ")}`:""}</small></span>
           <ChevronDown className={open?"rotated":""}/>
         </button>
         {open && <div className="task-fold-body">
-          <div className="task-ep-chips">{items.slice(0,30).map(item=><span className="task-ep-chip" key={item.id||item.task_id||item.gopeed_task_id}>E{Number(item.episode||0)||"?"}</span>)}{items.length>30 && <span className="task-ep-chip more">+{items.length-30} 集</span>}</div>
+          <div className="task-ep-chips">{items.slice(0,30).map(item=><span className="task-ep-chip" key={item.id||item.task_id||item.gopeed_task_id}>{epCode(item)}</span>)}{items.length>30 && <span className="task-ep-chip more">+{items.length-30} 集</span>}</div>
           <div className="task-fold-actions">
             <button type="button" disabled={busy} onClick={()=>void onAction("continue",ids)}>{group==="upload"?"优先上传":"优先下载"}</button>
             <button type="button" disabled={busy} onClick={()=>{if(window.confirm(`删除《${unit.title||"整组"}》排队的 ${unit.count} 集及关联的本地下载文件？`)) void onAction("delete",ids,true);}}>删除整组</button>
