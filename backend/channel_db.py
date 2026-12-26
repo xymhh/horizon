@@ -448,7 +448,10 @@ class ChannelDatabase:
 
     def save_identification_job(self, job: dict[str, Any]) -> None:
         with self._lock, self.connect() as db:
-            db.execute("INSERT INTO channel_identification_job(singleton,job_json,updated_at) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET job_json=excluded.job_json,updated_at=excluded.updated_at", (json.dumps(job, ensure_ascii=False), self.now()))
+            self._write_identification_job(db, job)
+
+    def _write_identification_job(self, db: sqlite3.Connection, job: dict[str, Any]) -> None:
+        db.execute("INSERT INTO channel_identification_job(singleton,job_json,updated_at) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET job_json=excluded.job_json,updated_at=excluded.updated_at", (json.dumps(job, ensure_ascii=False), self.now()))
 
     def ai_usage(self, day: str, budget: int) -> dict[str, Any]:
         with self._lock, self.connect() as db:
@@ -507,7 +510,10 @@ class ChannelDatabase:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def update_identification_result(self, refs: list[dict[str, Any]], matched: dict[str, Any] | None, reason: str = "", status: str = "unmatched") -> int:
+    def update_identification_result(
+        self, refs: list[dict[str, Any]], matched: dict[str, Any] | None, reason: str = "",
+        status: str = "unmatched", *, final_job: dict[str, Any] | None = None,
+    ) -> int:
         if not refs:
             return 0
         now = self.now()
@@ -521,6 +527,9 @@ class ChannelDatabase:
                 else:
                     cursor = db.execute("UPDATE channel_messages SET match_status=?,match_reason=?,match_candidates='[]',updated_at=? WHERE channel_id=? AND message_id=? AND tmdb_id IS NULL", (status, reason, now, str(ref['channel_id']), int(ref['message_id'])))
                 count += max(0, cursor.rowcount)
+            if final_job is not None:
+                # Publish the single-message result and terminal status in one transaction.
+                self._write_identification_job(db, final_job)
             return count
 
     def get_title_tmdb_mapping(self, title: str) -> dict[str, Any] | None:

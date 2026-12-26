@@ -5074,7 +5074,7 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
             return
         batch_size = max(1, min(int(settings.get("identification_batch_size") or 100), 1000))
         workers = max(1, min(int(settings.get("identification_workers") or 2), 8))
-        queue_cap = max(1, min(int(settings.get("identification_queue_size") or 100), 1000))
+        queue_cap = max(1, min(int(settings.get("identification_queue_size") or 100), batch_size))
         try:
             env = await read_horizon_env()
             image_base = (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip()
@@ -5129,7 +5129,7 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
             job['completed'] += len(refs)
             if outcome in {'matched', 'needs_confirmation', 'filtered', 'failed'}:
                 job[outcome] += len(refs)
-            job['queued'] = max(0, job['total'] - job['completed'] - job['running'])
+            job['queued'] = min(queue_cap, max(0, job['total'] - job['completed'] - job['running']))
             await asyncio.to_thread(CHANNEL_DB.save_identification_job, job.copy())
 
         async def apply_group(refs: list[dict], result: dict, allow_ai: bool) -> list[dict]:
@@ -5288,7 +5288,6 @@ async def channel_identification_submit(request: Request):
             try:
                 env = await read_horizon_env()
                 result = await match_channel_message(row, env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p")
-                await asyncio.to_thread(CHANNEL_DB.update_identification_result, [{"channel_id":channel_id,"message_id":message_id}], result, (result or {}).get("match_reason") or "识别没有结果", (result or {}).get("match_status") or "unmatched")
                 single_job["completed"] = 1
                 single_job["running"] = 0
                 single_job["matched"] = int(bool(result and result.get("tmdb_id")))
@@ -5297,13 +5296,16 @@ async def channel_identification_submit(request: Request):
                 single_job["status"] = "failed" if single_job["failed"] else "completed"
                 single_job["stage"] = "complete" if not single_job["failed"] else "TMDB"
                 single_job["last_error"] = (result or {}).get("match_reason") if single_job["failed"] else ""
+                await asyncio.to_thread(
+                    CHANNEL_DB.update_identification_result, [{"channel_id": channel_id, "message_id": message_id}],
+                    result, (result or {}).get("match_reason") or "识别没有结果",
+                    (result or {}).get("match_status") or "unmatched", final_job=single_job,
+                )
             except Exception as exc:
                 single_job.update({"status":"failed","completed":1,"running":0,"failed":1,"stage":"识别","last_error":f"识别失败（{type(exc).__name__}）"})
+                await asyncio.to_thread(CHANNEL_DB.save_identification_job, single_job)
             finally:
-                try:
-                    await asyncio.to_thread(CHANNEL_DB.save_identification_job, single_job)
-                finally:
-                    _IDENTIFICATION_ACTIVE = False
+                _IDENTIFICATION_ACTIVE = False
         asyncio.create_task(single())
         return single_job
     prior = await asyncio.to_thread(identification_snapshot)
