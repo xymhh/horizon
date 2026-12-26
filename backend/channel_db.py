@@ -445,10 +445,33 @@ class ChannelDatabase:
         with self._lock, self.connect() as db:
             db.execute("INSERT INTO channel_identification_job(singleton,job_json,updated_at) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET job_json=excluded.job_json,updated_at=excluded.updated_at", (json.dumps(job, ensure_ascii=False), self.now()))
 
-    def unmatched_identification_groups(self, limit: int = 5000, offset: int = 0, retry_failed: bool = False) -> list[dict[str, Any]]:
-        status_sql = "(match_status IS NULL OR match_status='' OR match_status='unmatched')" + (" OR match_status='failed'" if retry_failed else "")
+    @staticmethod
+    def _identification_pending_sql(retry_failed: bool = True) -> str:
+        statuses = "(match_status IS NULL OR match_status='' OR match_status='unmatched')"
+        if retry_failed:
+            statuses = f"({statuses} OR match_status='failed')"
+        return f"tmdb_id IS NULL AND link_status!='invalid' AND {statuses}"
+
+    def count_unmatched_identification(self, retry_failed: bool = True) -> int:
         with self._lock, self.connect() as db:
-            rows = db.execute(f"SELECT channel_id,message_id,title,text,link_status FROM channel_messages WHERE tmdb_id IS NULL AND link_status!='invalid' AND ({status_sql}) ORDER BY COALESCE(date,'') ASC,channel_id ASC,message_id ASC LIMIT ? OFFSET ?", (max(1, min(int(limit), 1000000)), max(0, int(offset)))).fetchall()
+            return int(db.execute(f"SELECT COUNT(*) FROM channel_messages WHERE {self._identification_pending_sql(retry_failed)}").fetchone()[0])
+
+    def unmatched_identification_page(
+        self, limit: int = 100, after: tuple[str, str, int] | None = None, retry_failed: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Fetch one keyset page. The caller never materializes the full backlog."""
+        page_size = max(1, min(int(limit), 1000))
+        where = self._identification_pending_sql(retry_failed)
+        args: list[Any] = []
+        if after is not None:
+            where += " AND (COALESCE(date,'')>? OR (COALESCE(date,'')=? AND channel_id>?) OR (COALESCE(date,'')=? AND channel_id=? AND message_id>?))"
+            date, channel_id, message_id = after
+            args.extend([date, date, channel_id, date, channel_id, int(message_id)])
+        with self._lock, self.connect() as db:
+            rows = db.execute(
+                f"SELECT channel_id,message_id,date,title,text,link_status FROM channel_messages WHERE {where} "
+                "ORDER BY COALESCE(date,''),channel_id,message_id LIMIT ?", (*args, page_size),
+            ).fetchall()
         return [dict(row) for row in rows]
 
     def update_identification_result(self, refs: list[dict[str, Any]], matched: dict[str, Any] | None, reason: str = "", status: str = "unmatched") -> int:

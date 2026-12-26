@@ -610,7 +610,16 @@ def test_30_exhaust_all_pages(remote):
                        ((i, NAME, f"https://pan.quark.cn/s/a{i}") for i in range(1, 5001)))
     seed("示例剧 (2024)", 1, "b", date="2020-01-01")
     seed("故障剧", 2, "b", date="2020-01-01")
+    page_sizes = []
+    original_page = main.CHANNEL_DB.unmatched_identification_page
+    def tracked_page(limit=100, after=None, retry_failed=True):
+        page = original_page(limit, after, retry_failed)
+        page_sizes.append((limit, len(page)))
+        return page
+    main.CHANNEL_DB.unmatched_identification_page = tracked_page
     scan()
+    assert len(page_sizes) >= 51 and max(limit for limit, _ in page_sizes) <= 100
+    assert max(size for _, size in page_sizes) <= 100
     matched(row(1, "b"), 101)
     assert row(2, "b")["match_reason"] and not row(2, "b")["tmdb_id"]
     with main.CHANNEL_DB.connect() as db:
@@ -682,6 +691,43 @@ def test_35_global_pause(remote, client):
     for result in (ok(client.post(JOB, json={})), status(client)):
         assert result["status"] == "paused" and result["last_error"]
     assert not remote.requests and not remote.ai_requests and not row()["tmdb_id"]
+
+
+def test_35b_sync_gate_and_resource_classification(remote):
+    remote.configure(tmdb_auto_match_enabled=False)
+    main.write_phase1_state({**main.read_phase1_state(), "subscriptions": [version()]})
+    item = {"id": 1, "title": NAME, "text": NAME, "link_status": "ok"}
+    result = asyncio.run(main.match_synced_channel_message(item, None, IMAGE))
+    assert result is None and not remote.requests
+
+    remote.configure(tmdb_auto_match_enabled=True)
+    item = {"id": 2, "title": NAME, "text": "音乐专辑 FLAC", "link_status": "ok"}
+    result = asyncio.run(main.match_synced_channel_message(item, None, IMAGE))
+    assert result and result["match_status"] == "filtered"
+    assert "音乐" in result["match_reason"] and not remote.requests
+
+
+def test_35c_single_identification_shares_scheduler(client, remote):
+    seed()
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def pause(path, params):
+            if path == "search/multi":
+                entered.set()
+                await release.wait()
+        remote.hook = pause
+        async with local_api(client) as api:
+            first = ok(await api.post(JOB, json=REF))
+            await asyncio.wait_for(entered.wait(), 2)
+            second = ok(await api.post(JOB, json=REF))
+            full = ok(await api.post(JOB, json={}))
+            assert second["job_id"] == full["job_id"] == first["job_id"]
+            assert second["status"] == "running" and second["running"] == 1
+            release.set()
+            await wait_until(lambda: row()["tmdb_id"] == 101)
+    asyncio.run(run())
+    assert remote.queries == [NAME]
+    assert status(client)["status"] == "completed"
 
 
 def test_36_progress_snapshot(remote, client):

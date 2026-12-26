@@ -2391,6 +2391,14 @@ def db_item_from_match(item: dict[str, Any], matched: dict[str, Any] | None) -> 
 
 
 async def match_synced_channel_message(item: dict[str, Any], existing: dict[str, Any] | None, image_base: str) -> dict[str, Any] | None:
+    state = await asyncio.to_thread(read_phase1_state)
+    settings = state.get("settings") if isinstance(state.get("settings"), dict) else {}
+    if not settings.get("tmdb_auto_match_enabled", True):
+        return None
+    if not (existing and existing.get("tmdb_id")):
+        classification, reason = classify_channel_resource(str(item.get("title") or "") + " " + str(item.get("text") or ""))
+        if classification:
+            return {**item, "tmdb_id":None, "match_status":classification, "match_reason":reason, "match_candidates":[]}
     subscribed = subscribed_entries_for_title(str(item.get("title") or ""))
     if subscribed:
         selected = await match_channel_title(str(item.get("title") or ""), image_base)
@@ -5046,24 +5054,16 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
             image_base = (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip()
         except HTTPException:
             image_base = "https://image.tmdb.org/t/p"
-        rows = await asyncio.to_thread(CHANNEL_DB.unmatched_identification_groups, 1000000, 0, True if retry_failed else True)
-        if not rows:
+        total = await asyncio.to_thread(CHANNEL_DB.count_unmatched_identification, True)
+        if not total:
             done = {"job_id": prior.get("job_id") or "", "status":"completed","total":0,"completed":0,"queued":0,"running":0,"matched":0,"needs_confirmation":0,"failed":0,"peak_queued":0,"peak_workers":0,"peak_batch":0,"stage":"complete","last_error":""}
             await asyncio.to_thread(CHANNEL_DB.save_identification_job, done)
             _IDENTIFICATION_ACTIVE = False
             return
-        grouped: dict[tuple[Any, ...], list[dict[str,Any]]] = {}
-        for row in rows:
-            raw = str(row.get("title") or "")
-            clean = clean_channel_title(raw)
-            normalized_raw = unicodedata.normalize("NFKC", raw)
-            key = (normalize_media_name(clean), explicit_title_year(raw), clean_channel_title(str(row.get("text") or "")) if not clean else "", bool(_ANIMATION_HINT_RE.search(normalized_raw)), bool(_LIVE_ACTION_HINT_RE.search(normalized_raw)), shared_episode_max(raw))
-            grouped.setdefault(key, []).append(row)
-        jobs = list(grouped.values())
         _IDENTIFICATION_JOB_ID += 1
         resumed = prior.get("status") == "failed" and prior.get("stage") == "interrupted"
         previous_completed = int(prior.get("completed") or 0) if resumed else 0
-        job = {"job_id":f"ident-{int(time.time())}-{_IDENTIFICATION_JOB_ID}","status":"running","total":len(rows)+previous_completed,"completed":previous_completed,"queued":min(len(jobs),queue_cap),"running":0,"matched":int(prior.get("matched") or 0) if resumed else 0,"needs_confirmation":int(prior.get("needs_confirmation") or 0) if resumed else 0,"failed":0,"peak_queued":min(len(jobs),queue_cap),"peak_workers":0,"peak_batch":min(batch_size,len(jobs)),"stage":"tmdb","last_error":""}
+        job = {"job_id":f"ident-{int(time.time())}-{_IDENTIFICATION_JOB_ID}","status":"running","total":total+previous_completed,"completed":previous_completed,"queued":min(total,queue_cap),"running":0,"matched":int(prior.get("matched") or 0) if resumed else 0,"needs_confirmation":int(prior.get("needs_confirmation") or 0) if resumed else 0,"failed":0,"peak_queued":min(total,queue_cap),"peak_workers":0,"peak_batch":0,"stage":"tmdb","last_error":""}
         await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
         semaphore = asyncio.Semaphore(workers)
         active = 0
@@ -5087,7 +5087,7 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
                             active += 1
                             job["running"] = active
                             job["peak_workers"] = max(job["peak_workers"], active)
-                            job["queued"] = max(0, len(jobs) - job["completed"] - active)
+                            job["queued"] = max(0, job["total"] - job["completed"] - active)
                             await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
                         try:
                             result = await match_channel_message(row, image_base)
@@ -5127,15 +5127,29 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
             if outcome == "failed":
                 job["stage"] = stage
                 job["last_error"] = str(reason)
-            job["queued"] = max(0, len(rows) - job["completed"] - job["running"])
+            job["queued"] = max(0, job["total"] - job["completed"] - job["running"])
             await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
         try:
-            for start in range(0, len(jobs), batch_size):
-                batch = jobs[start:start+batch_size]
-                job["peak_batch"] = max(job["peak_batch"], len(batch))
-                for offset in range(0, len(batch), queue_cap):
-                    job["peak_queued"] = max(job["peak_queued"], min(queue_cap, len(batch)-offset))
-                    await asyncio.gather(*(process(group) for group in batch[offset:offset+queue_cap]))
+            cursor: tuple[str, str, int] | None = None
+            while True:
+                page = await asyncio.to_thread(CHANNEL_DB.unmatched_identification_page, batch_size, cursor, True)
+                if not page:
+                    break
+                last = page[-1]
+                cursor = (str(last.get("date") or ""), str(last.get("channel_id") or ""), int(last.get("message_id") or 0))
+                grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+                for row in page:
+                    raw = str(row.get("title") or "")
+                    clean = clean_channel_title(raw)
+                    normalized_raw = unicodedata.normalize("NFKC", raw)
+                    key = (normalize_media_name(clean), explicit_title_year(raw), clean_channel_title(str(row.get("text") or "")) if not clean else "", bool(_ANIMATION_HINT_RE.search(normalized_raw)), bool(_LIVE_ACTION_HINT_RE.search(normalized_raw)), shared_episode_max(raw))
+                    grouped.setdefault(key, []).append(row)
+                jobs = list(grouped.values())
+                job["peak_batch"] = max(job["peak_batch"], len(jobs))
+                for offset in range(0, len(jobs), queue_cap):
+                    chunk = jobs[offset:offset+queue_cap]
+                    job["peak_queued"] = max(job["peak_queued"], len(chunk))
+                    await asyncio.gather(*(process(group) for group in chunk))
             job["queued"] = 0
             job["running"] = 0
             job["status"] = "failed" if job["failed"] and not job["matched"] and not job["needs_confirmation"] else "completed"
@@ -5151,6 +5165,14 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
             job["last_error"] = "识别任务中断，可再次触发继续处理"
             await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
             raise
+        except Exception as exc:
+            _IDENTIFICATION_ACTIVE = False
+            job["status"] = "failed"
+            job["queued"] = 0
+            job["running"] = 0
+            job["stage"] = "数据库/队列"
+            job["last_error"] = f"识别队列处理失败（{type(exc).__name__}）"
+            await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
 
 
 _unmatched_tmdb_last_started = 0.0
@@ -5172,6 +5194,7 @@ async def channel_identification_status(request: Request):
 
 @app.post("/api/channel-identification")
 async def channel_identification_submit(request: Request):
+    global _IDENTIFICATION_ACTIVE
     require_auth(request)
     try:
         body = await request.json()
@@ -5190,10 +5213,17 @@ async def channel_identification_submit(request: Request):
         row = await asyncio.to_thread(CHANNEL_DB.get_message, channel_id, message_id)
         if not row:
             raise HTTPException(status_code=404, detail="找不到对应的频道消息")
+        if _IDENTIFICATION_ACTIVE or _IDENTIFICATION_JOB_LOCK.locked():
+            return await asyncio.to_thread(identification_snapshot)
         job_id = f"single-{channel_id}-{message_id}-{int(time.time())}"
         single_job = {"job_id":job_id,"status":"running","total":1,"completed":0,"queued":0,"running":1,"matched":0,"needs_confirmation":0,"failed":0,"peak_queued":1,"peak_workers":1,"peak_batch":1,"stage":"tmdb","last_error":""}
-        await asyncio.to_thread(CHANNEL_DB.save_identification_job, single_job)
+        async with _IDENTIFICATION_JOB_LOCK:
+            if _IDENTIFICATION_ACTIVE:
+                return await asyncio.to_thread(identification_snapshot)
+            _IDENTIFICATION_ACTIVE = True
+            await asyncio.to_thread(CHANNEL_DB.save_identification_job, single_job)
         async def single():
+            global _IDENTIFICATION_ACTIVE
             try:
                 env = await read_horizon_env()
                 result = await match_channel_message(row, env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p")
@@ -5208,11 +5238,15 @@ async def channel_identification_submit(request: Request):
                 single_job["last_error"] = (result or {}).get("match_reason") if single_job["failed"] else ""
             except Exception as exc:
                 single_job.update({"status":"failed","completed":1,"running":0,"failed":1,"stage":"识别","last_error":f"识别失败（{type(exc).__name__}）"})
-            await asyncio.to_thread(CHANNEL_DB.save_identification_job, single_job)
+            finally:
+                try:
+                    await asyncio.to_thread(CHANNEL_DB.save_identification_job, single_job)
+                finally:
+                    _IDENTIFICATION_ACTIVE = False
         asyncio.create_task(single())
         return single_job
     prior = await asyncio.to_thread(identification_snapshot)
-    if prior.get("status") in {"queued","running"}:
+    if _IDENTIFICATION_ACTIVE:
         return prior
     task = asyncio.create_task(backfill_unmatched_channel_messages(bool(body.get("retry_failed"))))
     current = prior
