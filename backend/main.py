@@ -5054,14 +5054,15 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
             image_base = (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip()
         except HTTPException:
             image_base = "https://image.tmdb.org/t/p"
-        total = await asyncio.to_thread(CHANNEL_DB.count_unmatched_identification, True)
+        total = await asyncio.to_thread(CHANNEL_DB.count_unmatched_identification, retry_failed)
         if not total:
             done = {"job_id": prior.get("job_id") or "", "status":"completed","total":0,"completed":0,"queued":0,"running":0,"matched":0,"needs_confirmation":0,"failed":0,"peak_queued":0,"peak_workers":0,"peak_batch":0,"stage":"complete","last_error":""}
             await asyncio.to_thread(CHANNEL_DB.save_identification_job, done)
             _IDENTIFICATION_ACTIVE = False
             return
         _IDENTIFICATION_JOB_ID += 1
-        resumed = prior.get("status") == "failed" and prior.get("stage") == "interrupted"
+        # An explicit retry counts just the failed rows, even after an interrupted backfill.
+        resumed = not retry_failed and prior.get("status") == "failed" and prior.get("stage") == "interrupted"
         previous_completed = int(prior.get("completed") or 0) if resumed else 0
         job = {"job_id":f"ident-{int(time.time())}-{_IDENTIFICATION_JOB_ID}","status":"running","total":total+previous_completed,"completed":previous_completed,"queued":min(total,queue_cap),"running":0,"matched":int(prior.get("matched") or 0) if resumed else 0,"needs_confirmation":int(prior.get("needs_confirmation") or 0) if resumed else 0,"failed":0,"peak_queued":min(total,queue_cap),"peak_workers":0,"peak_batch":0,"stage":"tmdb","last_error":""}
         await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
@@ -5132,7 +5133,7 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
         try:
             cursor: tuple[str, str, int] | None = None
             while True:
-                page = await asyncio.to_thread(CHANNEL_DB.unmatched_identification_page, batch_size, cursor, True)
+                page = await asyncio.to_thread(CHANNEL_DB.unmatched_identification_page, batch_size, cursor, retry_failed)
                 if not page:
                     break
                 last = page[-1]

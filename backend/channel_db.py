@@ -446,18 +446,18 @@ class ChannelDatabase:
             db.execute("INSERT INTO channel_identification_job(singleton,job_json,updated_at) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET job_json=excluded.job_json,updated_at=excluded.updated_at", (json.dumps(job, ensure_ascii=False), self.now()))
 
     @staticmethod
-    def _identification_pending_sql(retry_failed: bool = True) -> str:
-        statuses = "(match_status IS NULL OR match_status='' OR match_status='unmatched')"
+    def _identification_pending_sql(retry_failed: bool) -> str:
+        eligible = "tmdb_id IS NULL AND link_status!='invalid'"
         if retry_failed:
-            statuses = f"({statuses} OR match_status='failed')"
-        return f"tmdb_id IS NULL AND link_status!='invalid' AND {statuses}"
+            return f"{eligible} AND match_status='failed'"
+        return f"{eligible} AND (match_status IS NULL OR match_status IN ('', 'unmatched', 'failed'))"
 
-    def count_unmatched_identification(self, retry_failed: bool = True) -> int:
+    def count_unmatched_identification(self, retry_failed: bool = False) -> int:
         with self._lock, self.connect() as db:
             return int(db.execute(f"SELECT COUNT(*) FROM channel_messages WHERE {self._identification_pending_sql(retry_failed)}").fetchone()[0])
 
     def unmatched_identification_page(
-        self, limit: int = 100, after: tuple[str, str, int] | None = None, retry_failed: bool = True,
+        self, limit: int = 100, after: tuple[str, str, int] | None = None, retry_failed: bool = False,
     ) -> list[dict[str, Any]]:
         """Fetch one keyset page. The caller never materializes the full backlog."""
         page_size = max(1, min(int(limit), 1000))
