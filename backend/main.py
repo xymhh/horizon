@@ -2396,7 +2396,7 @@ async def match_synced_channel_message(item: dict[str, Any], existing: dict[str,
     if not settings.get("tmdb_auto_match_enabled", True):
         return None
     if not (existing and existing.get("tmdb_id")):
-        classification, reason = classify_channel_resource(str(item.get("title") or "") + " " + str(item.get("text") or ""))
+        classification, reason = classify_channel_resource(str(item.get("title") or ""), str(item.get("text") or ""))
         if classification:
             return {**item, "tmdb_id":None, "match_status":classification, "match_reason":reason, "match_candidates":[]}
     subscribed = subscribed_entries_for_title(str(item.get("title") or ""))
@@ -4588,13 +4588,15 @@ def title_evidence(title: str, text: str = "", source: str = "title") -> dict[st
     return {"year": explicit_title_year(raw), "season": season, "episode": episode or None, "quality": quality, "source": source}
 
 
-def classify_channel_resource(raw: str) -> tuple[str, str]:
-    value = unicodedata.normalize("NFKC", str(raw or ""))
+def classify_channel_resource(raw: str, text: str = "") -> tuple[str, str]:
+    title = unicodedata.normalize("NFKC", str(raw or ""))
+    body = unicodedata.normalize("NFKC", str(text or ""))
+    value = f"{title} {body}"
     if _SHORT_DRAMA_DIRECTORY_RE.search(value):
         return "filtered", "短剧/集数过滤"
     if re.search(r"(?i)(?:音乐专辑|FLAC|MP3|演唱会|歌曲合集)", value):
         return "filtered", "疑似音乐非影视资源"
-    if re.search(r"(?i)(?:电子书|EPUB|小说|漫画书)", value):
+    if re.search(r"(?i)(?:电子书|EPUB|小说|漫画书)", title) or re.search(r"(?i)(?:电子书|EPUB|漫画书)", body):
         return "filtered", "疑似书籍非影视资源"
     if re.search(r"(?:影视合集|电影合集|剧集合集|\d{2,}部)", value):
         return "filtered", "合集资源待筛选"
@@ -4711,6 +4713,10 @@ async def resolve_channel_candidates(raw_title: str, candidates: list[dict[str, 
                 candidate = await candidate_from_tmdb_id(int(entry["tmdb_id"]), str(entry.get("media_type") or ""), image_base)
                 if candidate:
                     subscribed_candidates.append(candidate)
+            requested_year = explicit_title_year(raw_title)
+            year_matches = [item for item in subscribed_candidates if requested_year and str(item.get("year") or "") == requested_year]
+            if len(year_matches) == 1:
+                return {**year_matches[0], "match_status": "matched", "match_reason": f"标题年份 {requested_year} 唯一命中已订阅版本"}
             return {"match_status": "needs_confirmation", "match_reason": "该剧名订阅了多个 TMDB 版本，请确认频道对应版本", "match_candidates": [{key: item.get(key) for key in ("tmdb_id", "media_type", "title", "year", "poster_url", "rating", "episode_count", "media_label")} for item in subscribed_candidates]}
         return None
     enriched = await asyncio.gather(*(enrich_tmdb_candidate(candidate, image_base) for candidate in candidates[:10]))
@@ -4726,6 +4732,10 @@ async def resolve_channel_candidates(raw_title: str, candidates: list[dict[str, 
                 candidate = await candidate_from_tmdb_id(ident, str(entry.get("media_type") or ""), image_base)
                 if candidate:
                     explicit.append(candidate)
+        requested_year = explicit_title_year(raw_title)
+        year_matches = [item for item in explicit if requested_year and str(item.get("year") or "") == requested_year]
+        if len(year_matches) == 1:
+            return {**year_matches[0], "match_status": "matched", "match_reason": f"标题年份 {requested_year} 唯一命中已订阅版本"}
         return {"match_status":"needs_confirmation","match_reason":"该剧名订阅了多个 TMDB 版本，请确认频道对应版本", "match_candidates":[{key:item.get(key) for key in ("tmdb_id","media_type","title","year","poster_url","rating","episode_count","media_label")} for item in explicit]}
     requested_year = explicit_title_year(raw_title)
     year_pool = [item for item in pool if str(item.get("year") or "") == requested_year] if requested_year else []
@@ -5010,7 +5020,7 @@ async def match_channel_message(item: dict[str, Any], image_base: str) -> dict[s
     settings = state.get("settings") if isinstance(state.get("settings"), dict) else {}
     if not settings.get("tmdb_auto_match_enabled", True):
         return None
-    classification, reason = classify_channel_resource(title + " " + body)
+    classification, reason = classify_channel_resource(title, body)
     if classification:
         return {**item, "match_status": classification, "match_reason": reason, "match_candidates": [], "evidence": evidence}
     if not query:
@@ -5092,7 +5102,7 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
             refs = [{"channel_id":r["channel_id"],"message_id":r["message_id"]} for r in group]
             row = group[0]
             raw = str(row.get("title") or "")
-            classification, reason = classify_channel_resource(raw + " " + str(row.get("text") or ""))
+            classification, reason = classify_channel_resource(raw, str(row.get("text") or ""))
             try:
                 if classification:
                     await asyncio.to_thread(CHANNEL_DB.update_identification_result, refs, None, reason, classification)
@@ -5530,6 +5540,7 @@ async def channel_actions(request: Request, background: BackgroundTasks):
         ignored.add(key)
         state["ignored"] = sorted(ignored)
     else:
+        verified_tmdb_detail = False
         title = str(body.get("title") or "").strip()
         tmdb_id = body.get("tmdb_id")
         media_type = str(body.get("media_type") or "")
@@ -5537,6 +5548,7 @@ async def channel_actions(request: Request, background: BackgroundTasks):
             raise HTTPException(status_code=400, detail="重新匹配需要有效的 TMDB 结果")
         # User choices and hand-entered IDs are always verified against TMDB.
         candidate = await candidate_from_tmdb_id(tmdb_id, media_type, "https://image.tmdb.org/t/p")
+        verified_tmdb_detail = candidate is not None
         if not candidate:
             # A candidate persisted by the server is already tied to a real
             # TMDB search result. Keep compatibility with older sparse rows.
@@ -5565,6 +5577,12 @@ async def channel_actions(request: Request, background: BackgroundTasks):
             await asyncio.to_thread(CHANNEL_DB.apply_manual_match, channel_id, int(message_id), matched)
             await asyncio.to_thread(CHANNEL_DB.save_tmdb_name_cache, media_type, tmdb_id, title, str(candidate.get("year") or ""))
     await asyncio.to_thread(write_phase1_state, state)
+    if action == "rematch" and verified_tmdb_detail and auto_transfer_enabled(state):
+        bound_row = await asyncio.to_thread(CHANNEL_DB.get_message, channel_id, int(message_id))
+        if bound_row and str(bound_row.get("link_status") or "") == "ok":
+            queued = await auto_transfer_channel_rows([bound_row])
+            if queued:
+                return {"ok": True, "action": action, "queued": True, "status": "queued", "message": "已加入转存队列，正在解析分享，稍后在任务页看进度"}
     return {"ok": True, "action": action}
 
 

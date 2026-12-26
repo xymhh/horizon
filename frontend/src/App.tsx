@@ -567,8 +567,8 @@ function App() {
   }
   async function channelActionForTaskMatch(item: Row, candidate: Row) {
     try {
-      await api("/channel-actions", { method: "POST", body: JSON.stringify({ channel_id: item.channel_id, message_id: item.message_id, action: "rematch", title: candidate.title, tmdb_id: candidate.tmdb_id, media_type: candidate.media_type, year: candidate.year, poster_url: candidate.poster_url, rating: candidate.rating }) });
-      const queued = await api("/channel-actions", { method: "POST", body: JSON.stringify({ channel_id: item.channel_id, message_id: item.message_id, action: "transfer", title: candidate.title }) });
+      const matched = await api("/channel-actions", { method: "POST", body: JSON.stringify({ channel_id: item.channel_id, message_id: item.message_id, action: "rematch", title: candidate.title, tmdb_id: candidate.tmdb_id, media_type: candidate.media_type, year: candidate.year, poster_url: candidate.poster_url, rating: candidate.rating }) });
+      const queued = matched.queued ? matched : await api("/channel-actions", { method: "POST", body: JSON.stringify({ channel_id: item.channel_id, message_id: item.message_id, action: "transfer", title: candidate.title }) });
       notify(queued.message || `已确认《${candidate.title}》${candidate.year ? `（${candidate.year}）` : ""}，正在下载`);
       void loadQueues();
       void loadChannelMessages(1);
