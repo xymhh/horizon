@@ -4613,6 +4613,15 @@ def shared_episode_max(title: str) -> int:
     return highest
 
 
+async def identification_tmdb_request(
+    path: str, params: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Rate-limit every TMDB request issued by channel identification."""
+    settings = await get_settings_data()
+    await identification_rate_wait("tmdb", settings.get("identification_tmdb_rps"))
+    return await tmdb_request(path, params)
+
+
 def _candidate_media_label(candidate: dict[str, Any]) -> str:
     if candidate.get("media_type") == "movie":
         return "电影"
@@ -4627,7 +4636,7 @@ async def enrich_tmdb_candidate(candidate: dict[str, Any], image_base: str) -> d
         result["media_label"] = _candidate_media_label(result)
         return result
     try:
-        detail, resolved_image_base = await tmdb_request(f"tv/{int(result['tmdb_id'])}", {"language": "zh-CN"})
+        detail, resolved_image_base = await identification_tmdb_request(f"tv/{int(result['tmdb_id'])}", {"language": "zh-CN"})
         result["episode_count"] = int(detail.get("number_of_episodes") or sum(int(season.get("episode_count") or 0) for season in detail.get("seasons", []) if isinstance(season, dict)))
         result["genre_ids"] = [int(genre.get("id")) for genre in detail.get("genres", []) if isinstance(genre, dict) and str(genre.get("id") or "").isdigit()] or result.get("genre_ids", [])
         result["poster_url"] = tmdb_image_url(detail.get("poster_path"), resolved_image_base) or result.get("poster_url", "")
@@ -4663,7 +4672,7 @@ async def candidate_from_tmdb_id(tmdb_id: int, media_type: str, image_base: str)
     if tmdb_id <= 0 or media_type not in {"movie", "tv"}:
         return None
     try:
-        detail, resolved_image_base = await tmdb_request(f"{media_type}/{tmdb_id}", {"language": "zh-CN"})
+        detail, resolved_image_base = await identification_tmdb_request(f"{media_type}/{tmdb_id}", {"language": "zh-CN"})
     except HTTPException:
         return None
     title = str((detail.get("title") if media_type == "movie" else detail.get("name")) or "").strip()
@@ -4836,9 +4845,7 @@ async def match_ai_identified_title(identified: dict[str, Any], image_base: str)
     if not title:
         return None
     try:
-        settings = (await get_settings_data())
-        await identification_rate_wait("tmdb", settings.get("identification_tmdb_rps"))
-        payload, _ = await tmdb_request("search/multi", {"query": title, "language": "zh-CN", "include_adult": "false", "page": 1})
+        payload, _ = await identification_tmdb_request("search/multi", {"query": title, "language": "zh-CN", "include_adult": "false", "page": 1})
     except HTTPException:
         return None
     candidates = normalize_tmdb_results(payload, image_base)
@@ -4933,8 +4940,7 @@ async def match_channel_title(title: str, image_base: str) -> dict[str, Any] | N
         result_map: dict[tuple[str, int], dict[str, Any]] = {}
         candidates: list[dict[str, Any]] = []
         for query in variants:
-            await identification_rate_wait("tmdb", settings.get("identification_tmdb_rps"))
-            payload, _ = await tmdb_request("search/multi", {"query": query, "language": "zh-CN", "include_adult": "false", "page": 1})
+            payload, _ = await identification_tmdb_request("search/multi", {"query": query, "language": "zh-CN", "include_adult": "false", "page": 1})
             for candidate in normalize_tmdb_results(payload, image_base):
                 result_map[(str(candidate.get("media_type") or ""), int(candidate.get("tmdb_id") or 0))] = candidate
             results = list(result_map.values())
