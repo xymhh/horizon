@@ -84,6 +84,13 @@ class ChannelDatabase:
                     task_key TEXT PRIMARY KEY,
                     first_seen_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS channel_identification_cache (
+                    cache_key TEXT PRIMARY KEY, result_json TEXT NOT NULL, expires_at REAL NOT NULL,
+                    rules_version TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS channel_identification_job (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), job_json TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS channel_transfer_requests (
                     request_id TEXT PRIMARY KEY,
                     channel_id TEXT NOT NULL,
@@ -410,6 +417,56 @@ class ChannelDatabase:
                 break
         return {"items": items, "total": counts.get(tab, len(items)), "counts": counts, "today": today}
 
+    def get_identification_cache(self, cache_key: str, now: float, rules_version: str) -> dict[str, Any] | None:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT result_json FROM channel_identification_cache WHERE cache_key=? AND expires_at>? AND rules_version=?", (cache_key, now, rules_version)).fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row[0])
+        except (TypeError, json.JSONDecodeError):
+            return None
+
+    def save_identification_cache(self, cache_key: str, result: dict[str, Any] | None, expires_at: float, rules_version: str) -> None:
+        with self._lock, self.connect() as db:
+            db.execute("INSERT INTO channel_identification_cache(cache_key,result_json,expires_at,rules_version,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET result_json=excluded.result_json,expires_at=excluded.expires_at,rules_version=excluded.rules_version,updated_at=excluded.updated_at", (cache_key, json.dumps(result, ensure_ascii=False) if result is not None else "null", float(expires_at), rules_version, self.now()))
+
+    def get_identification_job(self) -> dict[str, Any] | None:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT job_json FROM channel_identification_job WHERE singleton=1").fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row[0])
+        except (TypeError, json.JSONDecodeError):
+            return None
+
+    def save_identification_job(self, job: dict[str, Any]) -> None:
+        with self._lock, self.connect() as db:
+            db.execute("INSERT INTO channel_identification_job(singleton,job_json,updated_at) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET job_json=excluded.job_json,updated_at=excluded.updated_at", (json.dumps(job, ensure_ascii=False), self.now()))
+
+    def unmatched_identification_groups(self, limit: int = 5000, offset: int = 0, retry_failed: bool = False) -> list[dict[str, Any]]:
+        status_sql = "(match_status IS NULL OR match_status='' OR match_status='unmatched')" + (" OR match_status='failed'" if retry_failed else "")
+        with self._lock, self.connect() as db:
+            rows = db.execute(f"SELECT channel_id,message_id,title,text,link_status FROM channel_messages WHERE tmdb_id IS NULL AND link_status!='invalid' AND ({status_sql}) ORDER BY COALESCE(date,'') ASC,channel_id ASC,message_id ASC LIMIT ? OFFSET ?", (max(1, min(int(limit), 1000000)), max(0, int(offset)))).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_identification_result(self, refs: list[dict[str, Any]], matched: dict[str, Any] | None, reason: str = "", status: str = "unmatched") -> int:
+        if not refs:
+            return 0
+        now = self.now()
+        with self._lock, self.connect() as db:
+            count = 0
+            for ref in refs:
+                if matched and matched.get("match_status") == "needs_confirmation":
+                    cursor = db.execute("UPDATE channel_messages SET tmdb_id=NULL,matched_title='',matched_year='',media_type=NULL,poster_url='',rating=NULL,match_status='needs_confirmation',match_reason=?,match_candidates=?,updated_at=? WHERE channel_id=? AND message_id=? AND tmdb_id IS NULL", (str(matched.get("match_reason") or reason), json.dumps(matched.get("match_candidates") or [], ensure_ascii=False), now, str(ref['channel_id']), int(ref['message_id'])))
+                elif matched and matched.get("tmdb_id") and matched.get("media_type") in {'movie','tv'}:
+                    cursor = db.execute("UPDATE channel_messages SET matched_title=?,matched_year=?,tmdb_id=?,media_type=?,poster_url=?,rating=?,match_status='matched',match_reason=?,match_candidates='[]',updated_at=? WHERE channel_id=? AND message_id=? AND tmdb_id IS NULL", (str(matched.get('matched_title') or matched.get('title') or ''),str(matched.get('matched_year') or matched.get('year') or ''),int(matched['tmdb_id']),matched['media_type'],str(matched.get('poster_url') or ''),matched.get('rating'),str(matched.get('match_reason') or reason),now,str(ref['channel_id']),int(ref['message_id'])))
+                else:
+                    cursor = db.execute("UPDATE channel_messages SET match_status=?,match_reason=?,match_candidates='[]',updated_at=? WHERE channel_id=? AND message_id=? AND tmdb_id IS NULL", (status, reason, now, str(ref['channel_id']), int(ref['message_id'])))
+                count += max(0, cursor.rowcount)
+            return count
+
     def get_title_tmdb_mapping(self, title: str) -> dict[str, Any] | None:
         with self._lock, self.connect() as db:
             row = db.execute("SELECT * FROM title_tmdb_mapping WHERE normalized_title=?", (normalize_search_name(title),)).fetchone()
@@ -451,7 +508,7 @@ class ChannelDatabase:
         with self._lock, self.connect() as db:
             cursor = db.execute(
                 "UPDATE channel_messages SET matched_title=?,matched_year=?,tmdb_id=?,media_type=?,poster_url=?,rating=?,match_status='matched',match_reason='',match_candidates='[]',manual_transfer_requested=0,updated_at=? WHERE channel_id=? AND message_id=?",
-                (str(matched.get("title") or matched.get("matched_title") or ""), str(matched.get("year") or matched.get("matched_year") or ""), int(matched["tmdb_id"]), matched["media_type"], str(matched.get("poster_url") or ""), matched.get("rating"), self.now(), str(channel_id), int(message_id)),
+                (str(matched.get("matched_title") or matched.get("title") or ""), str(matched.get("matched_year") or matched.get("year") or ""), int(matched["tmdb_id"]), matched["media_type"], str(matched.get("poster_url") or ""), matched.get("rating"), self.now(), str(channel_id), int(message_id)),
             )
         return cursor.rowcount > 0
 

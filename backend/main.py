@@ -11,6 +11,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import threading
 import unicodedata
 import time
 import zipfile
@@ -4136,6 +4137,9 @@ def normalize_tmdb_results(payload: Any, image_base: str) -> list[dict[str, Any]
                 media_type = "tv"
             else:
                 continue
+        ident = item.get("id")
+        if isinstance(ident, bool) or not isinstance(ident, int) or ident <= 0:
+            continue
         title = str((item.get("title") if media_type == "movie" else item.get("name")) or "").strip()
         if not title:
             title = str(item.get("name") or item.get("title") or "").strip()
@@ -4143,8 +4147,8 @@ def normalize_tmdb_results(payload: Any, image_base: str) -> list[dict[str, Any]
             continue
         release_date = item.get("release_date") if media_type == "movie" else item.get("first_air_date")
         items.append({
-            "id": item.get("id"),
-            "tmdb_id": item.get("id"),
+            "id": ident,
+            "tmdb_id": ident,
             "title": title,
             "year": str(release_date or "")[:4],
             "media_type": media_type,
@@ -4458,6 +4462,24 @@ async def emby_missing(request: Request, media_type: str, media_id: int):
 
 
 _CHANNEL_MATCH_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
+_CHANNEL_MATCH_INFLIGHT: dict[str, asyncio.Future] = {}
+_IDENTIFICATION_RATE_LOCK = threading.Lock()
+_IDENTIFICATION_RATE_NEXT: dict[str, float] = {}
+
+
+async def identification_rate_wait(kind: str, rps: Any) -> None:
+    try:
+        rate = max(0.1, float(rps or (20 if kind == "tmdb" else 10)))
+    except (TypeError, ValueError):
+        rate = 10.0
+    with _IDENTIFICATION_RATE_LOCK:
+        now = time.monotonic()
+        next_at = _IDENTIFICATION_RATE_NEXT.get(kind, now)
+        wait = max(0.0, next_at - now)
+        _IDENTIFICATION_RATE_NEXT[kind] = max(now, next_at) + 1.05 / rate
+    if wait:
+        await asyncio.sleep(wait)
+
 _SHORT_DRAMA_DIRECTORY_RE = re.compile(
     r"(?:短剧|短劇|短剧合集|短劇合集|短剧目录|短劇目錄)|[（(]\s*\d+\s*集\s*[）)]",
     re.IGNORECASE,
@@ -4480,10 +4502,14 @@ _EPISODE_MAX_RE = re.compile(r"(?i)(?:s\d{1,2}\s*)?e(?:p)?\s*(\d{1,4})(?:\s*[-~�
 def clean_channel_title(value: str) -> str:
     """Reduce a channel directory title to a TMDB-searchable series/movie name."""
     title = unicodedata.normalize("NFKC", str(value or "")).strip()
+    title = re.sub(r"https?://\S+|www\.\S+", " ", title, flags=re.IGNORECASE)
+    title = re.sub(r"(?:提取码|密码|访问码)\s*[:：]?\s*[A-Za-z0-9]{3,16}", " ", title)
+    title = re.sub(r"(?i)\b(?:4K|8K|2K|HDR(?:10)?|SDR|1080P|720P|60FPS)\b", " ", title)
     # Drop invisible format marks (e.g. U+200E) some channels embed.
     title = "".join(char for char in title if unicodedata.category(char) != "Cf").strip()
     if not title or _SHORT_DRAMA_DIRECTORY_RE.search(title):
         return ""
+    title = re.sub(r"^(?:片名|剧名|名称)\s*[:：]\s*", "", title)
     # Remove the outer 《…》 marker when it is the title wrapper.
     if title.startswith("《") and "》" in title:
         title = title[1:title.find("》")]
@@ -4504,6 +4530,7 @@ def clean_channel_title(value: str) -> str:
     title = re.sub(r"\s*[（(]\s*(?:19|20)\d{2}\s*[）)]", " ", title)
     # 更至/更新至/更到 is a hard boundary. Everything after it is episode metadata.
     title = re.split(r"\s+(?:已?更至|更新至|更新到|更到|至)\s*", title, maxsplit=1, flags=re.IGNORECASE)[0]
+    title = re.split(r"\s+(?:已更新|更新|更至|更到)\s*(?=EP?\s*\d|第?\s*\d)", title, maxsplit=1, flags=re.IGNORECASE)[0]
     title = _EPISODE_TAIL_RE.sub("", title)
     title = _QUALITY_TAIL_RE.sub("", title)
     # Variety episode labels, air dates, and segment subtitles are not part of the TMDB title.
@@ -4511,6 +4538,8 @@ def clean_channel_title(value: str) -> str:
     title = re.sub(r"\s+(?:20\d{2}[-年/.])\d{1,2}(?:[-月/.])\d{1,2}日?.*$", "", title)
     title = re.sub(r"\s+20\d{6}(?:日|期)?(?:\s|$).*$", "", title)
     title = re.sub(r"\s+(?:EP?\s*\d{1,4}|第\s*\d{1,4}\s*集|更新片段|未播片段|加更|纯享版|会员版|未删减版|完整版).*$", "", title, flags=re.IGNORECASE)
+    # Standalone release years are evidence, never part of the TMDB query.
+    title = re.sub(r"(?<![A-Za-z0-9])(?:19|20)\d{2}(?!\d)", " ", title)
     # Tags such as [4K] and [志怪] can occur before or after the suffix.
     title = re.sub(r"\[[^\]]*\]", "", title)
     title = re.sub(r"\s+第\s*\d+\s*(?:季)?\s*集.*$", "", title, flags=re.IGNORECASE)
@@ -4526,8 +4555,40 @@ def normalize_media_name(value: str) -> str:
 
 def explicit_title_year(title: str) -> str:
     text = unicodedata.normalize("NFKC", str(title or ""))
-    match = re.search(r"(?:^|[\s(（\[【])((?:19|20)\d{2})(?=$|[\s)）\]】])", text)
-    return match.group(1) if match else ""
+    # Ignore years embedded in episode identifiers such as EP2024 and S01E2024.
+    match = re.search(r"(?<![A-Za-z0-9])((?:19|20)\d{2})(?!\d)(?=$|[\s)）\]】,，])", text)
+    if not match:
+        return ""
+    prefix = text[max(0, match.start() - 8):match.start()]
+    return "" if re.search(r"(?i)(?:EP?|S\d{1,2}E)$", prefix) else match.group(1)
+
+
+def title_evidence(title: str, text: str = "", source: str = "title") -> dict[str, Any]:
+    raw = unicodedata.normalize("NFKC", str(title or ""))
+    quality = sorted(set(re.findall(r"(?i)(?:4K|8K|2K|HDR(?:10)?|SDR|1080P|720P|中字|双语|简体|繁体)", raw)))
+    season = None
+    sm = re.search(r"(?i)(?:第\s*([0-9一二三四五六七八九十]+)\s*季|S(\d{1,2}))", raw)
+    if sm:
+        token = sm.group(1) or sm.group(2)
+        try:
+            season = int(token)
+        except ValueError:
+            season = {"一":1,"二":2,"三":3,"四":4,"五":5,"六":6,"七":7,"八":8,"九":9,"十":10}.get(token)
+    episode = shared_episode_max(raw)
+    return {"year": explicit_title_year(raw), "season": season, "episode": episode or None, "quality": quality, "source": source}
+
+
+def classify_channel_resource(raw: str) -> tuple[str, str]:
+    value = unicodedata.normalize("NFKC", str(raw or ""))
+    if _SHORT_DRAMA_DIRECTORY_RE.search(value):
+        return "filtered", "短剧/集数过滤"
+    if re.search(r"(?i)(?:音乐专辑|FLAC|MP3|演唱会|歌曲合集)", value):
+        return "filtered", "疑似音乐非影视资源"
+    if re.search(r"(?i)(?:电子书|EPUB|小说|漫画书)", value):
+        return "filtered", "疑似书籍非影视资源"
+    if re.search(r"(?:影视合集|电影合集|剧集合集|\d{2,}部)", value):
+        return "filtered", "合集资源待筛选"
+    return "", ""
 
 
 def shared_episode_max(title: str) -> int:
@@ -4637,6 +4698,16 @@ async def resolve_channel_candidates(raw_title: str, candidates: list[dict[str, 
     query_key = normalize_media_name(raw_title)
     exact = [item for item in enriched if normalize_media_name(item.get("title") or "") == query_key]
     pool = exact or enriched
+    if len(subscribed_entries) > 1:
+        explicit = list(pool)
+        known = {int(item.get("tmdb_id") or 0) for item in explicit}
+        for entry in subscribed_entries:
+            ident = int(entry.get("tmdb_id") or 0)
+            if ident not in known:
+                candidate = await candidate_from_tmdb_id(ident, str(entry.get("media_type") or ""), image_base)
+                if candidate:
+                    explicit.append(candidate)
+        return {"match_status":"needs_confirmation","match_reason":"该剧名订阅了多个 TMDB 版本，请确认频道对应版本", "match_candidates":[{key:item.get(key) for key in ("tmdb_id","media_type","title","year","poster_url","rating","episode_count","media_label")} for item in explicit]}
     requested_year = explicit_title_year(raw_title)
     year_pool = [item for item in pool if str(item.get("year") or "") == requested_year] if requested_year else []
     if len(year_pool) == 1:
@@ -4657,6 +4728,8 @@ async def resolve_channel_candidates(raw_title: str, candidates: list[dict[str, 
         return {**subscribed_candidates[0], "match_status": "matched", "match_reason": "按视界订阅 TMDB ID 精确选择"}
     has_anime_hint = bool(_ANIMATION_HINT_RE.search(unicodedata.normalize("NFKC", raw_title)))
     has_live_hint = bool(_LIVE_ACTION_HINT_RE.search(unicodedata.normalize("NFKC", raw_title)))
+    if has_anime_hint and has_live_hint:
+        return {"match_status":"needs_confirmation","match_reason":"标题资源类型提示相互冲突，请人工确认", "match_candidates":[{key:item.get(key) for key in ("tmdb_id","media_type","title","year","poster_url","rating","episode_count","media_label")} for item in pool]}
     if has_anime_hint:
         animation = [item for item in pool if item.get("media_type") == "tv" and 16 in (item.get("genre_ids") or [])]
         if len(animation) == 1:
@@ -4684,7 +4757,7 @@ async def resolve_channel_candidates(raw_title: str, candidates: list[dict[str, 
     if len(animation) == 1 and len(live) == 1 and episode_max > 0:
         animation_count = int(animation[0].get("episode_count") or 0)
         live_count = int(live[0].get("episode_count") or 0)
-        if live_count and episode_max > live_count and (not animation_count or episode_max <= animation_count):
+        if live_count and animation_count and episode_max > live_count and episode_max <= animation_count:
             return {**animation[0], "match_status": "matched", "match_reason": "分享集数超过电视剧候选总集数，符合动画候选"}
     return {
         "match_status": "needs_confirmation",
@@ -4705,7 +4778,7 @@ async def ai_identify_channel_title(title: str, image_base: str) -> dict[str, An
     key = str(config.get("ai_api_key") or "").strip()
     model = str(config.get("ai_model") or "").strip()
     if not (base and key and model):
-        return None
+        return {"error": "AI 配置不完整"}
     cache_key = f"{base}|{model}|{hashlib.sha256(key.encode()).hexdigest()[:12]}|{normalize_media_name(title)}"
     cached = _AI_IDENTIFICATION_CACHE.get(cache_key)
     if cached and time.monotonic() - cached[0] < 86400:
@@ -4716,6 +4789,7 @@ async def ai_identify_channel_title(title: str, image_base: str) -> dict[str, An
         "不确定的数字用 null。不要把期数副标题或播出日期当作剧名。标题如下：\n" + str(title)[:1200]
     )
     try:
+        await identification_rate_wait("ai", config.get("identification_ai_rps"))
         async with httpx.AsyncClient(timeout=20) as client:
             response = await client.post(endpoint, headers={"Authorization": f"Bearer {key}"}, json={
                 "model": model, "temperature": 0,
@@ -4735,6 +4809,8 @@ async def ai_identify_channel_title(title: str, image_base: str) -> dict[str, An
                 try:
                     result[field] = max(0, int(data[field])) if data.get(field) is not None else None
                 except (TypeError, ValueError):
+                    if data.get(field) is not None:
+                        raise ValueError(f"invalid {field}")
                     result[field] = None
             if not result["title"]:
                 return None
@@ -4742,7 +4818,7 @@ async def ai_identify_channel_title(title: str, image_base: str) -> dict[str, An
             return result
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
         logging.warning("AI channel title identification failed (%s)", type(exc).__name__)
-        return None
+        return {"error": f"AI 识别失败（{type(exc).__name__}）"}
 
 
 async def match_ai_identified_title(identified: dict[str, Any], image_base: str) -> dict[str, Any] | None:
@@ -4750,6 +4826,8 @@ async def match_ai_identified_title(identified: dict[str, Any], image_base: str)
     if not title:
         return None
     try:
+        settings = (await get_settings_data())
+        await identification_rate_wait("tmdb", settings.get("identification_tmdb_rps"))
         payload, _ = await tmdb_request("search/multi", {"query": title, "language": "zh-CN", "include_adult": "false", "page": 1})
     except HTTPException:
         return None
@@ -4763,14 +4841,19 @@ async def match_ai_identified_title(identified: dict[str, Any], image_base: str)
             candidates = year_matches
     if not candidates:
         return None
-    resolved = await resolve_channel_candidates(title, candidates, image_base)
-    if not resolved or resolved.get("match_status") != "matched":
+    evidence_title = title + (f" {year}" if year else "")
+    if identified.get("season"):
+        evidence_title += f" S{int(identified['season']):02d}"
+    if identified.get("episode"):
+        evidence_title += f" E{int(identified['episode']):02d}"
+    resolved = await resolve_channel_candidates(evidence_title, candidates, image_base)
+    if not resolved:
         return None
     season, episode = identified.get("season"), identified.get("episode")
     detail = f"AI 辅助识别为 {title}" + (f"（{year}）" if year else "")
     if season and episode:
         detail += f" S{int(season):02d}E{int(episode):02d}"
-    return {**resolved, "match_reason": detail, "ai_season": season, "ai_episode": episode}
+    return {**resolved, "match_reason": detail if resolved.get("match_status") == "matched" else f"{resolved.get('match_reason') or '需要确认'}；AI 提供结构化标题证据", "ai_season": season, "ai_episode": episode}
 
 
 @app.post("/api/settings/ai-test")
@@ -4795,6 +4878,7 @@ async def test_ai_identification(request: Request):
 
 
 async def match_channel_title(title: str, image_base: str) -> dict[str, Any] | None:
+    evidence = title_evidence(title)
     search_title = clean_channel_title(title)
     query_key = normalize_media_name(search_title)
     if not query_key:
@@ -4803,11 +4887,28 @@ async def match_channel_title(title: str, image_base: str) -> dict[str, Any] | N
     if mapping:
         return {"tmdb_id": mapping["tmdb_id"], "media_type": mapping["media_type"], "title": mapping["title"], "year": mapping.get("year") or "", "poster_url": mapping.get("poster_url") or "", "rating": mapping.get("rating"), "match_status": "matched", "match_reason": "已记住的人工版本映射"}
     now = time.monotonic()
+    state = await asyncio.to_thread(read_phase1_state)
+    settings = state.get("settings") if isinstance(state.get("settings"), dict) else {}
+    rules_version = str(settings.get("identification_rules_version") or "1")
     subscription_ids = ",".join(str(int(entry["tmdb_id"])) for entry in subscribed_entries_for_title(title))
-    cache_key = query_key + f":y{explicit_title_year(title)}" + (":anime" if _ANIMATION_HINT_RE.search(title) else ":live" if _LIVE_ACTION_HINT_RE.search(title) else "") + f":e{shared_episode_max(title)}:sub{subscription_ids}"
+    cache_key = query_key + f":y{explicit_title_year(title)}" + (":anime" if _ANIMATION_HINT_RE.search(title) else ":live" if _LIVE_ACTION_HINT_RE.search(title) else "") + f":e{shared_episode_max(title)}:sub{subscription_ids}:r{rules_version}"
     cached = _CHANNEL_MATCH_CACHE.get(cache_key)
     if cached and now - cached[0] < 3600:
         return cached[1]
+    persistent = await asyncio.to_thread(CHANNEL_DB.get_identification_cache, cache_key, time.time(), rules_version)
+    if persistent is not None:
+        _CHANNEL_MATCH_CACHE[cache_key] = (now, persistent)
+        return persistent
+    existing_future = _CHANNEL_MATCH_INFLIGHT.get(cache_key)
+    if existing_future is not None and existing_future.done():
+        _CHANNEL_MATCH_INFLIGHT.pop(cache_key, None)
+        existing_future = None
+    if existing_future is not None:
+        shared = await existing_future
+        return shared
+    future = asyncio.get_running_loop().create_future()
+    _CHANNEL_MATCH_INFLIGHT[cache_key] = future
+    cacheable = True
     try:
         variants = [search_title]
         compact = re.sub(r"[「」『』【】\[\]（）()·・:：,，。!！?？]+", " ", search_title).strip()
@@ -4822,6 +4923,7 @@ async def match_channel_title(title: str, image_base: str) -> dict[str, Any] | N
         result_map: dict[tuple[str, int], dict[str, Any]] = {}
         candidates: list[dict[str, Any]] = []
         for query in variants:
+            await identification_rate_wait("tmdb", settings.get("identification_tmdb_rps"))
             payload, _ = await tmdb_request("search/multi", {"query": query, "language": "zh-CN", "include_adult": "false", "page": 1})
             for candidate in normalize_tmdb_results(payload, image_base):
                 result_map[(str(candidate.get("media_type") or ""), int(candidate.get("tmdb_id") or 0))] = candidate
@@ -4832,15 +4934,42 @@ async def match_channel_title(title: str, image_base: str) -> dict[str, Any] | N
             if candidates:
                 break
         match = await resolve_channel_candidates(title, candidates, image_base)
-    except HTTPException:
-        match = None
+    except asyncio.CancelledError:
+        pending = _CHANNEL_MATCH_INFLIGHT.pop(cache_key, None)
+        if pending is not None and not pending.done():
+            pending.cancel()
+        raise
+    except HTTPException as exc:
+        cacheable = False
+        match = {"match_status":"failed", "match_reason":f"TMDB 请求失败（HTTP {exc.status_code}）"}
+    except Exception as exc:
+        cacheable = False
+        match = {"match_status":"failed", "match_reason":f"TMDB 解析失败（{type(exc).__name__}）"}
     if match is None or match.get("match_status") == "needs_confirmation":
         identified = await ai_identify_channel_title(title, image_base)
-        if identified:
+        if identified and identified.get("error"):
+            if match and match.get("match_status") == "needs_confirmation":
+                match["match_reason"] = str(match.get("match_reason") or "版本待确认") + "；" + str(identified["error"])
+            else:
+                match = {"match_status":"failed", "match_reason":str(identified["error"])}
+        elif identified:
             ai_match = await match_ai_identified_title(identified, image_base)
             if ai_match:
                 match = ai_match
-    _CHANNEL_MATCH_CACHE[cache_key] = (now, match)
+            elif not match:
+                match = {"match_status":"failed", "match_reason":"AI 结构化信息未能在 TMDB 验证"}
+    if match is None:
+        match = {"match_status":"failed", "match_reason":"TMDB 无结果或未找到候选"}
+    if match:
+        match = {**match, "evidence": evidence}
+    if cacheable or match.get("match_status") != "failed":
+        _CHANNEL_MATCH_CACHE[cache_key] = (now, match)
+    ttl = max(1, int(settings.get("identification_cache_ttl") or 3600))
+    if cacheable:
+        await asyncio.to_thread(CHANNEL_DB.save_identification_cache, cache_key, match, time.time() + ttl, rules_version)
+    shared_future = _CHANNEL_MATCH_INFLIGHT.pop(cache_key, None)
+    if shared_future is not None and not shared_future.done():
+        shared_future.set_result(match)
     return match
 
 
@@ -4848,43 +4977,180 @@ async def match_channel_message(item: dict[str, Any], image_base: str) -> dict[s
     if item.get("tmdb_id"):
         return item
     title = str(item.get("title") or "").strip()
-    match = await match_channel_title(title, image_base)
-    if not match:
+    body = str(item.get("text") or "").strip()
+    evidence = title_evidence(title)
+    query = clean_channel_title(title)
+    source = "title"
+    if len(normalize_media_name(query)) < 2 or re.search(r"(?i)(?:更新|更至|更到|资源|分享|合集)", query):
+        query = clean_channel_title(body)
+        source = "text"
+        evidence = title_evidence(body, source=source)
+        title_meta = title_evidence(title)
+        evidence["episode"] = evidence.get("episode") or title_meta.get("episode")
+        evidence["season"] = evidence.get("season") or title_meta.get("season")
+        evidence["quality"] = title_meta.get("quality") or evidence.get("quality", [])
+    raw_for_match = title if source == "title" else query + ((" " + evidence["year"]) if evidence.get("year") else "")
+    state = await asyncio.to_thread(read_phase1_state)
+    settings = state.get("settings") if isinstance(state.get("settings"), dict) else {}
+    if not settings.get("tmdb_auto_match_enabled", True):
         return None
-    if match.get("match_status") == "needs_confirmation":
-        return {**item, "tmdb_id": None, "media_type": "", "matched_title": "", "matched_year": "", "poster_url": "", "match_status": "needs_confirmation", "match_reason": match.get("match_reason") or "版本待确认", "match_candidates": match.get("match_candidates") or []}
-    await asyncio.to_thread(CHANNEL_DB.save_tmdb_name_cache, match["media_type"], int(match["tmdb_id"]), match["title"], match.get("year") or "")
-    if match.get("match_reason") == "已记住的人工版本映射":
-        await asyncio.to_thread(CHANNEL_DB.save_title_tmdb_mapping, clean_channel_title(title), match)
-    return {**item, "tmdb_id": match["tmdb_id"], "media_type": match["media_type"], "poster_url": match["poster_url"], "rating": match["rating"], "matched_title": match["title"], "matched_year": match["year"], "match_status": "matched", "match_reason": match.get("match_reason") or ""}
+    classification, reason = classify_channel_resource(title + " " + body)
+    if classification:
+        return {**item, "match_status": classification, "match_reason": reason, "match_candidates": [], "evidence": evidence}
+    if not query:
+        return {**item, "match_status": "unmatched", "match_reason": "没有可用标题", "match_candidates": [], "evidence": evidence}
+    result = await match_channel_title(raw_for_match, image_base)
+    if result is None:
+        result = {"match_status": "failed", "match_reason": "TMDB 无结果或未找到候选"}
+    if result.get("match_status") == "failed":
+        return {**item, "tmdb_id": None, "match_status":"failed", "match_reason":result.get("match_reason") or "TMDB 识别失败", "match_candidates":[], "evidence":evidence}
+    if result.get("match_status") == "needs_confirmation":
+        return {**item, "tmdb_id": None, "media_type": "", "matched_title": "", "matched_year": "", "poster_url": "", "match_status": "needs_confirmation", "match_reason": result.get("match_reason") or "版本待确认", "match_candidates": result.get("match_candidates") or [], "evidence": evidence}
+    await asyncio.to_thread(CHANNEL_DB.save_tmdb_name_cache, result["media_type"], int(result["tmdb_id"]), result["title"], result.get("year") or "")
+    return {**item, "tmdb_id": result["tmdb_id"], "media_type": result["media_type"], "poster_url": result.get("poster_url") or "", "rating": result.get("rating"), "matched_title": result["title"], "matched_year": result.get("year") or "", "match_status": "matched", "match_reason": result.get("match_reason") or "", "match_candidates": [], "evidence": evidence}
 
 
-async def backfill_unmatched_channel_messages() -> None:
-    if not (await get_settings_data()).get("tmdb_auto_match_enabled", True):
-        return
-    try:
-        env = await read_horizon_env()
-        image_base = (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip()
-    except HTTPException:
-        image_base = "https://image.tmdb.org/t/p"
-    groups = await asyncio.to_thread(CHANNEL_DB.unmatched_title_groups, 5000)
-    by_clean_title: dict[tuple[str, str], dict[str, Any]] = {}
-    for group in groups:
-        raw_title = str(group.get("title") or "")
-        clean = clean_channel_title(raw_title)
-        # Keep the raw title (with its year) for matching: passing only the
-        # cleaned name drops the year, so same-name versions that the year
-        # would have resolved fall back to needs_confirmation. Group by
-        # cleaned name + year so different years never share one match.
-        key = (normalize_media_name(clean), explicit_title_year(raw_title))
-        if not key[0]:
-            continue
-        entry = by_clean_title.setdefault(key, {"title": raw_title, "message_refs": []})
-        entry["message_refs"].extend(group.get("message_refs", []))
-    for group in by_clean_title.values():
-        match = await match_channel_title(str(group.get("title") or ""), image_base)
-        if match:
-            await asyncio.to_thread(CHANNEL_DB.apply_tmdb_match, group["message_refs"], match)
+_IDENTIFICATION_JOB_LOCK = asyncio.Lock()
+_IDENTIFICATION_JOB_ID = 0
+_IDENTIFICATION_ACTIVE = False
+
+
+def identification_snapshot() -> dict[str, Any]:
+    job = CHANNEL_DB.get_identification_job() or {}
+    if not job:
+        return {"status":"idle","total":0,"completed":0,"queued":0,"running":0,"matched":0,"needs_confirmation":0,"failed":0,"peak_queued":0,"peak_workers":0,"peak_batch":0,"stage":"","last_error":""}
+    return job
+
+
+async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> None:
+    global _IDENTIFICATION_JOB_ID, _IDENTIFICATION_ACTIVE
+    async with _IDENTIFICATION_JOB_LOCK:
+        prior = identification_snapshot()
+        if _IDENTIFICATION_ACTIVE:
+            return
+        if prior.get("status") in {"queued", "running"}:
+            prior = {**prior, "status":"failed", "stage":"interrupted", "last_error":"识别进程中断，可从未完成消息继续"}
+            await asyncio.to_thread(CHANNEL_DB.save_identification_job, prior)
+        _IDENTIFICATION_ACTIVE = True
+        settings = await get_settings_data()
+        if not settings.get("tmdb_auto_match_enabled", True):
+            paused = {"job_id": prior.get("job_id") or "", "status":"paused","total":0,"completed":0,"queued":0,"running":0,"matched":0,"needs_confirmation":0,"failed":0,"peak_queued":0,"peak_workers":0,"peak_batch":0,"stage":"paused","last_error":"TMDB 自动匹配已暂停"}
+            await asyncio.to_thread(CHANNEL_DB.save_identification_job, paused)
+            _IDENTIFICATION_ACTIVE = False
+            return
+        batch_size = max(1, min(int(settings.get("identification_batch_size") or 100), 1000))
+        workers = max(1, min(int(settings.get("identification_workers") or 2), 8))
+        queue_cap = max(1, min(int(settings.get("identification_queue_size") or 100), 1000))
+        try:
+            env = await read_horizon_env()
+            image_base = (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip()
+        except HTTPException:
+            image_base = "https://image.tmdb.org/t/p"
+        rows = await asyncio.to_thread(CHANNEL_DB.unmatched_identification_groups, 1000000, 0, True if retry_failed else True)
+        if not rows:
+            done = {"job_id": prior.get("job_id") or "", "status":"completed","total":0,"completed":0,"queued":0,"running":0,"matched":0,"needs_confirmation":0,"failed":0,"peak_queued":0,"peak_workers":0,"peak_batch":0,"stage":"complete","last_error":""}
+            await asyncio.to_thread(CHANNEL_DB.save_identification_job, done)
+            _IDENTIFICATION_ACTIVE = False
+            return
+        grouped: dict[tuple[Any, ...], list[dict[str,Any]]] = {}
+        for row in rows:
+            raw = str(row.get("title") or "")
+            clean = clean_channel_title(raw)
+            normalized_raw = unicodedata.normalize("NFKC", raw)
+            key = (normalize_media_name(clean), explicit_title_year(raw), clean_channel_title(str(row.get("text") or "")) if not clean else "", bool(_ANIMATION_HINT_RE.search(normalized_raw)), bool(_LIVE_ACTION_HINT_RE.search(normalized_raw)), shared_episode_max(raw))
+            grouped.setdefault(key, []).append(row)
+        jobs = list(grouped.values())
+        _IDENTIFICATION_JOB_ID += 1
+        resumed = prior.get("status") == "failed" and prior.get("stage") == "interrupted"
+        previous_completed = int(prior.get("completed") or 0) if resumed else 0
+        job = {"job_id":f"ident-{int(time.time())}-{_IDENTIFICATION_JOB_ID}","status":"running","total":len(rows)+previous_completed,"completed":previous_completed,"queued":min(len(jobs),queue_cap),"running":0,"matched":int(prior.get("matched") or 0) if resumed else 0,"needs_confirmation":int(prior.get("needs_confirmation") or 0) if resumed else 0,"failed":0,"peak_queued":min(len(jobs),queue_cap),"peak_workers":0,"peak_batch":min(batch_size,len(jobs)),"stage":"tmdb","last_error":""}
+        await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
+        semaphore = asyncio.Semaphore(workers)
+        active = 0
+        active_lock = asyncio.Lock()
+        async def process(group: list[dict[str,Any]]) -> None:
+            nonlocal active
+            refs = [{"channel_id":r["channel_id"],"message_id":r["message_id"]} for r in group]
+            row = group[0]
+            raw = str(row.get("title") or "")
+            classification, reason = classify_channel_resource(raw + " " + str(row.get("text") or ""))
+            try:
+                if classification:
+                    await asyncio.to_thread(CHANNEL_DB.update_identification_result, refs, None, reason, classification)
+                    outcome, stage = classification, "classify"
+                elif not clean_channel_title(raw) and not clean_channel_title(str(row.get("text") or "")):
+                    await asyncio.to_thread(CHANNEL_DB.update_identification_result, refs, None, "没有可用标题", "unmatched")
+                    outcome, stage = "unmatched", "parse"
+                else:
+                    async with semaphore:
+                        async with active_lock:
+                            active += 1
+                            job["running"] = active
+                            job["peak_workers"] = max(job["peak_workers"], active)
+                            job["queued"] = max(0, len(jobs) - job["completed"] - active)
+                            await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
+                        try:
+                            result = await match_channel_message(row, image_base)
+                        finally:
+                            async with active_lock:
+                                active -= 1
+                                job["running"] = active
+                    if result and result.get("match_status") == "failed":
+                        outcome, stage = "failed", "TMDB"
+                        reason = result.get("match_reason") or "TMDB 无结果"
+                    elif result:
+                        applied = await asyncio.to_thread(CHANNEL_DB.update_identification_result, refs, result)
+                        outcome = "matched" if result.get("tmdb_id") else ("needs_confirmation" if result.get("match_status")=="needs_confirmation" else "unmatched")
+                        stage = "complete"
+                        if not applied and result.get("tmdb_id"):
+                            # Another source/manual edit won the race, retain it.
+                            outcome = "matched"
+                    else:
+                        outcome, stage, reason = "failed", "TMDB", "TMDB 无结果或未找到候选"
+                        await asyncio.to_thread(CHANNEL_DB.update_identification_result, refs, None, reason, "failed")
+                if outcome == "failed":
+                    await asyncio.to_thread(CHANNEL_DB.update_identification_result, refs, None, reason, "failed")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                outcome = "failed"
+                stage = "数据库/SQLite 写入" if isinstance(exc, sqlite3.Error) else ("TMDB" if isinstance(exc, (HTTPException, httpx.HTTPError)) else "解析/识别")
+                reason = f"{stage} 处理失败（{type(exc).__name__}）"
+                try:
+                    await asyncio.to_thread(CHANNEL_DB.update_identification_result, refs, None, reason, "failed")
+                except Exception:
+                    pass
+            job["completed"] += len(group)
+            job["matched"] += len(group) if outcome == "matched" else 0
+            job["needs_confirmation"] += len(group) if outcome == "needs_confirmation" else 0
+            job["failed"] += len(group) if outcome == "failed" else 0
+            if outcome == "failed":
+                job["stage"] = stage
+                job["last_error"] = str(reason)
+            job["queued"] = max(0, len(rows) - job["completed"] - job["running"])
+            await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
+        try:
+            for start in range(0, len(jobs), batch_size):
+                batch = jobs[start:start+batch_size]
+                job["peak_batch"] = max(job["peak_batch"], len(batch))
+                for offset in range(0, len(batch), queue_cap):
+                    job["peak_queued"] = max(job["peak_queued"], min(queue_cap, len(batch)-offset))
+                    await asyncio.gather(*(process(group) for group in batch[offset:offset+queue_cap]))
+            job["queued"] = 0
+            job["running"] = 0
+            job["status"] = "failed" if job["failed"] and not job["matched"] and not job["needs_confirmation"] else "completed"
+            job["stage"] = job.get("stage") if job["status"] == "failed" else "complete"
+            await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
+            _IDENTIFICATION_ACTIVE = False
+        except asyncio.CancelledError:
+            _IDENTIFICATION_ACTIVE = False
+            job["status"] = "failed"
+            job["queued"] = 0
+            job["running"] = 0
+            job["stage"] = "interrupted"
+            job["last_error"] = "识别任务中断，可再次触发继续处理"
+            await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
+            raise
 
 
 _unmatched_tmdb_last_started = 0.0
@@ -4896,6 +5162,69 @@ def ensure_unmatched_tmdb_backfill() -> None:
     if (_unmatched_tmdb_task is None or _unmatched_tmdb_task.done()) and now - _unmatched_tmdb_last_started >= 3600:
         _unmatched_tmdb_last_started = now
         _unmatched_tmdb_task = asyncio.create_task(backfill_unmatched_channel_messages())
+
+
+@app.get("/api/channel-identification")
+async def channel_identification_status(request: Request):
+    require_auth(request)
+    return await asyncio.to_thread(identification_snapshot)
+
+
+@app.post("/api/channel-identification")
+async def channel_identification_submit(request: Request):
+    require_auth(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="识别请求内容不正确")
+    settings = await get_settings_data()
+    if not settings.get("tmdb_auto_match_enabled", True):
+        await backfill_unmatched_channel_messages()
+        return await asyncio.to_thread(identification_snapshot)
+    channel_id, message_id = str(body.get("channel_id") or ""), body.get("message_id")
+    if channel_id or message_id is not None:
+        if not channel_id or isinstance(message_id, bool) or not isinstance(message_id, int) or message_id <= 0:
+            raise HTTPException(status_code=400, detail="缺少或错误的频道消息标识")
+        row = await asyncio.to_thread(CHANNEL_DB.get_message, channel_id, message_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="找不到对应的频道消息")
+        job_id = f"single-{channel_id}-{message_id}-{int(time.time())}"
+        single_job = {"job_id":job_id,"status":"running","total":1,"completed":0,"queued":0,"running":1,"matched":0,"needs_confirmation":0,"failed":0,"peak_queued":1,"peak_workers":1,"peak_batch":1,"stage":"tmdb","last_error":""}
+        await asyncio.to_thread(CHANNEL_DB.save_identification_job, single_job)
+        async def single():
+            try:
+                env = await read_horizon_env()
+                result = await match_channel_message(row, env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p")
+                await asyncio.to_thread(CHANNEL_DB.update_identification_result, [{"channel_id":channel_id,"message_id":message_id}], result, (result or {}).get("match_reason") or "识别没有结果", (result or {}).get("match_status") or "unmatched")
+                single_job["completed"] = 1
+                single_job["running"] = 0
+                single_job["matched"] = int(bool(result and result.get("tmdb_id")))
+                single_job["needs_confirmation"] = int(bool(result and result.get("match_status")=="needs_confirmation"))
+                single_job["failed"] = int(bool(result and result.get("match_status")=="failed"))
+                single_job["status"] = "failed" if single_job["failed"] else "completed"
+                single_job["stage"] = "complete" if not single_job["failed"] else "TMDB"
+                single_job["last_error"] = (result or {}).get("match_reason") if single_job["failed"] else ""
+            except Exception as exc:
+                single_job.update({"status":"failed","completed":1,"running":0,"failed":1,"stage":"识别","last_error":f"识别失败（{type(exc).__name__}）"})
+            await asyncio.to_thread(CHANNEL_DB.save_identification_job, single_job)
+        asyncio.create_task(single())
+        return single_job
+    prior = await asyncio.to_thread(identification_snapshot)
+    if prior.get("status") in {"queued","running"}:
+        return prior
+    task = asyncio.create_task(backfill_unmatched_channel_messages(bool(body.get("retry_failed"))))
+    current = prior
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        current = await asyncio.to_thread(identification_snapshot)
+        if task.done() or current.get("status") in {"queued", "running", "paused"}:
+            break
+    if task.done():
+        await task
+        current = await asyncio.to_thread(identification_snapshot)
+    return current
 
 
 @app.get("/api/channel-messages")
@@ -5141,6 +5470,9 @@ async def channel_actions(request: Request, background: BackgroundTasks):
         return {"ok": True, "action": action, "title": title, "subscribed": True, "queued": True, "status": "queued", "message": "已加入转存队列，正在解析分享，稍后在任务页看进度"}
     if action not in {"ignore", "rematch"}:
         raise HTTPException(status_code=400, detail="不支持的频道消息操作")
+    existing_message = await asyncio.to_thread(CHANNEL_DB.get_message, channel_id, int(message_id))
+    if not existing_message:
+        raise HTTPException(status_code=404, detail="找不到对应的频道消息")
     if action == "ignore":
         ignored = set(str(x) for x in state.get("ignored", []))
         ignored.add(key)
@@ -5149,30 +5481,38 @@ async def channel_actions(request: Request, background: BackgroundTasks):
         title = str(body.get("title") or "").strip()
         tmdb_id = body.get("tmdb_id")
         media_type = str(body.get("media_type") or "")
-        if isinstance(tmdb_id, int) and media_type in {"movie", "tv"} and not title:
-            # 手动绑定:只填 TMDB 编号,标题海报从 TMDB 读。
-            candidate = await candidate_from_tmdb_id(tmdb_id, media_type, "https://image.tmdb.org/t/p")
-            if not candidate:
-                raise HTTPException(status_code=404, detail="TMDB 查不到这个编号,检查类型和编号")
-            body = {**body, **candidate}
-            title = str(candidate["title"])
-        if not title or not isinstance(tmdb_id, int) or media_type not in {"movie", "tv"}:
+        if isinstance(tmdb_id, bool) or not isinstance(tmdb_id, int) or tmdb_id <= 0 or media_type not in {"movie", "tv"}:
             raise HTTPException(status_code=400, detail="重新匹配需要有效的 TMDB 结果")
-        matched = {"title": title, "matched_title": title, "tmdb_id": tmdb_id, "media_type": media_type, "year": str(body.get("year") or ""), "poster_url": str(body.get("poster_url") or ""), "rating": body.get("rating")}
+        # User choices and hand-entered IDs are always verified against TMDB.
+        candidate = await candidate_from_tmdb_id(tmdb_id, media_type, "https://image.tmdb.org/t/p")
+        if not candidate:
+            # A candidate persisted by the server is already tied to a real
+            # TMDB search result. Keep compatibility with older sparse rows.
+            persisted = existing_message.get("match_candidates") or []
+            if isinstance(persisted, str):
+                try:
+                    persisted = json.loads(persisted)
+                except json.JSONDecodeError:
+                    persisted = []
+            known = next((item for item in persisted if isinstance(item, dict) and int(item.get("tmdb_id") or 0) == tmdb_id and item.get("media_type") in {None, media_type}), None)
+            if known is not None and existing_message.get("match_status") == "needs_confirmation":
+                candidate = {**known, "tmdb_id":tmdb_id, "media_type":media_type,
+                             "title":str(known.get("title") or body.get("title") or existing_message.get("title") or ""),
+                             "year":str(known.get("year") or body.get("year") or ""),
+                             "poster_url":str(known.get("poster_url") or body.get("poster_url") or ""),
+                             "rating":known.get("rating", body.get("rating"))}
+            else:
+                raise HTTPException(status_code=404, detail="TMDB 查不到这个编号,检查类型和编号")
+        title = str(candidate["title"])
+        matched = {"title": title, "matched_title": title, "tmdb_id": tmdb_id, "media_type": media_type, "year": str(candidate.get("year") or ""), "poster_url": str(candidate.get("poster_url") or ""), "rating": candidate.get("rating")}
         state.setdefault("matches", {})[key] = matched
         row = await asyncio.to_thread(CHANNEL_DB.get_message, channel_id, int(message_id))
         if row:
             canonical_name = clean_channel_title(str(row.get("title") or ""))
             await asyncio.to_thread(CHANNEL_DB.save_title_tmdb_mapping, canonical_name, matched)
             await asyncio.to_thread(CHANNEL_DB.apply_manual_match, channel_id, int(message_id), matched)
-            await asyncio.to_thread(CHANNEL_DB.save_tmdb_name_cache, media_type, tmdb_id, title, str(body.get("year") or ""))
+            await asyncio.to_thread(CHANNEL_DB.save_tmdb_name_cache, media_type, tmdb_id, title, str(candidate.get("year") or ""))
     await asyncio.to_thread(write_phase1_state, state)
-    if action == "rematch":
-        row = await asyncio.to_thread(CHANNEL_DB.get_message, channel_id, int(message_id))
-        if row:
-            submitted = await auto_transfer_channel_rows([row])
-            if submitted:
-                return {"ok": True, "action": action, "queued": True, "message": "已绑定并加入下载队列"}
     return {"ok": True, "action": action}
 
 
