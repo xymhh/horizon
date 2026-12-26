@@ -493,8 +493,14 @@ class ChannelDatabase:
             keys = (str(ref['channel_id']), int(ref['message_id']))
             db.execute('''INSERT INTO ai_refs(channel_id,message_id,name,title,year,episode,original,priority,created,job_id)
                 VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(channel_id,message_id) DO UPDATE SET
-                priority=MIN(priority,excluded.priority),job_id=COALESCE(NULLIF(excluded.job_id,''),job_id)
-                WHERE outcome='' ''', (*keys, name, title, year, ref.get('episode'), json.dumps(original, ensure_ascii=False),
+                name=excluded.name,title=excluded.title,year=excluded.year,episode=excluded.episode,
+                original=excluded.original,priority=MIN(priority,excluded.priority),
+                created=MIN(created,excluded.created),job_id=COALESCE(NULLIF(excluded.job_id,''),job_id),
+                attempts=CASE WHEN name!=excluded.name OR title!=excluded.title OR year!=excluded.year
+                    OR episode IS NOT excluded.episode OR original!=excluded.original THEN 0 ELSE attempts END,
+                slot=CASE WHEN name!=excluded.name OR title!=excluded.title OR year!=excluded.year
+                    OR episode IS NOT excluded.episode OR original!=excluded.original THEN NULL ELSE slot END,
+                blocked=0 WHERE outcome='' ''', (*keys, name, title, year, ref.get('episode'), json.dumps(original, ensure_ascii=False),
                                        priority, created, job_id))
             candidates = original.get('match_candidates') or []
             db.execute("""UPDATE channel_messages SET match_status=CASE WHEN match_status='needs_confirmation'
@@ -531,6 +537,14 @@ class ChannelDatabase:
             return [dict(row) for row in db.execute('''SELECT a.*,m.tmdb_id,m.match_status,m.link_status
                 FROM ai_refs a LEFT JOIN channel_messages m USING(channel_id,message_id)
                 WHERE a.name=? AND a.outcome='' LIMIT 100''', (name,))]
+
+    def ai_ref_matches(self, channel_id, message_id, name, title, year, episode):
+        with self._lock, self.connect() as db:
+            row = db.execute('''SELECT name,title,year,episode,outcome,blocked FROM ai_refs
+                                WHERE channel_id=? AND message_id=?''', (channel_id, message_id)).fetchone()
+        return bool(row and (not row['outcome'] or row['blocked']) and
+                    (row['name'], row['title'], row['year'] or '', row['episode']) ==
+                    (name, title, year or '', episode))
 
     def ai_ref_status(self, channel_id, message_id):
         with self._lock, self.connect() as db:

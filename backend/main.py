@@ -2430,8 +2430,12 @@ async def match_synced_channel_message(item: dict[str, Any], existing: dict[str,
 async def store_synced_message(channel_id, item, image_base, live):
     mid = int(item.get('id') or 0)
     existing = await asyncio.to_thread(CHANNEL_DB.get_message, channel_id, mid)
-    if existing and not existing['tmdb_id'] and await asyncio.to_thread(CHANNEL_DB.ai_ref_status, channel_id, mid):
-        return
+    if existing and not existing['tmdb_id']:
+        raw, evidence = channel_message_input(item)
+        clean = clean_channel_title(raw).partition('\n')[0][:240]
+        identity = (normalize_media_name(clean), clean, explicit_title_year(raw), evidence['episode'])
+        if await asyncio.to_thread(CHANNEL_DB.ai_ref_matches, channel_id, mid, *identity):
+            return
     matched = await match_synced_channel_message({**item, '_live': live}, existing, image_base)
     record = db_item_from_match(item, matched)
     if matched and matched.get('_ai_ticket'):
@@ -4857,7 +4861,9 @@ def ai_usage_snapshot(settings: dict | None = None) -> dict:
 
 def ai_ticket(raw, original, priority):
     title = clean_channel_title(raw).partition('\n')[0][:240]
-    return (normalize_media_name(title), title, explicit_title_year(raw), original, priority, channel_ai.now())
+    year = explicit_title_year(raw)
+    evidence = {**original, 'ai_source_title': title, 'ai_source_year': year}
+    return (normalize_media_name(title), title, year, evidence, priority, channel_ai.now())
 
 
 async def apply_ai_answer(name, hint, image_base):
@@ -4881,6 +4887,10 @@ async def apply_ai_answer(name, hint, image_base):
                     verified[key] = await verify_ai_hint(hint, original, raw, image_base)
             result = apply_episode_evidence(verified[key], ref['episode'])
             outcome = result['match_status']
+            if hint.get('exhausted') and outcome in {'unmatched', 'failed'}:
+                result = {**result, 'match_status': 'failed',
+                          'match_reason': hint.get('error') or 'AI 重试次数已用完，当前标题仍无可用 TMDB 匹配'}
+                outcome = 'failed'
             if outcome == 'failed' and ref['match_status'] == 'needs_confirmation':
                 # Keep the previously verified candidates, even if rules now find nothing.
                 await asyncio.to_thread(CHANNEL_DB.update_identification_result, [ref], None, '', 'needs_confirmation',

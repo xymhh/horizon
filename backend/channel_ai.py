@@ -127,6 +127,9 @@ def cache_key(endpoint, model, name):
 
 
 def gate(cfg, state, usage):
+    if cfg.get('ai_identification_enabled') and not all(str(cfg.get(key) or '').strip()
+            for key in ('ai_api_base_url', 'ai_model', 'ai_api_key')):
+        return 'AI 配置不完整，待补齐地址、模型或密钥后自动重试', 60
     if not cfg.get('ai_identification_enabled') or not cfg.get('tmdb_auto_match_enabled', True):
         return 'AI 或 TMDB 自动识别已暂停', 60
     if not cfg['ai_daily_request_budget']:
@@ -183,7 +186,8 @@ class TitleRecognizer:
             base, model, key = (str(cfg.get(k) or '').strip() for k in ('ai_api_base_url', 'ai_model', 'ai_api_key'))
             base = base.rstrip('/')
             if not base or not model or not key:
-                return {n: {'error': 'AI 配置不完整'} for n in titles}, 0
+                reason = 'AI 配置不完整，待补齐地址、模型或密钥后自动重试'
+                return {n: {'error': reason, 'deferred': True} for n in titles}, 60
             endpoint = base if base.endswith('/chat/completions') else f'{base}/chat/completions'
             keys = {n: cache_key(endpoint, model, n) for n in titles}
             hits = {} if probe else await asyncio.to_thread(self._cached, keys)
@@ -286,7 +290,7 @@ class TitleRecognizer:
             answers, delay = await self.dispatch(window, attempts, clean, slots=slots)
             for n, answer in answers.items():
                 if answer.get('deferred'):
-                    if '预算' in answer['error'] or '暂停' in answer['error']:
+                    if any(word in answer['error'] for word in ('预算', '暂停', '配置不完整', '停用')):
                         return results | dict.fromkeys(pending, answer) | answers
                 elif answer.get('retryable') and not answer.get('exhausted'):
                     attempts[n] += 1

@@ -10,7 +10,7 @@ import pytest
 
 from backend import channel_ai, main
 from backend.test_channel_identification_spec import (
-    IMAGE, JOB, NAME, REF, ai_inputs, client, local_api, matched, ok, remote, reopen, row, scan, seed, version,
+    IMAGE, JOB, NAME, REF, ai_inputs, client, local_api, matched, ok, remote, reopen, row, scan, seed, version, tv,
 )
 
 
@@ -22,8 +22,15 @@ def offline(remote, **settings):
         assert request.url.host == 'ai.invalid'
         payload = json.loads(request.content)
         remote.ai_requests.append((payload, channel_ai.now()))
-        inputs = ai_inputs(remote, -1)
-        response = [{'input_index': item['input_index'], 'title': NAME} for item in reversed(inputs)]
+        inputs = json.loads(payload['messages'][0]['content'].splitlines()[-1])
+        if isinstance(remote.ai_answer, Exception):
+            raise remote.ai_answer
+        if isinstance(remote.ai_answer, int):
+            return httpx.Response(remote.ai_answer, request=request, text='fixture-only')
+        title = remote.ai_answer.get('title') if isinstance(remote.ai_answer, dict) else NAME
+        response = [{'input_index': item['input_index'], 'title': title,
+                     'year': remote.ai_answer.get('year', '') if isinstance(remote.ai_answer, dict) else ''}
+                    for item in reversed(inputs)]
         return httpx.Response(200, request=request, json={'choices': [{'message': {'content': json.dumps(response)}}]})
 
     remote.send = answer
@@ -259,3 +266,61 @@ def test_interrupted_scan_includes_persisted_ai_references(remote):
     report = main.identification_snapshot()
     assert report['total'] == report['completed'] == report['matched'] == 2
     assert len(remote.ai_requests) == 1
+
+
+def test_missing_credentials_keeps_item_waiting_and_config_update_resumes(remote):
+    offline(remote)
+    remote.configure(ai_api_key='')
+    seed('等密钥剧')
+    scan()
+    assert main.ai_usage_snapshot()['requests'] == 0
+    assert main.ai_usage_snapshot()['waiting'] == 1
+    assert row()['match_status'] == 'unmatched'
+
+    remote.configure(ai_api_key='fixture-only')
+
+    async def resume():
+        main.wake_ai_queue()
+        await asyncio.wait_for(main.ai_recognizer().worker, 4)
+
+    asyncio.run(resume())
+    matched(row(), 101)
+    assert len(remote.ai_requests) == 1
+    assert main.ai_usage_snapshot()['waiting'] == 0
+
+
+def test_queued_reference_updates_all_title_evidence_on_message_edit(remote):
+    offline(remote)
+    remote.search['旧标题'] = []
+    remote.search['新标题'] = []
+    asyncio.run(main.store_synced_message('a', live_item(40, '旧标题 2022 EP03'), IMAGE, True))
+    before = main.CHANNEL_DB.ai_window(10)
+    assert before[0]['title'] == '旧标题' and before[0]['attempts'] == 0
+
+    asyncio.run(main.store_synced_message('a', live_item(40, '新标题 2025 EP07'), IMAGE, True))
+    after = main.CHANNEL_DB.ai_window(10)
+    ref = main.CHANNEL_DB.ai_members(after[0]['name'])[0]
+    assert after[0]['title'] == '新标题'
+    assert ref['year'] == '2025' and ref['episode'] == 7
+    assert '旧标题' not in ref['original'] and '新标题' in ref['original']
+    assert main.CHANNEL_DB.get_message('a', 40)['title'] == '新标题 2025 EP07'
+
+
+def test_exhausted_ai_failure_is_retryable_from_failed_messages(remote):
+    offline(remote, ai_max_retries=0)
+    remote.ai_answer = 503
+    seed('稍后恢复剧')
+    scan()
+    failed = row()
+    assert failed['match_status'] == 'failed'
+    assert '重试' in failed['match_reason'] or '失败' in failed['match_reason']
+    assert main.CHANNEL_DB.count_unmatched_identification(retry_failed=True) == 1
+    assert main.ai_usage_snapshot()['waiting'] == 0
+
+    remote.ai_answer = {'title': '稍后恢复剧', 'year': 2024}
+    remote.search['稍后恢复剧'] = [tv(103, name='稍后恢复剧')]
+    remote.elapsed += 16
+    reopen()
+    asyncio.run(main.backfill_unmatched_channel_messages(retry_failed=True))
+    matched(row(), 103, title='稍后恢复剧')
+    assert len(remote.ai_requests) == 2

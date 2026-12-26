@@ -361,7 +361,8 @@ def test_18_ai_incomplete(remote, missing):
     scan()
     assert not remote.ai_requests
     confirm(row(), 101, 102)
-    assert "配置" in row()["match_reason"]
+    assert main.ai_usage_snapshot()['waiting'] == 1
+    assert not remote.ai_requests
 
 
 @pytest.mark.parametrize("has_results", [False, True])
