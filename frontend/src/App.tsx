@@ -57,7 +57,7 @@ const NAV: { id: Screen; label: string; icon: typeof Film }[] = [
 const EMPTY_SETTINGS: Row = {
   enable_channel_monitor: true, monitor_channels: "", max_downloads: 5,
   max_uploads: 2, disk_reserve_gb: 20, cd2_upload_dir: "/CloudNAS/视界/频道", proxy_url: "", dry_run: false,
-  ai_identification_enabled: false, ai_api_base_url: "", ai_api_key: "", ai_api_key_configured: false, ai_model: "",
+  ai_identification_enabled: false, ai_api_base_url: "", ai_api_key: "", ai_api_key_configured: false, ai_model: "", ai_daily_request_budget: 300, ai_failure_threshold: 3,
 };
 const FILTERS: Record<string, string[]> = {
   地区: ["全部", "中国", "美国", "日本", "韩国", "英国", "法国"],
@@ -706,6 +706,7 @@ function App() {
           {identificationError ? <><span>{identificationError}</span><Button variant="outline" onClick={()=>void loadIdentification()}>重试</Button></> : <><span>{identificationJob.status === "completed" ? (Number(identificationJob.failed||0)>0 ? "识别已完成（部分失败）" : "识别已完成") : identificationJob.status === "failed" ? "识别失败" : identificationJob.status === "paused" ? "识别已暂停" : ["queued","running"].includes(String(identificationJob.status)) ? "识别进行中" : "未匹配识别"} · {Number(identificationJob.completed||0)} / {Number(identificationJob.total||0)}　成功 {Number(identificationJob.matched||0)}　待确认 {Number(identificationJob.needs_confirmation||0)}　失败 {Number(identificationJob.failed||0)}{identificationJob.last_error ? ` · ${identificationJob.last_error}` : ""}</span>
           {(identificationJob.status === "failed" || (identificationJob.status === "completed" && Number(identificationJob.failed||0)>0)) && <Button variant="outline" onClick={()=>void startIdentification({retry_failed:true})}>重试失败项</Button>}
           {identificationJob.status === "running" && <Button variant="outline" onClick={()=>void loadIdentification()}>刷新进度</Button>}</>}
+          {identificationJob.ai_usage && <div>AI 今日请求 {Number(identificationJob.ai_usage.requests||0)} / {Number(identificationJob.ai_usage.budget??300)} · 识别剧数 {Number(identificationJob.ai_usage.identified_titles||0)} · 缓存命中 {Number(identificationJob.ai_usage.cache_hits||0)} · 预算剩余 {Number(identificationJob.ai_usage.remaining||0)}{identificationJob.ai_usage.paused_reason ? ` · ${identificationJob.ai_usage.paused_reason}` : ""}</div>}
         </div>}
         <div className="channel-tabs" role="tablist" aria-label="频道消息筛选">{([["matched","已匹配"],["transferable","可转存"],["processed","已处理"],["unmatched","未匹配"]] as [typeof channelTab,string][]).map(([id,label])=><button type="button" role="tab" aria-selected={channelTab===id} className={channelTab===id?"active":""} key={id} onClick={()=>setChannelTab(id)}>{label}<b>{countText(channelCounts[id])}</b></button>)}</div>
         {channelError && <InlineMessage text={channelError} retry={()=>void loadChannelMessages(1)} />}
@@ -748,7 +749,7 @@ function App() {
           { id: "tmdb", label: "TMDB", icon: Film, title: "TMDB 连接", status: ttdOn ? "来自 TTD · 自动同步" : integrations.tmdb_configured ? "已配置 · 探索/匹配" : "未配置", ok: !!integrations.tmdb_configured, keywords: "tmdb 密钥 api 地址 图片 语言 地区 自动匹配", fields: ["tmdb_auto_match_enabled"] },
           { id: "pan115", label: "115 网盘", icon: HardDrive, title: "115 网盘", status: !pan115Logged ? "未登录 · 同盘转存停用" : cd2State === "connected" ? "同盘转存 + 本地上传" : `115 已登录 · CD2 ${cd2Label}`, ok: pan115Logged && cd2State === "connected", keywords: "115 网盘 cookie 扫码 同盘转存 cd2 令牌 上传 目录", fields: ["cd2_upload_dir"] },
           { id: "gopeed", label: "Gopeed", icon: Download, title: "Gopeed 连接和设置", status: integrations.gopeed_configured ? "已配置" : "未配置", ok: !!integrations.gopeed_configured, keywords: "gopeed 下载 上传 并发 夸克", fields: ["max_downloads","max_uploads"] },
-          { id: "general", label: "通用", icon: Wrench, title: "通用", status: `磁盘预留 ${settings.disk_reserve_gb ?? 20} GB`, ok: true, keywords: "通用 磁盘 预留 ai 识别 账号 密码 视界登录", fields: ["disk_reserve_gb","ai_identification_enabled","ai_api_base_url","ai_api_key","ai_model"] },
+          { id: "general", label: "通用", icon: Wrench, title: "通用", status: `磁盘预留 ${settings.disk_reserve_gb ?? 20} GB`, ok: true, keywords: "通用 磁盘 预留 ai 识别 预算 上限 暂停 报错 账号 密码 视界登录", fields: ["disk_reserve_gb","ai_identification_enabled","ai_api_base_url","ai_api_key","ai_model","ai_daily_request_budget","ai_failure_threshold"] },
         ];
         const dirty = (g: typeof groups[number]) => g.fields.some(f => JSON.stringify(settings[f] ?? "") !== JSON.stringify(savedSnapshot[f] ?? ""))
           || (g.id === "sites" && Number(credentials.max_unlock_points ?? 0) !== Number(savedSnapshot.max_unlock_points ?? 0))
@@ -814,6 +815,10 @@ function App() {
           {active?.id === "general" && <SettingsSection n="08" title="通用">
             <NumberSetting label="磁盘预留空间（GB）" value={settings.disk_reserve_gb} set={v=>setSettings({...settings,disk_reserve_gb:v})} />
             <div className="setting-line"><div><b>启用 AI 辅助识别</b><small>规则和 TMDB 匹配失败时才调用，默认关闭</small></div><Switch checked={!!settings.ai_identification_enabled} onCheckedChange={v=>setSettings({...settings,ai_identification_enabled:v})} /></div>
+            <div className="setting-grid">
+              <NumberSetting label="AI 每日请求上限（北京时间，0 停用）" value={settings.ai_daily_request_budget ?? 300} set={v=>setSettings({...settings,ai_daily_request_budget:v})} />
+              <NumberSetting label="连续报错暂停本轮（次）" value={settings.ai_failure_threshold ?? 3} set={v=>setSettings({...settings,ai_failure_threshold:Math.max(1,v)})} />
+            </div>
             <div className="setting-grid"><label className="setting-label">AI 接口地址<Input value={settings.ai_api_base_url || ""} onChange={e=>setSettings({...settings,ai_api_base_url:e.target.value})} placeholder="https://api.example.com/v1" /></label><label className="setting-label">AI 模型名<Input value={settings.ai_model || ""} onChange={e=>setSettings({...settings,ai_model:e.target.value})} placeholder="模型名称" /></label></div>
             <label className="setting-label">AI API Key<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={settings.ai_api_key || ""} onChange={e=>setSettings({...settings,ai_api_key:e.target.value})} placeholder={settings.ai_api_key_configured ? "已保存 · 输入新密钥可替换" : "输入 API Key"} /><small>{settings.ai_api_key_configured ? "已配置，密钥不会回显。留空会保留现有密钥。" : "密钥仅保存在服务端。"}</small></label>
             <Button type="button" variant="outline" disabled={aiTesting} onClick={()=>void testAiSettings()}>{aiTesting&&<LoaderCircle className="animate-spin"/>}测试 AI 接口</Button>

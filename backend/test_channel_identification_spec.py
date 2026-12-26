@@ -80,7 +80,6 @@ def scan():
 
 def reopen():
     main._CHANNEL_MATCH_CACHE.clear()
-    main._AI_IDENTIFICATION_CACHE.clear()
     main.CHANNEL_DB = main.ChannelDatabase(main.CHANNEL_DB_FILE)
 
 
@@ -113,7 +112,7 @@ class Providers:
         main.write_phase1_state({**main.read_phase1_state(), "settings": self.settings})
 
     def enable_fake_ai(self, **overrides):
-        self.configure(**{"ai_identification_enabled": True, "ai_model": "fixture",
+        self.configure(**{"ai_identification_enabled": True, "ai_model": "fixture", "identification_ai_rps": 1000,
                           "ai_api_base_url": "https://ai.invalid/v1", "ai_api_key": "fixture-only", **overrides})
 
     async def tmdb(self, path, params=None):
@@ -154,7 +153,6 @@ class Providers:
 def remote(monkeypatch):
     providers = Providers()
     monkeypatch.setattr(main, "_CHANNEL_MATCH_CACHE", {})
-    monkeypatch.setattr(main, "_AI_IDENTIFICATION_CACHE", {})
     monkeypatch.setattr(main, "tmdb_request", providers.tmdb)
     monkeypatch.setattr(main, "read_horizon_env", AsyncMock(return_value={}))
     monkeypatch.setattr(main, "get_settings_data", AsyncMock(return_value=providers.settings))
@@ -356,7 +354,7 @@ def test_18_ai_incomplete(remote, missing):
 def test_19_validate_ai_fields(remote, has_results):
     remote.enable_fake_ai()
     remote.search[NAME] = [tv(102, 2022), tv(103, episodes=6), tv()] if has_results else []
-    seed("未知资源名")
+    seed("未知资源名 EP08")
     scan()
     assert remote.ai_requests and remote.queries == ["未知资源名", NAME]
     if has_results:
@@ -387,7 +385,7 @@ def failed(mid, stage):
     assert len(reason.strip()) > 4
 
 
-@pytest.mark.parametrize("answer", ["{broken", {"title": NAME, "episode": []}, 503, httpx.ReadTimeout("fixture-only")])
+@pytest.mark.parametrize("answer", ["{broken", {"title": NAME, "year": [2024]}, 503, httpx.ReadTimeout("fixture-only")])
 def test_21_ai_failure_isolation(remote, answer):
     remote.enable_fake_ai()
     remote.configure(identification_workers=1)
@@ -544,8 +542,8 @@ def test_27_competing_sources(remote, client):
 def test_28_capacity_and_rate(remote, client):
     remote.enable_fake_ai(identification_workers=2, identification_queue_size=3, identification_batch_size=4,
                           identification_tmdb_rps=20, identification_ai_rps=10)
-    remote.ai_answer = {"title": "未收录剧"}
-    for i in range(1, 14):
+    remote.ai_answer = [{"input_index": i, "title": "未收录剧"} for i in range(20)]
+    for i in range(1, 41):
         seed(f"独立标题{i}", i)
     active = peak = 0
 
@@ -561,10 +559,10 @@ def test_28_capacity_and_rate(remote, client):
     assert 1 <= peak <= 2
     for stamps, interval in [([t for _, _, t in remote.requests], 0.05),
                              ([t for _, t in remote.ai_requests], 0.1)]:
-        assert len(stamps) >= 13
+        assert len(stamps) == (80 if interval == 0.05 else 2)
         assert min(b - a for a, b in zip(stamps, stamps[1:])) >= interval * 0.9
     report = status(client)
-    assert report["total"] == report["completed"] == 13
+    assert report["total"] == report["completed"] == 40
     assert 0 < report["peak_queued"] <= 3 and 0 < report["peak_workers"] <= 2
     assert 0 < report["peak_batch"] <= 4
 
@@ -612,8 +610,8 @@ def test_30_exhaust_all_pages(remote):
     seed("故障剧", 2, "b", date="2020-01-01")
     page_sizes = []
     original_page = main.CHANNEL_DB.unmatched_identification_page
-    def tracked_page(limit=100, after=None, retry_failed=True):
-        page = original_page(limit, after, retry_failed)
+    def tracked_page(limit=100, after=None, retry_failed=True, **kwargs):
+        page = original_page(limit, after, retry_failed, **kwargs)
         page_sizes.append((limit, len(page)))
         return page
     main.CHANNEL_DB.unmatched_identification_page = tracked_page
@@ -1031,3 +1029,141 @@ def test_48_invalid_request(client, remote, path, payload, code):
     assert response.status_code == code and response.json()["detail"]
     assert snapshot() == before and not remote.transfer.called
     assert database_dump() == original
+
+
+def ai_inputs(remote, request=0):
+    prompt = remote.ai_requests[request][0]['messages'][0]['content']
+    return json.loads(prompt.splitlines()[-1])
+
+
+def test_backfill_identifies_same_show_group_once(remote):
+    remote.enable_fake_ai(identification_batch_size=1)
+    remote.search[NAME] = [tv(101, episodes=12), tv(102, episodes=150)]
+    seed('待识别剧 S01E08')
+    seed('待识别剧 S02E80', 2)
+    seed('待识别剧 S02E81', 3)
+    scan()
+    assert len(remote.ai_requests) == 1
+    assert ai_inputs(remote) == [{'input_index': 0, 'title': '待识别剧'}]
+    assert remote.queries == ['待识别剧', NAME]
+    confirm(row(), 101, 102)
+    matched(row(2), 102)
+    matched(row(3), 102)
+    assert main.CHANNEL_DB.get_identification_job()['completed'] == 3
+
+
+def test_ai_year_evidence_is_not_shared(remote):
+    remote.enable_fake_ai()
+    remote.search[NAME].append(tv(102, 2025))
+    seed('年播剧 2024 第3集')
+    seed('年播剧 2025 第4集', 2)
+    scan()
+    assert len(remote.ai_requests) == len(ai_inputs(remote)) == 1
+    matched(row(), 101)
+    matched(row(2), 102, 2025)
+
+
+def test_ai_batch_maps_results_by_explicit_input_index(remote):
+    remote.enable_fake_ai(identification_batch_size=3, identification_queue_size=2, identification_tmdb_rps=1000)
+    for i in range(20):
+        seed(f'来源剧{i}', i + 1)
+        remote.search[f'正式剧{i}'] = [tv(i + 100, name=f'正式剧{i}')]
+    remote.ai_answer = [{'input_index': i, 'title': f'正式剧{i}', 'tmdb_id': 999999,
+                         'season': 95, 'episode': 1000} for i in reversed(range(20))]
+    scan()
+    assert len(remote.ai_requests) == 1 and len(ai_inputs(remote)) == 20
+    for i in range(20):
+        matched(row(i + 1), i + 100, title=f'正式剧{i}')
+    assert main.ai_usage_snapshot()['identified_titles'] == 20
+
+
+@pytest.mark.parametrize('indexes', [[0, 0], [0], [1, 2], [False, 1]])
+def test_invalid_batch_never_binds_or_retries(remote, indexes):
+    remote.enable_fake_ai()
+    remote.ai_answer = [{'input_index': index, 'title': NAME} for index in indexes]
+    seed('待识别甲')
+    seed('待识别乙', 2)
+    scan()
+    assert len(remote.ai_requests) == 1 and NAME not in remote.queries
+    failed(1, 'AI')
+    failed(2, 'AI')
+
+
+def test_ai_budget_stops_requests_at_limit(remote, monkeypatch, client):
+    day = '2026-01-01'
+    monkeypatch.setattr(main.channel_ai, 'usage_day', lambda: day)
+    remote.enable_fake_ai(ai_daily_request_budget=1, identification_ai_rps=1000)
+    remote.ai_answer = [{'input_index': i, 'title': NAME} for i in range(20)]
+    results = asyncio.run(main.ai_identify_channel_titles([f'预算剧{i}' for i in range(21)], IMAGE))
+    assert len(remote.ai_requests) == 1 and results[-1]['deferred']
+    usage = ok(client.get('/api/diagnostics'))['ai_usage']
+    assert usage['requests'] == 1 and usage['remaining'] == 0 and usage['paused_reason']
+    day = '2026-01-02'
+    remote.ai_answer = {'title': NAME}
+    assert asyncio.run(main.ai_identify_channel_title('预算剧20', IMAGE))['title'] == NAME
+    assert len(remote.ai_requests) == 2 and main.ai_usage_snapshot()['requests'] == 1
+
+
+def test_ai_failure_is_cached_for_seven_days(remote, monkeypatch):
+    remote.enable_fake_ai(identification_ai_rps=1000)
+    remote.ai_answer = 503
+    now = time.time()
+    monkeypatch.setattr(time, 'time', lambda: now)
+    assert asyncio.run(main.ai_identify_channel_title('缓存剧 2024 EP02', IMAGE))['error']
+    reopen()
+    now += 7 * 86400 - 1
+    assert asyncio.run(main.ai_identify_channel_title('缓存剧 2025 EP03', IMAGE))['error']
+    assert len(remote.ai_requests) == 1 and main.ai_usage_snapshot()['cache_hits'] == 1
+    now += 2
+    asyncio.run(main.ai_identify_channel_title('缓存剧 2025 EP04', IMAGE))
+    assert len(remote.ai_requests) == 2
+
+
+def test_filtered_channel_message_never_calls_ai(remote):
+    remote.enable_fake_ai()
+    seed('已滤剧', match_status='filtered')
+    seed('待识别剧 第2集', 2, text='音乐专辑 FLAC')
+    seed(NAME, 3)
+    scan()
+    asyncio.run(main.match_synced_channel_message({'title': '已滤剧'}, row(), IMAGE))
+    assert remote.ai_requests == []
+    assert row()['match_status'] == row(2)['match_status'] == 'filtered'
+    matched(row(3), 101)
+
+
+@pytest.mark.parametrize('code, calls', [(429, 1), (503, 2)])
+def test_ai_pauses_round(remote, code, calls):
+    remote.enable_fake_ai(ai_failure_threshold=2, identification_ai_rps=1000)
+    remote.ai_answer = code
+    results = asyncio.run(main.ai_identify_channel_titles([f'熔断剧{i}' for i in range(41)], IMAGE))
+    assert len(remote.ai_requests) == calls and results[-1]['deferred']
+    assert '暂停' in main.ai_usage_snapshot()['paused_reason']
+    remote.ai_answer = {'title': NAME}
+    seed('熔断剧40')
+    scan()
+    matched(row(), 101)
+    assert len(remote.ai_requests) == calls + 1 and not main.ai_usage_snapshot()['paused_reason']
+
+
+def test_ai_priority_and_pending_preservation(remote):
+    remote.enable_fake_ai()
+    main.write_phase1_state({**main.read_phase1_state(), 'subscriptions': [{'title': '订阅剧', 'tmdb_id': 999, 'media_type': 'tv'}]})
+    seed('旧失败', match_status='failed')
+    seed('待确认剧', 2, match_status='needs_confirmation', match_reason='同名版本', match_candidates=[version()])
+    seed('最近剧', 3, date=main.datetime.now(main.timezone.utc).isoformat(), match_status='failed')
+    seed('订阅剧', 4, match_status='failed')
+    remote.ai_answer = 429
+    scan()
+    assert [x['title'] for x in ai_inputs(remote)] == ['订阅剧', '最近剧', '待确认剧', '旧失败']
+    confirm(row(2), 101)
+
+
+def test_ai_settings_validation_and_zero_budget(client, remote):
+    remote.enable_fake_ai()
+    assert main.DEFAULT_SETTINGS['ai_daily_request_budget'] == 300
+    for invalid in [{'ai_daily_request_budget': -1}, {'ai_failure_threshold': 0}, {'ai_daily_request_budget': True}]:
+        assert client.put('/api/settings', json=invalid).status_code == 400
+    settings = ok(client.put('/api/settings', json={'ai_daily_request_budget': 0, 'ai_failure_threshold': 2}))
+    assert settings['ai_failure_threshold'] == 2 and main.ai_usage_snapshot()['budget_exhausted']
+    assert asyncio.run(main.ai_identify_channel_title('零额度剧', IMAGE))['deferred']
+    assert not remote.ai_requests

@@ -91,6 +91,11 @@ class ChannelDatabase:
                 CREATE TABLE IF NOT EXISTS channel_identification_job (
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1), job_json TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS ai_identification_daily_usage (
+                    usage_date TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0,
+                    identified_titles INTEGER NOT NULL DEFAULT 0, cache_hits INTEGER NOT NULL DEFAULT 0,
+                    paused_reason TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS channel_transfer_requests (
                     request_id TEXT PRIMARY KEY,
                     channel_id TEXT NOT NULL,
@@ -445,23 +450,51 @@ class ChannelDatabase:
         with self._lock, self.connect() as db:
             db.execute("INSERT INTO channel_identification_job(singleton,job_json,updated_at) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET job_json=excluded.job_json,updated_at=excluded.updated_at", (json.dumps(job, ensure_ascii=False), self.now()))
 
+    def ai_usage(self, day: str, budget: int) -> dict[str, Any]:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT requests,identified_titles,cache_hits,paused_reason "
+                             "FROM ai_identification_daily_usage WHERE usage_date=?", (day,)).fetchone()
+        requests, titles, hits, reason = tuple(row) if row else (0, 0, 0, "")
+        remaining = max(0, budget - requests)
+        return {"date": day, "requests": requests, "identified_titles": titles, "cache_hits": hits,
+                "budget": budget, "remaining": remaining, "budget_exhausted": remaining == 0,
+                "paused_reason": reason or ("今日 AI 预算已用完，次日恢复" if not remaining else "")}
+
+    def reserve_ai_request(self, day: str, budget: int) -> bool:
+        """The conditional update and insert share a SQLite write transaction."""
+        with self._lock, self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO ai_identification_daily_usage(usage_date,updated_at) VALUES(?,?)",
+                       (day, self.now()))
+            return db.execute("UPDATE ai_identification_daily_usage SET requests=requests+1,updated_at=? "
+                              "WHERE usage_date=? AND requests<?", (self.now(), day, budget)).rowcount == 1
+
+    def record_ai_usage(self, day: str, titles: int = 0, hits: int = 0, pause: str | None = None) -> None:
+        with self._lock, self.connect() as db:
+            db.execute("INSERT INTO ai_identification_daily_usage(usage_date,identified_titles,cache_hits,paused_reason,updated_at) "
+                       "VALUES(?,?,?,?,?) ON CONFLICT(usage_date) DO UPDATE SET "
+                       "identified_titles=identified_titles+excluded.identified_titles,cache_hits=cache_hits+excluded.cache_hits,"
+                       "paused_reason=COALESCE(?,paused_reason),updated_at=excluded.updated_at",
+                       (day, titles, hits, pause or "", self.now(), pause))
+
     @staticmethod
-    def _identification_pending_sql(retry_failed: bool) -> str:
+    def _identification_pending_sql(retry_failed: bool, include_confirmation: bool = False) -> str:
         eligible = "tmdb_id IS NULL AND link_status!='invalid'"
         if retry_failed:
             return f"{eligible} AND match_status='failed'"
-        return f"{eligible} AND (match_status IS NULL OR match_status IN ('', 'unmatched', 'failed'))"
+        extra = ", 'needs_confirmation'" if include_confirmation else ""
+        return f"{eligible} AND (match_status IS NULL OR match_status IN ('', 'unmatched', 'failed'{extra}))"
 
-    def count_unmatched_identification(self, retry_failed: bool = False) -> int:
+    def count_unmatched_identification(self, retry_failed: bool = False, include_confirmation: bool = False) -> int:
         with self._lock, self.connect() as db:
-            return int(db.execute(f"SELECT COUNT(*) FROM channel_messages WHERE {self._identification_pending_sql(retry_failed)}").fetchone()[0])
+            return int(db.execute(f"SELECT COUNT(*) FROM channel_messages WHERE {self._identification_pending_sql(retry_failed, include_confirmation)}").fetchone()[0])
 
     def unmatched_identification_page(
         self, limit: int = 100, after: tuple[str, str, int] | None = None, retry_failed: bool = False,
+        include_confirmation: bool = False,
     ) -> list[dict[str, Any]]:
         """Fetch one keyset page. The caller never materializes the full backlog."""
         page_size = max(1, min(int(limit), 1000))
-        where = self._identification_pending_sql(retry_failed)
+        where = self._identification_pending_sql(retry_failed, include_confirmation)
         args: list[Any] = []
         if after is not None:
             where += " AND (COALESCE(date,'')>? OR (COALESCE(date,'')=? AND channel_id>?) OR (COALESCE(date,'')=? AND channel_id=? AND message_id>?))"
@@ -469,7 +502,7 @@ class ChannelDatabase:
             args.extend([date, date, channel_id, date, channel_id, int(message_id)])
         with self._lock, self.connect() as db:
             rows = db.execute(
-                f"SELECT channel_id,message_id,date,title,text,link_status FROM channel_messages WHERE {where} "
+                f"SELECT channel_id,message_id,date,title,text,link_status,match_status FROM channel_messages WHERE {where} "
                 "ORDER BY COALESCE(date,''),channel_id,message_id LIMIT ?", (*args, page_size),
             ).fetchall()
         return [dict(row) for row in rows]
