@@ -4480,12 +4480,14 @@ async def identification_rate_wait(kind: str, rps: Any) -> None:
         rate = max(0.1, float(rps or (20 if kind == "tmdb" else 10)))
     except (TypeError, ValueError):
         rate = 10.0
-    with _IDENTIFICATION_RATE_LOCK:
-        now = time.monotonic()
-        next_at = _IDENTIFICATION_RATE_NEXT.get(kind, now)
-        wait = max(0.0, next_at - now)
-        _IDENTIFICATION_RATE_NEXT[kind] = max(now, next_at) + 1.05 / rate
-    if wait:
+    # A delayed wakeup must not let multiple waiting workers send at once.
+    while True:
+        with _IDENTIFICATION_RATE_LOCK:
+            now = time.monotonic()
+            wait = _IDENTIFICATION_RATE_NEXT.get(kind, now) - now
+            if wait <= 0:
+                _IDENTIFICATION_RATE_NEXT[kind] = now + 1.05 / rate
+                return
         await asyncio.sleep(wait)
 
 _SHORT_DRAMA_DIRECTORY_RE = re.compile(
@@ -4797,8 +4799,8 @@ async def ai_identify_channel_title(title: str, image_base: str) -> dict[str, An
         "不确定的数字用 null。不要把期数副标题或播出日期当作剧名。标题如下：\n" + str(title)[:1200]
     )
     try:
-        await identification_rate_wait("ai", config.get("identification_ai_rps"))
         async with httpx.AsyncClient(timeout=20) as client:
+            await identification_rate_wait("ai", config.get("identification_ai_rps"))
             response = await client.post(endpoint, headers={"Authorization": f"Bearer {key}"}, json={
                 "model": model, "temperature": 0,
                 "messages": [{"role": "user", "content": prompt}],
@@ -5054,17 +5056,27 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
             image_base = (env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p").strip()
         except HTTPException:
             image_base = "https://image.tmdb.org/t/p"
-        total = await asyncio.to_thread(CHANNEL_DB.count_unmatched_identification, retry_failed)
-        if not total:
-            done = {"job_id": prior.get("job_id") or "", "status":"completed","total":0,"completed":0,"queued":0,"running":0,"matched":0,"needs_confirmation":0,"failed":0,"peak_queued":0,"peak_workers":0,"peak_batch":0,"stage":"complete","last_error":""}
-            await asyncio.to_thread(CHANNEL_DB.save_identification_job, done)
+        pending = await asyncio.to_thread(CHANNEL_DB.count_unmatched_identification, retry_failed)
+        # The full scan already includes failed and unmatched rows. Carry forward
+        # only outcomes excluded by ChannelDatabase._identification_pending_sql.
+        resumed = not retry_failed and prior.get("status") == "failed" and prior.get("stage") == "interrupted"
+        carried = {
+            key: int(prior.get(key) or 0) if resumed else 0
+            for key in ("matched", "needs_confirmation", "filtered")
+        }
+        completed = sum(carried.values())
+        job = {
+            "job_id": prior.get("job_id") or "", "status": "completed", **carried,
+            "total": pending + completed, "completed": completed, "queued": min(pending, queue_cap),
+            "running": 0, "failed": 0, "peak_queued": min(pending, queue_cap), "peak_workers": 0,
+            "peak_batch": 0, "stage": "complete", "last_error": "",
+        }
+        if not pending:
+            await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
             _IDENTIFICATION_ACTIVE = False
             return
         _IDENTIFICATION_JOB_ID += 1
-        # An explicit retry counts just the failed rows, even after an interrupted backfill.
-        resumed = not retry_failed and prior.get("status") == "failed" and prior.get("stage") == "interrupted"
-        previous_completed = int(prior.get("completed") or 0) if resumed else 0
-        job = {"job_id":f"ident-{int(time.time())}-{_IDENTIFICATION_JOB_ID}","status":"running","total":total+previous_completed,"completed":previous_completed,"queued":min(total,queue_cap),"running":0,"matched":int(prior.get("matched") or 0) if resumed else 0,"needs_confirmation":int(prior.get("needs_confirmation") or 0) if resumed else 0,"failed":0,"peak_queued":min(total,queue_cap),"peak_workers":0,"peak_batch":0,"stage":"tmdb","last_error":""}
+        job.update(job_id=f"ident-{int(time.time())}-{_IDENTIFICATION_JOB_ID}", status="running", stage="tmdb")
         await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
         semaphore = asyncio.Semaphore(workers)
         active = 0
@@ -5122,9 +5134,8 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
                 except Exception:
                     pass
             job["completed"] += len(group)
-            job["matched"] += len(group) if outcome == "matched" else 0
-            job["needs_confirmation"] += len(group) if outcome == "needs_confirmation" else 0
-            job["failed"] += len(group) if outcome == "failed" else 0
+            if outcome in {"matched", "needs_confirmation", "filtered", "failed"}:
+                job[outcome] += len(group)
             if outcome == "failed":
                 job["stage"] = stage
                 job["last_error"] = str(reason)
