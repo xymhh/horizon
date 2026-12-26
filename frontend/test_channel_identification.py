@@ -37,6 +37,7 @@ class Channels:
     def __init__(self, page):
         self.page = page
         self.report = {"status": "idle", "total": 0, "completed": 0}
+        self.post_report = DONE
         self.error = None
         self.posts = []
         self.messages = [MESSAGE]
@@ -63,8 +64,9 @@ class Channels:
         if path == JOB:
             self.reads += request.method == "GET"
             if request.method == "POST":
-                self.messages = []
-                self.report = DONE
+                if not request.post_data_json.get("retry_failed"):
+                    self.messages = []
+                self.report = self.post_report
             return route.fulfill(json=self.report)
         if path == ACTION:
             self.messages = []
@@ -117,18 +119,21 @@ def test_36_progress_refresh(ui):
 
 @pytest.mark.parametrize("outcome", ["completed", "failed"])
 def test_37_completion_and_retry(ui, outcome):
+    ui.post_report = {**DONE, "job_id": "retry", "completed": 3, "total": 3, "matched": 3,
+                      "failed": 0, "needs_confirmation": 0, "last_error": ""}
     ui.report = DONE if outcome == "completed" else {**RUNNING, "status": "failed", "queued": 0, "running": 0}
     ui.open()
     if outcome == "completed":
-        ui.visible("已完成|识别完成")
+        ui.visible("识别已完成（部分失败）")
         for pattern in [r"(?:成功|已匹配)\D{0,4}87", r"待确认\D{0,4}10", r"失败\D{0,4}3"]:
             ui.visible(pattern)
     else:
         ui.visible("TMDB 查询超时")
         assert "已完成" not in ui.page.locator("body").inner_text()
-        ui.button("重试").click()
-        ui.visible("已完成|识别完成")
-        assert (JOB, {"retry_failed": True}) in ui.posts
+    ui.button("^重试失败项$").click()
+    ui.visible(r"识别已完成\s*·\s*3\s*/\s*3.*失败\s*0")
+    expect(ui.page.get_by_role("button", name="重试失败项")).to_have_count(0)
+    assert ui.posts == [(JOB, {"retry_failed": True})]
 
 
 @pytest.mark.parametrize("single", [True, False])

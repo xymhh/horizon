@@ -810,6 +810,38 @@ def test_37_failed_job_and_retry(remote, client):
     asyncio.run(retry())
 
 
+def test_37_mixed_retry_only_failed_rows(remote, client):
+    seed()
+    seed("故障剧", mid=2)
+    remote.search["故障剧"] = main.HTTPException(503, "offline")
+
+    async def submit(payload):
+        async with local_api(client) as api:
+            ok(await api.post(JOB, json=payload))
+            return await wait_for_job(api)
+
+    first = asyncio.run(submit({}))
+    assert first["status"] == "completed" and first["completed"] == first["total"] == 2
+    assert first["matched"] == first["failed"] == 1 and first["last_error"]
+    matched(row(), 101)
+    assert row(2)["match_status"] == "failed"
+    completed_before = row()
+
+    # A new arrival distinguishes a failed-only retry from another full backfill.
+    seed("新到剧", mid=3)
+    new_before = row(3)
+    remote.search["新到剧"] = [tv(303, name="新到剧")]
+    remote.search["故障剧"] = [tv(202, name="故障剧")]
+    remote.queries.clear()
+    retry = asyncio.run(submit({"retry_failed": True}))
+    assert retry["status"] == "completed" and retry["failed"] == 0
+    matched(row(2), 202, title="故障剧")
+    assert row() == completed_before
+    assert remote.queries == ["故障剧"]
+    assert row(3) == new_before
+    assert retry["total"] == retry["completed"] == retry["matched"] == 1
+
+
 def test_38_scope_and_counts(remote, client):
     pending()
     seed(mid=2, channel="b")
