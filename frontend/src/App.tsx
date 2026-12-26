@@ -54,10 +54,37 @@ const NAV: { id: Screen; label: string; icon: typeof Film }[] = [
   { id: "tasks", label: "任务", icon: Activity },
   { id: "settings", label: "设置", icon: Settings2 },
 ];
+const AI_FIELDS = [
+  ["ai_daily_request_budget", "每日请求预算（0 停用）", 300, 0, 1000000],
+  ["ai_min_request_interval_seconds", "最短请求间隔（秒）", 15, 1, 300],
+  ["ai_batch_min_size", "最小批量", 5, 5, 50],
+  ["ai_batch_initial_size", "初始批量", 10, 5, 50],
+  ["ai_batch_max_size", "最大批量", 50, 5, 50],
+  ["ai_batch_wait_seconds", "实时聚合上限（秒）", 60, 1, 60],
+  ["ai_batch_successes_to_grow", "扩容前连续健康满批数", 3, 1, 20],
+  ["ai_batch_grow_by", "每次增加标题数", 10, 1, 50],
+  ["ai_connect_timeout_seconds", "连接超时（秒）", 15, 1, 120],
+  ["ai_read_timeout_seconds", "读取超时（秒）", 180, 15, 900],
+  ["ai_max_retries", "每项额外重试次数", 2, 0, 2],
+  ["ai_failure_threshold", "连续报错暂停阈值", 3, 1, 1000000],
+] as const;
+
+function validateAi(settings: Row) {
+  for (const [key, label, , min, max] of AI_FIELDS) {
+    const n = settings[key];
+    if (!Number.isInteger(n) || n < min || n > max) return `${label}须为 ${min} 至 ${max} 的整数`;
+  }
+  if (settings.ai_batch_min_size > settings.ai_batch_initial_size || settings.ai_batch_initial_size > settings.ai_batch_max_size)
+    return "批量须满足最小值 ≤ 初始值 ≤ 最大值";
+  if (settings.ai_connect_timeout_seconds > settings.ai_read_timeout_seconds) return "读取超时不能小于连接超时";
+  return "";
+}
+
 const EMPTY_SETTINGS: Row = {
   enable_channel_monitor: true, monitor_channels: "", max_downloads: 5,
   max_uploads: 2, disk_reserve_gb: 20, cd2_upload_dir: "/CloudNAS/视界/频道", proxy_url: "", dry_run: false,
-  ai_identification_enabled: false, ai_api_base_url: "", ai_api_key: "", ai_api_key_configured: false, ai_model: "", ai_daily_request_budget: 300, ai_failure_threshold: 3,
+  ai_identification_enabled: false, ai_api_base_url: "", ai_api_key: "", ai_api_key_configured: false, ai_model: "",
+  ...Object.fromEntries(AI_FIELDS.map(([key, , value]) => [key, value])),
 };
 const FILTERS: Record<string, string[]> = {
   地区: ["全部", "中国", "美国", "日本", "韩国", "英国", "法国"],
@@ -319,6 +346,7 @@ function App() {
   }, [logged, screen, taskGroup, taskPage, loadQueues]);
   useEffect(() => { if (!logged || (exploreTab !== "movie" && exploreTab !== "tv")) return; const timer = window.setTimeout(() => void loadExplore(), search ? 300 : 0); return () => window.clearTimeout(timer); }, [logged, loadExplore, exploreTab, search]);
   useEffect(() => { if (!logged) return; if (exploreTab === "movie" || exploreTab === "tv") api(`/discover/genres?media_type=${exploreTab}`).then(x => setGenres(x.items || [])).catch(() => setGenres([])); else if (exploreTab === "calendar") void loadCalendar(); else void loadRankings(); }, [logged, exploreTab, loadCalendar, loadRankings]);
+  const previousWaiting = useRef(0);
   const loadIdentification = useCallback(async () => {
     try { setIdentificationJob(await api("/channel-identification")); setIdentificationError(""); }
     catch (error) { setIdentificationError(/fetch|network|load failed/i.test((error as Error).message) ? "识别进度读取失败，网络请求未完成" : ((error as Error).message || "识别进度读取失败")); }
@@ -347,10 +375,13 @@ function App() {
   }, [loadChannelMessages]);
   useEffect(() => {
     if (!logged || screen !== "channels") return;
+    if (previousWaiting.current > 0 && !identificationJob.ai_waiting && channelTab === "unmatched") void loadChannelMessages(1);
+    previousWaiting.current = Number(identificationJob.ai_waiting || 0);
     void loadIdentification();
-    const timer = window.setInterval(() => { if (["queued", "running"].includes(String(identificationJob.status))) void loadIdentification(); }, 1000);
+    const active = ["queued", "running", "waiting"].includes(String(identificationJob.status)) || identificationJob.ai_waiting > 0;
+    const timer = window.setInterval(() => void loadIdentification(), active ? 1000 : 15000);
     return () => window.clearInterval(timer);
-  }, [logged, screen, loadIdentification, identificationJob.status]);
+  }, [logged, screen, loadIdentification, identificationJob.status, identificationJob.ai_waiting, loadChannelMessages, channelTab]);
   useEffect(() => {
     if (!logged || screen !== "channels" || !channelId) return;
     const timer = window.setTimeout(() => void loadChannelMessages(1), channelQuery ? 300 : 0);
@@ -470,8 +501,9 @@ function App() {
   async function save115Cookie() { setCookie115Error(""); try { await api("/115/cookie", { method: "PUT", body: JSON.stringify({ cookie: cookie115Draft.trim() }) }); setCookie115Draft(""); setPan115Modal(false); void loadSettings(); notify("115 登录成功，同盘转存已启用"); } catch (e) { setCookie115Error((e as Error).message); } }
   async function logout115() { try { await api("/115/cookie", { method: "DELETE" }); setPan115Modal(false); void loadSettings(); notify("115 已退出登录"); } catch (e) { setCookie115Error((e as Error).message); } }
   async function logoutTg() { try { await api("/tg/login", { method: "DELETE" }); setTgModal(false); setTgStep(0); void loadSettings(); notify("Telegram 已退出，频道监控暂停"); } catch (e) { notify((e as Error).message); } }
+  const aiError = validateAi(settings);
   async function saveSettings(event: React.FormEvent) {
-    event.preventDefault(); if(!settingsLoaded){notify("设置还在读取，稍后再保存");return;} setBusy(true);
+    event.preventDefault(); if(aiError){notify(aiError);return;} if(!settingsLoaded){notify("设置还在读取，稍后再保存");return;} setBusy(true);
     try { const connResult = await api("/connections", { method: "PUT", body: JSON.stringify(conn) }); setConn(connResult || {}); setConnSaved(connResult || {}); const result = await api("/settings", { method: "PUT", body: JSON.stringify(settings) }); setSettings({ ...settings, ...result }); const saved = await api("/channels/credentials", { method: "PUT", body: JSON.stringify({ max_unlock_points: credentials.max_unlock_points ?? 0 }) }); setCredentials(saved || {}); void loadSettings(); notify("设置已保存"); }
     catch (e) { notify((e as Error).message); }
     finally { setBusy(false); }
@@ -700,13 +732,15 @@ function App() {
         <div className="channel-toolbar">
           <div className="channel-select-wrap"><button className="channel-select" aria-expanded={channelMenu} onClick={()=>setChannelMenu(x=>!x)}><Radio /><span>{channelId==="all"?"全部频道":channel ? channel.title || channelId : "选择频道"}</span><ChevronDown /></button>{channelMenu && <div className="channel-menu" role="listbox"><button role="option" aria-selected={channelId==="all"} onClick={()=>{setChannelId("all");setChannelMenu(false);}}><span className="channel-status" />全部频道<small>{countText(Object.values(channels).reduce((sum:number,info:Row)=>sum+Number(info.messages_total||0),0))} 条</small></button>{Object.entries(channels).map(([id,info])=><button key={id} role="option" aria-selected={id===channelId} onClick={()=>{setChannelId(id);setChannelMenu(false);}}><span className="channel-status" />{info.title || id}<small>{info.username ? `@${info.username} · ` : ""}{countText(info.messages_total)} 条</small></button>)}</div>}</div>
           <div className="search-wrap channel-search"><Search /><Input aria-label="搜索频道剧名" placeholder="搜索剧名或原标题…" value={channelQuery} onChange={e=>setChannelQuery(e.target.value)} /><button aria-label="清除搜索" onClick={()=>setChannelQuery("")}><X /></button></div>
-          {channelTab === "unmatched" && <Button disabled={["queued","running"].includes(String(identificationJob.status))} onClick={()=>void startIdentification({})}>识别未匹配</Button>}
+          {channelTab === "unmatched" && <Button disabled={["queued","running","waiting"].includes(String(identificationJob.status))} onClick={()=>void startIdentification({})}>识别未匹配</Button>}
         </div>
         {channelTab === "unmatched" && <div className="channel-progress" aria-live="polite">
-          {identificationError ? <><span>{identificationError}</span><Button variant="outline" onClick={()=>void loadIdentification()}>重试</Button></> : <><span>{identificationJob.status === "completed" ? (Number(identificationJob.failed||0)>0 ? "识别已完成（部分失败）" : "识别已完成") : identificationJob.status === "failed" ? "识别失败" : identificationJob.status === "paused" ? "识别已暂停" : ["queued","running"].includes(String(identificationJob.status)) ? "识别进行中" : "未匹配识别"} · {Number(identificationJob.completed||0)} / {Number(identificationJob.total||0)}　成功 {Number(identificationJob.matched||0)}　待确认 {Number(identificationJob.needs_confirmation||0)}　失败 {Number(identificationJob.failed||0)}{identificationJob.last_error ? ` · ${identificationJob.last_error}` : ""}</span>
+          {identificationError ? <><span>{identificationError}</span><Button variant="outline" onClick={()=>void loadIdentification()}>重试</Button></> : <><span>{identificationJob.status === "waiting" ? "识别等待中" : identificationJob.status === "completed" ? (Number(identificationJob.failed||0)>0 ? "识别已完成（部分失败）" : "识别已完成") : identificationJob.status === "failed" ? "识别失败" : identificationJob.status === "paused" ? "识别已暂停" : ["queued","running"].includes(String(identificationJob.status)) ? "识别进行中" : "未匹配识别"} · {Number(identificationJob.completed||0)} / {Number(identificationJob.total||0)}　成功 {Number(identificationJob.matched||0)}　待确认 {Number(identificationJob.needs_confirmation||0)}　失败 {Number(identificationJob.failed||0)} · AI 等待 {Number(identificationJob.ai_waiting||0)}{identificationJob.last_error ? ` · ${identificationJob.last_error}` : ""}</span>
           {(identificationJob.status === "failed" || (identificationJob.status === "completed" && Number(identificationJob.failed||0)>0)) && <Button variant="outline" onClick={()=>void startIdentification({retry_failed:true})}>重试失败项</Button>}
           {identificationJob.status === "running" && <Button variant="outline" onClick={()=>void loadIdentification()}>刷新进度</Button>}</>}
-          {identificationJob.ai_usage && <div>AI 今日请求 {Number(identificationJob.ai_usage.requests||0)} / {Number(identificationJob.ai_usage.budget??300)} · 识别剧数 {Number(identificationJob.ai_usage.identified_titles||0)} · 缓存命中 {Number(identificationJob.ai_usage.cache_hits||0)} · 预算剩余 {Number(identificationJob.ai_usage.remaining||0)}{identificationJob.ai_usage.paused_reason ? ` · ${identificationJob.ai_usage.paused_reason}` : ""}</div>}
+          {identificationJob.ai_usage && <div>每批目标 {Number(identificationJob.ai_usage.batch_size ?? 10)} · 上批 {Number(identificationJob.ai_usage.last_batch || 0)} · 请求中 {Number(identificationJob.ai_usage.active || 0)} · 待处理标题 {Number(identificationJob.ai_usage.pending_titles || 0)}</div>}
+          {identificationJob.ai_usage && <div>AI 今日请求 {Number(identificationJob.ai_usage.requests||0)} / {Number(identificationJob.ai_usage.budget??300)} · 识别剧数 {Number(identificationJob.ai_usage.identified_titles||0)} · 缓存命中 {Number(identificationJob.ai_usage.cache_hits||0)} · 预算剩余 {Number(identificationJob.ai_usage.remaining||0)}</div>}
+          {identificationJob.ai_usage?.paused_reason && <div>{identificationJob.ai_waiting > 0 && "等待重试 · "}{identificationJob.ai_usage.paused_reason}{identificationJob.ai_waiting > 0 && identificationJob.ai_usage.retry_seconds > 0 && ` · ${identificationJob.ai_usage.retry_seconds} 秒后重新检查`}</div>}
         </div>}
         <div className="channel-tabs" role="tablist" aria-label="频道消息筛选">{([["matched","已匹配"],["transferable","可转存"],["processed","已处理"],["unmatched","未匹配"]] as [typeof channelTab,string][]).map(([id,label])=><button type="button" role="tab" aria-selected={channelTab===id} className={channelTab===id?"active":""} key={id} onClick={()=>setChannelTab(id)}>{label}<b>{countText(channelCounts[id])}</b></button>)}</div>
         {channelError && <InlineMessage text={channelError} retry={()=>void loadChannelMessages(1)} />}
@@ -749,7 +783,7 @@ function App() {
           { id: "tmdb", label: "TMDB", icon: Film, title: "TMDB 连接", status: ttdOn ? "来自 TTD · 自动同步" : integrations.tmdb_configured ? "已配置 · 探索/匹配" : "未配置", ok: !!integrations.tmdb_configured, keywords: "tmdb 密钥 api 地址 图片 语言 地区 自动匹配", fields: ["tmdb_auto_match_enabled"] },
           { id: "pan115", label: "115 网盘", icon: HardDrive, title: "115 网盘", status: !pan115Logged ? "未登录 · 同盘转存停用" : cd2State === "connected" ? "同盘转存 + 本地上传" : `115 已登录 · CD2 ${cd2Label}`, ok: pan115Logged && cd2State === "connected", keywords: "115 网盘 cookie 扫码 同盘转存 cd2 令牌 上传 目录", fields: ["cd2_upload_dir"] },
           { id: "gopeed", label: "Gopeed", icon: Download, title: "Gopeed 连接和设置", status: integrations.gopeed_configured ? "已配置" : "未配置", ok: !!integrations.gopeed_configured, keywords: "gopeed 下载 上传 并发 夸克", fields: ["max_downloads","max_uploads"] },
-          { id: "general", label: "通用", icon: Wrench, title: "通用", status: `磁盘预留 ${settings.disk_reserve_gb ?? 20} GB`, ok: true, keywords: "通用 磁盘 预留 ai 识别 预算 上限 暂停 报错 账号 密码 视界登录", fields: ["disk_reserve_gb","ai_identification_enabled","ai_api_base_url","ai_api_key","ai_model","ai_daily_request_budget","ai_failure_threshold"] },
+          { id: "general", label: "通用", icon: Wrench, title: "通用", status: `磁盘预留 ${settings.disk_reserve_gb ?? 20} GB`, ok: true, keywords: "通用 磁盘 预留 ai 识别 预算 上限 暂停 报错 超时 批量 间隔 重试 聚合 账号 密码 视界登录", fields: ["disk_reserve_gb","ai_identification_enabled","ai_api_base_url","ai_api_key","ai_model",...AI_FIELDS.map(([key]) => key)] },
         ];
         const dirty = (g: typeof groups[number]) => g.fields.some(f => JSON.stringify(settings[f] ?? "") !== JSON.stringify(savedSnapshot[f] ?? ""))
           || (g.id === "sites" && Number(credentials.max_unlock_points ?? 0) !== Number(savedSnapshot.max_unlock_points ?? 0))
@@ -815,18 +849,24 @@ function App() {
           {active?.id === "general" && <SettingsSection n="08" title="通用">
             <NumberSetting label="磁盘预留空间（GB）" value={settings.disk_reserve_gb} set={v=>setSettings({...settings,disk_reserve_gb:v})} />
             <div className="setting-line"><div><b>启用 AI 辅助识别</b><small>规则和 TMDB 匹配失败时才调用，默认关闭</small></div><Switch checked={!!settings.ai_identification_enabled} onCheckedChange={v=>setSettings({...settings,ai_identification_enabled:v})} /></div>
+            <p className="settings-help">北京时间零点重置。每批、重试和接口测试各计一次请求。实时标题凑满即发，尾批可少于最小批量。</p>
             <div className="setting-grid">
-              <NumberSetting label="AI 每日请求上限（北京时间，0 停用）" value={settings.ai_daily_request_budget ?? 300} set={v=>setSettings({...settings,ai_daily_request_budget:v})} />
-              <NumberSetting label="连续报错暂停本轮（次）" value={settings.ai_failure_threshold ?? 3} set={v=>setSettings({...settings,ai_failure_threshold:Math.max(1,v)})} />
+              {AI_FIELDS.map(([key, label, , min, max]) => <label className="setting-label" key={key}>
+                {label}
+                <Input type="number" min={min} max={max} step={1} required value={settings[key]}
+                  onChange={e => setSettings({...settings, [key]: e.target.value === "" ? "" : Number(e.target.value)})} />
+                <small>{min} – {max}</small>
+              </label>)}
             </div>
+            {aiError && <span role="alert">{aiError}</span>}
             <div className="setting-grid"><label className="setting-label">AI 接口地址<Input value={settings.ai_api_base_url || ""} onChange={e=>setSettings({...settings,ai_api_base_url:e.target.value})} placeholder="https://api.example.com/v1" /></label><label className="setting-label">AI 模型名<Input value={settings.ai_model || ""} onChange={e=>setSettings({...settings,ai_model:e.target.value})} placeholder="模型名称" /></label></div>
             <label className="setting-label">AI API Key<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={settings.ai_api_key || ""} onChange={e=>setSettings({...settings,ai_api_key:e.target.value})} placeholder={settings.ai_api_key_configured ? "已保存 · 输入新密钥可替换" : "输入 API Key"} /><small>{settings.ai_api_key_configured ? "已配置，密钥不会回显。留空会保留现有密钥。" : "密钥仅保存在服务端。"}</small></label>
-            <Button type="button" variant="outline" disabled={aiTesting} onClick={()=>void testAiSettings()}>{aiTesting&&<LoaderCircle className="animate-spin"/>}测试 AI 接口</Button>
+            <Button type="button" variant="outline" disabled={aiTesting || !!aiError || !settings.ai_identification_enabled || !settings.ai_daily_request_budget} onClick={()=>void testAiSettings()}>{aiTesting&&<LoaderCircle className="animate-spin"/>}测试 AI 接口</Button>
             <label className="setting-label">视界登录用户名<Input autoComplete="username" value={authDraft.username || ""} onChange={e=>setAuthDraft({...authDraft,username:e.target.value})} /></label>
             <div className="setting-grid"><label className="setting-label">当前密码<Input type={"pass"+"word"} autoComplete={"current-"+"pass"+"word"} value={authDraft.current_password || ""} onChange={e=>setAuthDraft({...authDraft,current_password:e.target.value})} placeholder="改账号密码需验证当前密码" /></label><label className="setting-label">新密码（不改留空）<Input type={"pass"+"word"} autoComplete={"new-"+"pass"+"word"} value={authDraft.new_password || ""} onChange={e=>setAuthDraft({...authDraft,new_password:e.target.value})} placeholder="至少 6 位" /></label></div>
             <Button type="button" variant="outline" disabled={!authDraft.username || !authDraft.current_password} onClick={()=>void saveAdminAuth()}>保存视界账号</Button>
           </SettingsSection>}
-          <div className="settings-save"><Button disabled={busy||!settingsLoaded}>{busy&&<LoaderCircle className="animate-spin" />}保存设置</Button></div>
+          <div className="settings-save"><Button disabled={busy||!settingsLoaded||!!aiError}>{busy&&<LoaderCircle className="animate-spin" />}保存设置</Button></div>
           </div>
         </div>
       </form>;

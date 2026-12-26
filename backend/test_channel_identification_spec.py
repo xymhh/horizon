@@ -106,6 +106,8 @@ class Providers:
         self.ai_answer = {"title": NAME, "year": 2024, "season": 2, "episode": 8, "tmdb_id": 999999}
         self.transfer = AsyncMock(return_value={"created_count": 1})
         self.hook = None
+        self.elapsed = 0
+        self.duration = 15
 
     def configure(self, **settings):
         self.settings.update(settings)
@@ -160,7 +162,19 @@ def remote(monkeypatch):
     monkeypatch.setattr(main, "ensure_channel_db_sync", Mock())
     monkeypatch.setattr(main, "create_media_transfer_task", providers.transfer)
     monkeypatch.setattr(main, "get_emby_missing_data", AsyncMock(return_value={"configured": False}))
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", providers.send)
+    async def advance(seconds):
+        providers.elapsed += seconds
+        await asyncio.sleep(0)
+
+    async def scripted_transport(_transport, request, **kwargs):
+        try:
+            return await providers.send(request, **kwargs)
+        finally:
+            providers.elapsed += providers.duration
+
+    monkeypatch.setattr(main.channel_ai, 'now', lambda: time.time() + providers.elapsed)
+    monkeypatch.setattr(main.channel_ai, 'sleep', advance)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", scripted_transport)
     return providers
 
 
@@ -557,10 +571,9 @@ def test_28_capacity_and_rate(remote, client):
     remote.hook = measure
     scan()
     assert 1 <= peak <= 2
-    for stamps, interval in [([t for _, _, t in remote.requests], 0.05),
-                             ([t for _, t in remote.ai_requests], 0.1)]:
-        assert len(stamps) == (80 if interval == 0.05 else 2)
-        assert min(b - a for a, b in zip(stamps, stamps[1:])) >= interval * 0.9
+    stamps = [t for _, _, t in remote.requests]
+    assert len(stamps) == 80 and len(remote.ai_requests) == 4
+    assert min(b - a for a, b in zip(stamps, stamps[1:])) >= 0.045
     report = status(client)
     assert report["total"] == report["completed"] == 40
     assert 0 < report["peak_queued"] <= 3 and 0 < report["peak_workers"] <= 2
@@ -1064,29 +1077,35 @@ def test_ai_year_evidence_is_not_shared(remote):
 
 
 def test_ai_batch_maps_results_by_explicit_input_index(remote):
-    remote.enable_fake_ai(identification_batch_size=3, identification_queue_size=2, identification_tmdb_rps=1000)
+    remote.enable_fake_ai(ai_batch_initial_size=10, ai_batch_min_size=5, ai_batch_max_size=50, identification_batch_size=3, identification_queue_size=2, identification_tmdb_rps=1000)
     for i in range(20):
         seed(f'来源剧{i}', i + 1)
         remote.search[f'正式剧{i}'] = [tv(i + 100, name=f'正式剧{i}')]
-    remote.ai_answer = [{'input_index': i, 'title': f'正式剧{i}', 'tmdb_id': 999999,
-                         'season': 95, 'episode': 1000} for i in reversed(range(20))]
+    async def batch_answer(request, **kwargs):
+        payload = json.loads(request.content)
+        remote.ai_requests.append((payload, time.monotonic()))
+        inputs = json.loads(payload["messages"][0]["content"].splitlines()[-1])
+        content = [{"input_index": item["input_index"], "title": f"正式剧{item['title'].removeprefix('来源剧')}"} for item in reversed(inputs)]
+        return httpx.Response(200, request=request, json={"choices": [{"message": {"content": json.dumps(content, ensure_ascii=False)}}]})
+    remote.send = batch_answer
     scan()
-    assert len(remote.ai_requests) == 1 and len(ai_inputs(remote)) == 20
+    assert len(remote.ai_requests) == 2 and len(ai_inputs(remote)) == 10
     for i in range(20):
         matched(row(i + 1), i + 100, title=f'正式剧{i}')
     assert main.ai_usage_snapshot()['identified_titles'] == 20
 
 
 @pytest.mark.parametrize('indexes', [[0, 0], [0], [1, 2], [False, 1]])
-def test_invalid_batch_never_binds_or_retries(remote, indexes):
+def test_only_unambiguous_indices_bind(remote, indexes):
     remote.enable_fake_ai()
     remote.ai_answer = [{'input_index': index, 'title': NAME} for index in indexes]
     seed('待识别甲')
     seed('待识别乙', 2)
     scan()
-    assert len(remote.ai_requests) == 1 and NAME not in remote.queries
-    failed(1, 'AI')
-    failed(2, 'AI')
+    assert len(remote.ai_requests) == 3
+    expected = [101, None] if indexes == [0] else [None, 101] if indexes == [False, 1] else [None, None]
+    assert [row(i)['tmdb_id'] for i in (1, 2)] == expected
+    assert not main.CHANNEL_DB.get_title_tmdb_mapping("待识别甲")
 
 
 def test_ai_budget_stops_requests_at_limit(remote, monkeypatch, client):
@@ -1104,19 +1123,18 @@ def test_ai_budget_stops_requests_at_limit(remote, monkeypatch, client):
     assert len(remote.ai_requests) == 2 and main.ai_usage_snapshot()['requests'] == 1
 
 
-def test_ai_failure_is_cached_for_seven_days(remote, monkeypatch):
+def test_ai_transient_failures_are_not_cached(remote, monkeypatch):
     remote.enable_fake_ai(identification_ai_rps=1000)
     remote.ai_answer = 503
     now = time.time()
     monkeypatch.setattr(time, 'time', lambda: now)
     assert asyncio.run(main.ai_identify_channel_title('缓存剧 2024 EP02', IMAGE))['error']
+    assert len(remote.ai_requests) == 3
     reopen()
-    now += 7 * 86400 - 1
+    remote.elapsed += 300
+    now += 1
     assert asyncio.run(main.ai_identify_channel_title('缓存剧 2025 EP03', IMAGE))['error']
-    assert len(remote.ai_requests) == 1 and main.ai_usage_snapshot()['cache_hits'] == 1
-    now += 2
-    asyncio.run(main.ai_identify_channel_title('缓存剧 2025 EP04', IMAGE))
-    assert len(remote.ai_requests) == 2
+    assert len(remote.ai_requests) == 6 and main.ai_usage_snapshot()['cache_hits'] == 0
 
 
 def test_filtered_channel_message_never_calls_ai(remote):
@@ -1138,6 +1156,7 @@ def test_ai_pauses_round(remote, code, calls):
     results = asyncio.run(main.ai_identify_channel_titles([f'熔断剧{i}' for i in range(41)], IMAGE))
     assert len(remote.ai_requests) == calls and results[-1]['deferred']
     assert '暂停' in main.ai_usage_snapshot()['paused_reason']
+    remote.elapsed += 300
     remote.ai_answer = {'title': NAME}
     seed('熔断剧40')
     scan()

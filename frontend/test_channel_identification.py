@@ -20,7 +20,7 @@ MESSAGE = {**REF, "title": "示例剧 EP08", "text": "原始正文 第二季", "
            "match_status": "needs_confirmation", "match_reason": "年份冲突",
            "match_candidates": [{"title": "示例剧", "tmdb_id": 101, "year": "2024", "media_type": "tv"}]}
 RUNNING = {"job_id": "j1", "total": 100, "completed": 38, "queued": 1, "running": 1,
-           "matched": 25, "needs_confirmation": 10, "failed": 3, "status": "running",
+           "matched": 25, "needs_confirmation": 10, "failed": 3, "ai_waiting": 2, "status": "running",
            "stage": "tmdb", "last_error": "TMDB 查询超时"}
 DONE = {**RUNNING, "completed": 100, "matched": 87, "running": 0, "queued": 0, "status": "completed"}
 
@@ -110,7 +110,7 @@ def test_36_progress_refresh(ui):
     ui.open()
     for _ in range(2):
         ui.visible(r"38\s*/\s*100")
-        for pattern in [r"(?:成功|已匹配)\D{0,4}25", r"待确认\D{0,4}10", r"失败\D{0,4}3", "TMDB 查询超时", "运行中|识别中|进行中"]:
+        for pattern in [r"(?:成功|已匹配)\D{0,4}25", r"待确认\D{0,4}10", r"失败\D{0,4}3", r"AI 等待\D{0,4}2", "TMDB 查询超时", "运行中|识别中|进行中"]:
             ui.visible(pattern)
         if _ == 0:
             ui.page.reload()
@@ -187,3 +187,48 @@ def test_49_network_retry(ui, failure):
         ui.button("重试|识别未匹配").click()
         ui.visible("识别完成|已完成")
         assert ui.posts == [(JOB, {}), (JOB, {})]
+
+
+def test_ai_cooldown_refreshes_without_resubmitting(ui):
+    ui.report = {**RUNNING, 'status': 'waiting', 'ai_waiting': 62, 'failed': 0, 'last_error': '',
+                 'ai_usage': {'batch_size': 5, 'requests': 29, 'pending_titles': 12, 'remaining': 271,
+                              'paused_reason': 'HTTP 429 限流暂停', 'retry_seconds': 58}}
+    ui.open()
+    for pattern in ['识别等待中', 'AI 等待 62', '失败 0', '每批目标 5', '待处理标题 12', '29 / 300', '等待重试', '429', '58 秒']:
+        ui.visible(pattern)
+    ui.report = {**DONE, 'ai_waiting': 0}
+    ui.visible('100 / 100', timeout=4000)
+    assert not ui.posts
+
+
+@pytest.mark.parametrize('width', [390, 1280])
+def test_ai_settings_validation_and_save(ui, width):
+    page = ui.page
+    page.set_viewport_size({'width': width, 'height': 850})
+    writes = []
+
+    def settings(route):
+        if route.request.method == 'PUT':
+            writes.append(route.request.post_data_json)
+        route.fulfill(json={**(writes[-1] if writes else {}), 'ai_api_key_configured': True, 'ai_api_key': ''})
+
+    page.route('**/api/settings', settings)
+    page.goto('https://horizon.invalid/#/settings')
+    page.get_by_label('搜索设置').fill('批量')
+    initial = page.get_by_label(re.compile('初始批量'))
+    expect(initial).to_have_value('10')
+    expect(page.get_by_label(re.compile('读取超时'))).to_have_value('180')
+    expect(page.get_by_label(re.compile('AI API Key'))).to_have_value('')
+    save = page.get_by_role('button', name='保存设置', exact=True)
+    initial.fill('51')
+    expect(save).to_be_disabled()
+    initial.fill('15')
+    page.get_by_label(re.compile('最小批量')).fill('20')
+    expect(page.get_by_role('alert')).to_contain_text('最小值')
+    expect(save).to_be_disabled()
+    initial.fill('25')
+    expect(save).to_be_enabled()
+    with page.expect_response('**/api/settings'):
+        save.click()
+    assert len(writes) == 1 and writes[0]['ai_batch_initial_size'] == 25 and not writes[0]['ai_api_key']
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')

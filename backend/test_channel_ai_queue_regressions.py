@@ -1,4 +1,4 @@
-"""Red tests for the approved AI batching, retry, and cache behavior.
+"""Regression tests for the approved AI batching, retry, and cache behavior.
 
 All provider traffic is intercepted by the scripted fixture in
 ``test_channel_identification_spec`` and all SQLite state is pytest-isolated.
@@ -45,9 +45,10 @@ def test_transient_ai_failure_is_not_written_as_identification_cache(remote):
     remote.ai_answer = 503
     name = "暂时故障剧"
     first = identify([name])[0]
+    remote.elapsed += 300
     second = identify([name])[0]
     assert first.get("error") and second.get("error")
-    assert len(remote.ai_requests) == 2
+    assert len(remote.ai_requests) == 6
 
 
 def test_ai_timeout_retries_at_most_twice_and_counts_each_request(remote):
@@ -62,6 +63,7 @@ def test_ai_timeout_retries_at_most_twice_and_counts_each_request(remote):
 def test_successful_ai_cache_lasts_thirty_days(remote, monkeypatch):
     remote.enable_fake_ai()
     remote.ai_answer = {"title": "缓存成功剧", "year": 2024}
+    remote.duration = 0
     now = 1_800_000_000.0
     monkeypatch.setattr(time, "time", lambda: now)
     identify(["缓存成功剧"])

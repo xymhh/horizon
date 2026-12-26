@@ -2071,6 +2071,12 @@ async def start_media_task_worker() -> None:
     global _TASK_WORKER, _CHANNEL_AUTO_WORKER, _TTD_SYNC_WORKER
     if _TTD_SYNC_WORKER is None or _TTD_SYNC_WORKER.done():
         _TTD_SYNC_WORKER = asyncio.create_task(ttd_sync_worker())
+    wake_ai_queue()
+    interrupted = await asyncio.to_thread(CHANNEL_DB.get_identification_job)
+    if interrupted and not str(interrupted.get('job_id')).startswith('single-') and (
+            interrupted.get('status') == 'running' or interrupted.get('stage') == 'interrupted'):
+        global _unmatched_tmdb_task
+        _unmatched_tmdb_task = asyncio.create_task(backfill_unmatched_channel_messages(bool(interrupted.get('retry_failed'))))
     startup_session = CONFIG_DIR / "tg_session.session"
     if startup_session.exists():
         try:
@@ -2090,6 +2096,10 @@ async def start_media_task_worker() -> None:
 async def stop_media_task_worker() -> None:
     global _TASK_WORKER, _CHANNEL_AUTO_WORKER, _TTD_SYNC_WORKER
     workers = [task for task in (_TASK_WORKER, _CHANNEL_AUTO_WORKER, _TTD_SYNC_WORKER) if task]
+    if _recognizer and _recognizer.worker and not _recognizer.worker.done():
+        workers.append(_recognizer.worker)
+    if _unmatched_tmdb_task and not _unmatched_tmdb_task.done():
+        workers.append(_unmatched_tmdb_task)
     for task in workers:
         task.cancel()
     await asyncio.gather(*workers, return_exceptions=True)
@@ -2403,8 +2413,10 @@ async def match_synced_channel_message(item: dict[str, Any], existing: dict[str,
         if classification:
             return {**item, "tmdb_id":None, "match_status":classification, "match_reason":reason, "match_candidates":[]}
     subscribed = subscribed_entries_for_title(str(item.get("title") or ""))
-    if subscribed:
-        selected = await match_channel_title(str(item.get("title") or ""), image_base)
+    if existing and existing.get('tmdb_id') and subscribed:
+        selected = await match_channel_rules(str(item.get("title") or ""), image_base)
+        if selected:
+            selected = apply_episode_evidence(selected, title_evidence(item.get('title') or '')['episode'])
         if selected and selected.get("match_status") == "needs_confirmation":
             return {**item, "tmdb_id": None, "media_type": "", "matched_title": "", "matched_year": "", "poster_url": "", "match_status": "needs_confirmation", "match_reason": selected.get("match_reason") or "版本待确认", "match_candidates": selected.get("match_candidates") or []}
         if selected and selected.get("match_status") == "matched":
@@ -2412,7 +2424,23 @@ async def match_synced_channel_message(item: dict[str, Any], existing: dict[str,
     if existing and existing.get("tmdb_id"):
         needs_canonical = existing.get("matched_title") == existing.get("title") or not str(existing.get("matched_year") or "").strip()
         return await canonical_match_for_existing(existing, image_base) if needs_canonical else None
-    return await match_channel_message(item, image_base)
+    return await match_channel_message(item, image_base, priority=0 if subscribed else (1 if item.get('_live', True) else 3))
+
+
+async def store_synced_message(channel_id, item, image_base, live):
+    mid = int(item.get('id') or 0)
+    existing = await asyncio.to_thread(CHANNEL_DB.get_message, channel_id, mid)
+    if existing and not existing['tmdb_id'] and await asyncio.to_thread(CHANNEL_DB.ai_ref_status, channel_id, mid):
+        return
+    matched = await match_synced_channel_message({**item, '_live': live}, existing, image_base)
+    record = db_item_from_match(item, matched)
+    if matched and matched.get('_ai_ticket'):
+        record.update(_ai_ticket=matched['_ai_ticket'], _episode=matched['evidence']['episode'])
+        if existing and existing['match_status'] == 'needs_confirmation' and not record.get('match_candidates'):
+            record.update(match_status='', match_reason='')
+    await asyncio.to_thread(CHANNEL_DB.upsert_message, channel_id, record)
+    if record.get('_ai_ticket'):
+        wake_ai_queue()
 
 
 def seed_mock_channel_database() -> None:
@@ -2463,9 +2491,7 @@ async def sync_channel_database(channel_ids: list[str]) -> None:
                 for message in newest:
                     item = summarize_message(message)
                     if not item.get("link"): continue
-                    existing = CHANNEL_DB.get_message(channel_id, int(item.get("id") or 0))
-                    matched = await match_synced_channel_message(item, existing, image_base)
-                    CHANNEL_DB.upsert_message(channel_id, db_item_from_match(item, matched))
+                    await store_synced_message(channel_id, item, image_base, True)
                 if state.get("backfill_complete"):
                     CHANNEL_DB.update_sync(channel_id, last_sync_at=CHANNEL_DB.now(), last_error="")
                     continue
@@ -2478,9 +2504,7 @@ async def sync_channel_database(channel_ids: list[str]) -> None:
                     for message in messages:
                         item = summarize_message(message)
                         if not item.get("link"): continue
-                        existing = CHANNEL_DB.get_message(channel_id, int(item.get("id") or 0))
-                        matched = await match_synced_channel_message(item, existing, image_base)
-                        CHANNEL_DB.upsert_message(channel_id, db_item_from_match(item, matched))
+                        await store_synced_message(channel_id, item, image_base, False)
                     oldest = min(int(getattr(message, "id", 0) or 0) for message in messages)
                     complete = len(messages) < batch
                     CHANNEL_DB.update_sync(channel_id, oldest_message_id=oldest, newest_message_id=max(int(getattr(message, "id", 0) or 0) for message in messages), stored_count=CHANNEL_DB.get_sync(channel_id).get("stored_count", 0), backfill_complete=complete, last_sync_at=CHANNEL_DB.now(), last_error="")
@@ -3191,11 +3215,12 @@ async def update_settings(request: Request):
         raise HTTPException(status_code=400, detail="设置内容格式不正确")
     for key in LEGACY_SETTING_KEYS:
         payload.pop(key, None)
-    for field, minimum in (("ai_daily_request_budget", 0), ("ai_failure_threshold", 1)):
-        if field in payload and (type(payload[field]) is not int or not minimum <= payload[field] <= 1_000_000):
-            raise HTTPException(status_code=400, detail=f"{field} 必须是 {minimum} 到 1000000 之间的整数")
     async with _SETTINGS_LOCK:
         current = await get_settings_data()
+        try:
+            channel_ai.validate({**channel_ai.DEFAULTS, **current, **payload})
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         state = await asyncio.to_thread(read_phase1_state)
         app_settings = {
             "unlock_budget": max(0, int(payload.pop("unlock_budget", current.get("unlock_budget", 0)) or 0)),
@@ -3212,6 +3237,7 @@ async def update_settings(request: Request):
         public_result = {key: value for key, value in result.items() if key not in SENSITIVE_KEYS}
         public_result["ai_api_key"] = ""
         public_result["ai_api_key_configured"] = bool(str((state.get("settings") or {}).get("ai_api_key") or "").strip())
+        wake_ai_queue()
         return public_result
 
 
@@ -4805,15 +4831,134 @@ _recognizer: channel_ai.TitleRecognizer | None = None
 def ai_recognizer() -> channel_ai.TitleRecognizer:
     global _recognizer
     if _recognizer is None or _recognizer.db is not CHANNEL_DB:
-        _recognizer = channel_ai.TitleRecognizer(CHANNEL_DB)
+        _recognizer = channel_ai.TitleRecognizer(CHANNEL_DB, ai_config)
     return _recognizer
 
 
+def ai_config():
+    return {**channel_ai.DEFAULTS, **(read_phase1_state().get('settings') or {})}
+
+
 def ai_usage_snapshot(settings: dict | None = None) -> dict:
-    if settings is None:
-        settings = read_phase1_state().get("settings") or {}
-    budget = settings.get("ai_daily_request_budget", channel_ai.DEFAULTS["ai_daily_request_budget"])
-    return CHANNEL_DB.ai_usage(channel_ai.usage_day(), budget)
+    cfg = ai_config() if settings is None else {**channel_ai.DEFAULTS, **settings}
+    usage = CHANNEL_DB.ai_usage(channel_ai.usage_day(), cfg['ai_daily_request_budget'])
+    state = CHANNEL_DB.ai_schedule()
+    summary = CHANNEL_DB.ai_summary()
+    reason, delay = channel_ai.gate(cfg, state, usage)
+    size = channel_ai.target(cfg, state)
+    active = _recognizer.active if _recognizer and _recognizer.db is CHANNEL_DB else 0
+    if not reason and summary['waiting'] and not active:
+        if summary['pending_titles'] < size:
+            delay = max(0, summary['oldest'] + cfg['ai_batch_wait_seconds'] - channel_ai.now())
+        reason = '等待实时聚合' if delay else '等待发送'
+    return {**usage, **summary, 'batch_size': size, 'last_batch': state.get('last_size', 0), 'active': active,
+            'paused_reason': reason, 'retry_seconds': max(0, int(delay + 0.99))}
+
+
+def ai_ticket(raw, original, priority):
+    title = clean_channel_title(raw).partition('\n')[0][:240]
+    return (normalize_media_name(title), title, explicit_title_year(raw), original, priority, channel_ai.now())
+
+
+async def apply_ai_answer(name, hint, image_base):
+    # Do not keep all episodes of a long-running show resident. Reuse verification per year.
+    verified = {}
+    while members := await asyncio.to_thread(CHANNEL_DB.ai_members, name):
+        groups = {}
+        for ref in members:
+            key = (ref['title'], ref['year'], ref['original'])
+            original = json.loads(ref['original'])
+            if ref['tmdb_id'] or ref['link_status'] in (None, 'invalid'):
+                outcome = 'matched' if ref['tmdb_id'] else 'filtered'
+                await asyncio.to_thread(CHANNEL_DB.update_identification_result, [ref], None, '', outcome, ai_done=True)
+                continue
+            if key not in verified:
+                mapping = await asyncio.to_thread(CHANNEL_DB.get_title_tmdb_mapping, ref['title'])
+                if mapping:
+                    verified[key] = {**mapping, 'match_status': 'matched', 'match_reason': '已记住的人工版本映射'}
+                else:
+                    raw = f"{ref['title']} {ref['year']}".strip()
+                    verified[key] = await verify_ai_hint(hint, original, raw, image_base)
+            result = apply_episode_evidence(verified[key], ref['episode'])
+            outcome = result['match_status']
+            if outcome == 'failed' and ref['match_status'] == 'needs_confirmation':
+                # Keep the previously verified candidates, even if rules now find nothing.
+                await asyncio.to_thread(CHANNEL_DB.update_identification_result, [ref], None, '', 'needs_confirmation',
+                                        ai_done=True, blocked=bool(hint.get('exhausted')), preserve=True)
+                continue
+            groups.setdefault((key, ref['episode'] if verified[key].get('check_episode') else None), (result, []))[1].append(ref)
+        for result, refs in groups.values():
+            outcome = result['match_status']
+            try:
+                if outcome == 'matched':
+                    await asyncio.to_thread(CHANNEL_DB.save_tmdb_name_cache, result['media_type'], result['tmdb_id'],
+                                            result['title'], result.get('year') or '')
+                await asyncio.to_thread(CHANNEL_DB.update_identification_result, refs, result, result.get('match_reason', ''),
+                                        outcome, ai_done=True, blocked=bool(hint.get('exhausted')))
+            except sqlite3.Error:
+                await asyncio.to_thread(CHANNEL_DB.update_identification_result, refs, None, 'AI 结果写入 SQLite 失败',
+                                        'failed', ai_done=True, blocked=True)
+
+
+async def drain_ai_queue(*, flush=False):
+    """Drain available work, returning the next wake-up delay. No sleeping under locks."""
+    recognizer = ai_recognizer()
+    async with recognizer.drain_lock:
+        try:
+            env = await read_horizon_env()
+        except HTTPException:
+            env = {}
+        image_base = env.get('ENV_TMDB_IMAGE_BASE_URL') or 'https://image.tmdb.org/t/p'
+        while True:
+            cfg = await recognizer.config()
+            state = await asyncio.to_thread(CHANNEL_DB.ai_schedule)
+            size = channel_ai.target(cfg, state)
+            window = await asyncio.to_thread(CHANNEL_DB.ai_window, size * 2)
+            if not window:
+                return None
+            if not cfg.get('ai_identification_enabled') or not cfg.get('tmdb_auto_match_enabled', True):
+                return 60
+            remaining = min(w['oldest'] for w in window) + cfg['ai_batch_wait_seconds'] - channel_ai.now()
+            immediate = flush or remaining <= 0 or any(w['attempts'] or w['rank'] < 0 for w in window)
+            answers, delay = await recognizer.dispatch({w['name']: w['title'] for w in window},
+                {w['name']: w['attempts'] for w in window}, clean_channel_title, durable=True,
+                slots={w['name']: w['slot'] for w in window}, flush=immediate)
+            if not answers:
+                return max(0.1, remaining)
+            progressed = False
+            for name, answer in answers.items():
+                if answer.get('deferred') or (answer.get('retryable') and not answer.get('exhausted')):
+                    continue
+                await apply_ai_answer(name, answer, image_base)
+                progressed = True
+            if delay and not progressed:
+                return delay
+
+
+async def ai_queue_worker(recognizer):
+    while recognizer.db is CHANNEL_DB:
+        recognizer.wake.clear()
+        try:
+            delay = await drain_ai_queue(flush=not _IDENTIFICATION_ACTIVE and bool(
+                (await asyncio.to_thread(CHANNEL_DB.get_identification_job) or {}).get('ai_waiting')))
+        except Exception as exc:
+            logging.warning('AI 队列处理失败 (%s)', type(exc).__name__)
+            delay = 60
+        if recognizer.wake.is_set():
+            continue
+        if delay is None:
+            return
+        try:
+            await asyncio.wait_for(recognizer.wake.wait(), timeout=min(3600, delay))
+        except asyncio.TimeoutError:
+            pass
+
+
+def wake_ai_queue():
+    recognizer = ai_recognizer()
+    recognizer.wake.set()
+    if not recognizer.worker or recognizer.worker.done():
+        recognizer.worker = asyncio.create_task(ai_queue_worker(recognizer))
 
 
 async def ai_identify_channel_titles(titles: list[str], image_base: str) -> list[dict | None]:
@@ -4823,7 +4968,7 @@ async def ai_identify_channel_titles(titles: list[str], image_base: str) -> list
         return [None] * len(titles)
     keys = [normalize_media_name(t) if not classify_channel_resource(t)[0] else "" for t in titles]
     names = {key: clean_channel_title(title) for key, title in zip(keys, titles) if key}
-    results = await ai_recognizer().identify(names, config, clean_channel_title, identification_rate_wait)
+    results = await ai_recognizer().identify(names, clean_channel_title)
     return [results.get(key) for key in keys]
 
 
@@ -4881,22 +5026,11 @@ async def verify_ai_hint(hint: dict | None, original: dict, title: str, image_ba
 @app.post("/api/settings/ai-test")
 async def test_ai_identification(request: Request):
     require_auth(request)
-    state = await asyncio.to_thread(read_phase1_state)
-    config = state.get("settings") if isinstance(state.get("settings"), dict) else {}
-    base = str(config.get("ai_api_base_url") or "").strip().rstrip("/")
-    key = str(config.get("ai_api_key") or "").strip()
-    model = str(config.get("ai_model") or "").strip()
-    if not (base and key and model):
-        raise HTTPException(status_code=400, detail="请先填写接口地址、API Key 和模型名并保存")
-    endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.post(endpoint, headers={"Authorization": f"Bearer {key}"}, json={"model": model, "messages": [{"role": "user", "content": "仅回复 OK"}], "max_tokens": 8})
-            response.raise_for_status()
-        return {"ok": True, "message": "AI 接口连接成功"}
-    except httpx.HTTPError as exc:
-        logging.warning("AI endpoint test failed (%s)", type(exc).__name__)
-        raise HTTPException(status_code=502, detail="AI 接口连接失败，请检查地址、密钥和模型") from None
+    answers, _ = await ai_recognizer().dispatch({'probe': ''}, {}, clean_channel_title, probe=True)
+    answer = answers['probe']
+    if not answer.get('ok'):
+        raise HTTPException(status_code=429 if answer.get('deferred') else 400, detail=answer['error'])
+    return {"ok": True, "message": "AI 接口连接成功"}
 
 
 async def match_channel_title(title: str, image_base: str) -> dict[str, Any] | None:
@@ -5010,7 +5144,7 @@ def channel_message_input(item: dict) -> tuple[str, dict]:
     return raw_for_match if query else "", evidence
 
 
-async def match_channel_message(item: dict[str, Any], image_base: str) -> dict[str, Any] | None:
+async def match_channel_message(item: dict[str, Any], image_base: str, *, priority: int | None = None) -> dict[str, Any] | None:
     if item.get("tmdb_id") or item.get("match_status") == "filtered":
         return item
     state = await asyncio.to_thread(read_phase1_state)
@@ -5021,7 +5155,16 @@ async def match_channel_message(item: dict[str, Any], image_base: str) -> dict[s
     if classification or not raw_for_match:
         return {**item, "match_status": classification or "unmatched", "match_reason": reason or "没有可用标题",
                 "match_candidates": [], "evidence": evidence}
-    result = await match_channel_title(raw_for_match, image_base)
+    if priority is not None and (state.get('settings') or {}).get('ai_identification_enabled'):
+        result = await match_channel_rules(raw_for_match, image_base)
+        if result:
+            result = apply_episode_evidence(result, evidence['episode'])
+            if result.get('ai_eligible') or result.get('match_status') == 'needs_confirmation':
+                return {**item, **result, 'title': item.get('title'), 'evidence': evidence,
+                        'match_status': 'needs_confirmation' if result.get('match_candidates') else 'unmatched',
+                        '_ai_ticket': ai_ticket(raw_for_match, result, priority)}
+    else:
+        result = await match_channel_title(raw_for_match, image_base)
     if result is None:
         result = {"match_status": "failed", "match_reason": "TMDB 无结果或未找到候选"}
     if result.get("match_status") == "failed":
@@ -5041,7 +5184,8 @@ def identification_snapshot() -> dict[str, Any]:
     job = CHANNEL_DB.get_identification_job() or {}
     if not job:
         job = {"status":"idle","total":0,"completed":0,"queued":0,"running":0,"matched":0,"needs_confirmation":0,"failed":0,"peak_queued":0,"peak_workers":0,"peak_batch":0,"stage":"","last_error":""}
-    return {**job, "ai_usage": ai_usage_snapshot()}
+    usage = ai_usage_snapshot()
+    return {**job, 'ai_waiting': usage['waiting'], 'ai_usage': usage}
 
 
 def identification_priority(row: dict, subscribed: bool, cutoff: float) -> int:
@@ -5059,10 +5203,14 @@ def identification_priority(row: dict, subscribed: bool, cutoff: float) -> int:
 async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> None:
     global _IDENTIFICATION_JOB_ID, _IDENTIFICATION_ACTIVE
     async with _IDENTIFICATION_JOB_LOCK:
-        prior = identification_snapshot()
+        prior = await asyncio.to_thread(identification_snapshot)
         if _IDENTIFICATION_ACTIVE:
             return
+        if prior.get('status') == 'waiting' and not retry_failed:
+            wake_ai_queue()
+            return
         if prior.get("status") in {"queued", "running"}:
+            prior.pop("ai_count", None)
             prior = {**prior, "status":"failed", "stage":"interrupted", "last_error":"识别进程中断，可从未完成消息继续"}
             await asyncio.to_thread(CHANNEL_DB.save_identification_job, prior)
         _IDENTIFICATION_ACTIVE = True
@@ -5095,12 +5243,19 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
             "running": 0, "failed": 0, "peak_queued": min(pending, queue_cap), "peak_workers": 0,
             "peak_batch": 0, "stage": "complete", "last_error": "",
         }
-        if not pending:
+        if not pending and not (resumed and prior.get('ai_waiting')):
+            if prior.get('ai_waiting'):
+                wake_ai_queue()
+                _IDENTIFICATION_ACTIVE = False
+                return
             await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
             _IDENTIFICATION_ACTIVE = False
             return
         _IDENTIFICATION_JOB_ID += 1
-        job.update(job_id=f"ident-{int(time.time())}-{_IDENTIFICATION_JOB_ID}", status="running", stage="tmdb")
+        job.update(job_id=f"ident-{time.time_ns()}-{_IDENTIFICATION_JOB_ID}", retry_failed=retry_failed, status="running", stage="tmdb")
+        if resumed:
+            job['ai_count'] = await asyncio.to_thread(CHANNEL_DB.resume_ai, prior.get('job_id'), job['job_id'])
+            job['total'] += job['ai_count']
         await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
         semaphore = asyncio.Semaphore(workers)
         active = 0
@@ -5163,20 +5318,19 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
                             result = {'match_status': 'unmatched', 'match_reason': '没有可用标题'}
                     unresolved = await apply_group(group['refs'], result, ai_enabled)
                     if unresolved:
-                        return raw, unresolved, result
+                        rank = group['priority']
+                        return unresolved, ai_ticket(raw, result, 0 if rank == 0 else rank + 1)
                 finally:
                     active -= 1
                     job['running'] = active
 
         try:
-            if ai_enabled:
-                await ai_recognizer().begin_round()
             cursor = None
-            grouped = {}
             state = await asyncio.to_thread(read_phase1_state)
             subscriptions = {normalize_media_name(x['title']) for x in canonical_subscription_entries(state)
                              if x.get('tmdb_id')}
             cutoff = time.time() - 7 * 86400
+            await asyncio.to_thread(CHANNEL_DB.stage_scan, [], True)
             while True:
                 page = await asyncio.to_thread(CHANNEL_DB.unmatched_identification_page, batch_size, cursor,
                                                retry_failed, include_confirmation=ai_enabled)
@@ -5185,36 +5339,48 @@ async def backfill_unmatched_channel_messages(retry_failed: bool = False) -> Non
                 last = page[-1]
                 cursor = (str(last.get('date') or ''), last['channel_id'], last['message_id'])
                 job['peak_batch'] = max(job['peak_batch'], len(page))
+                ranks = []
+                for row in page:
+                    rank = 0
+                    if ai_enabled:
+                        name = normalize_media_name(channel_message_input(row)[0])
+                        rank = identification_priority(row, name in subscriptions, cutoff)
+                    ranks.append((row['channel_id'], row['message_id'], rank))
+                await asyncio.to_thread(CHANNEL_DB.stage_scan, ranks)
+
+            after = (-1, 0)
+            while page := await asyncio.to_thread(CHANNEL_DB.scan_page, batch_size, after):
+                after = (page[-1]['priority'], page[-1]['seq'])
+                grouped = {}
                 for row in page:
                     raw, evidence = channel_message_input(row)
                     _, reason = classify_channel_resource(row['title'], row['text'])
-                    name = normalize_media_name(raw)
-                    key = (name, evidence['year'], bool(_ANIMATION_HINT_RE.search(raw)),
+                    key = (normalize_media_name(raw), evidence['year'], bool(_ANIMATION_HINT_RE.search(raw)),
                            bool(_LIVE_ACTION_HINT_RE.search(raw)), reason)
-                    group = grouped.setdefault(key, {'raw': raw, 'reason': reason, 'refs': [], 'priority': 4})
+                    group = grouped.setdefault(key, {'raw': raw, 'reason': reason, 'refs': [], 'priority': row['priority']})
                     group['refs'].append({k: row[k] for k in ('channel_id', 'message_id', 'match_status')} |
                                          {'episode': evidence['episode'], 'season': evidence['season']})
-                    if ai_enabled:
-                        rank = identification_priority(row, name in subscriptions, cutoff)
-                        group['priority'] = min(group['priority'], rank)
-
-            groups = sorted(grouped.values(), key=lambda g: g['priority'])
-            pending_ai = []
-            for offset in range(0, len(groups), queue_cap):
-                chunk = groups[offset:offset + queue_cap]
-                results = await asyncio.gather(*(inspect(group) for group in chunk))
-                pending_ai.extend(r for r in results if r)
-            if pending_ai:
+                groups = list(grouped.values())
+                for offset in range(0, len(groups), queue_cap):
+                    chunk = groups[offset:offset + queue_cap]
+                    results = await asyncio.gather(*(inspect(group) for group in chunk))
+                    entries = [r for r in results if r]
+                    if entries:
+                        job['ai_count'] = job.get('ai_count', 0) + sum(len(refs) for refs, _ in entries)
+                        await asyncio.to_thread(CHANNEL_DB.enqueue_ai, entries, job.copy())
+                        wake_ai_queue()
+            await asyncio.to_thread(CHANNEL_DB.stage_scan, [], True)
+            if job.get('ai_count'):
                 job['stage'] = 'AI'
                 await asyncio.to_thread(CHANNEL_DB.save_identification_job, job.copy())
-                hints = await ai_identify_channel_titles([raw for raw, _, _ in pending_ai], image_base)
-                for (raw, refs, original), hint in zip(pending_ai, hints, strict=True):
-                    result = await verify_ai_hint(hint, original, raw, image_base)
-                    await apply_group(refs, result, False)
+                await drain_ai_queue(flush=True)
             job["queued"] = 0
             job["running"] = 0
             job["status"] = "failed" if job["failed"] and not job["matched"] and not job["needs_confirmation"] else "completed"
             job["stage"] = job.get("stage") if job["status"] == "failed" else "complete"
+            if job.get('ai_count'):
+                job.update(status='waiting', stage='AI')
+                wake_ai_queue()
             await asyncio.to_thread(CHANNEL_DB.save_identification_job, job)
             _IDENTIFICATION_ACTIVE = False
         except asyncio.CancelledError:
@@ -5265,6 +5431,8 @@ async def channel_identification_submit(request: Request):
         raise HTTPException(status_code=400, detail="识别请求内容不正确")
     settings = await get_settings_data()
     if not settings.get("tmdb_auto_match_enabled", True):
+        if _IDENTIFICATION_ACTIVE or _IDENTIFICATION_JOB_LOCK.locked():
+            return await asyncio.to_thread(identification_snapshot)
         await backfill_unmatched_channel_messages()
         return await asyncio.to_thread(identification_snapshot)
     channel_id, message_id = str(body.get("channel_id") or ""), body.get("message_id")
@@ -5276,7 +5444,7 @@ async def channel_identification_submit(request: Request):
             raise HTTPException(status_code=404, detail="找不到对应的频道消息")
         if _IDENTIFICATION_ACTIVE or _IDENTIFICATION_JOB_LOCK.locked():
             return await asyncio.to_thread(identification_snapshot)
-        job_id = f"single-{channel_id}-{message_id}-{int(time.time())}"
+        job_id = f"single-{channel_id}-{message_id}-{time.time_ns()}"
         single_job = {"job_id":job_id,"status":"running","total":1,"completed":0,"queued":0,"running":1,"matched":0,"needs_confirmation":0,"failed":0,"peak_queued":1,"peak_workers":1,"peak_batch":1,"stage":"tmdb","last_error":""}
         async with _IDENTIFICATION_JOB_LOCK:
             if _IDENTIFICATION_ACTIVE:
@@ -5287,7 +5455,13 @@ async def channel_identification_submit(request: Request):
             global _IDENTIFICATION_ACTIVE
             try:
                 env = await read_horizon_env()
-                result = await match_channel_message(row, env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p")
+                result = await match_channel_message(row, env.get("ENV_TMDB_IMAGE_BASE_URL") or "https://image.tmdb.org/t/p", priority=-1)
+                if result and result.get('_ai_ticket'):
+                    single_job.update(status='waiting', running=0, stage='AI', ai_count=1)
+                    ref = {**row, 'episode': result['evidence']['episode']}
+                    await asyncio.to_thread(CHANNEL_DB.enqueue_ai, [([ref], result['_ai_ticket'])], single_job)
+                    wake_ai_queue()
+                    return
                 single_job["completed"] = 1
                 single_job["running"] = 0
                 single_job["matched"] = int(bool(result and result.get("tmdb_id")))
@@ -5309,7 +5483,7 @@ async def channel_identification_submit(request: Request):
         asyncio.create_task(single())
         return single_job
     prior = await asyncio.to_thread(identification_snapshot)
-    if _IDENTIFICATION_ACTIVE:
+    if _IDENTIFICATION_ACTIVE or prior.get('status') == 'waiting':
         return prior
     task = asyncio.create_task(backfill_unmatched_channel_messages(bool(body.get("retry_failed"))))
     current = prior
@@ -5363,6 +5537,11 @@ async def channel_messages(request: Request, channel_id: str = "all", page: int 
         "last_check_at": last_check or None,
         "today": result.get("today") or {},
     }
+    if any(item.get('ai_waiting') for item in result['items']):
+        reason = (await asyncio.to_thread(ai_usage_snapshot))['paused_reason'] or '正在识别'
+        for item in result['items']:
+            if item.get('ai_waiting'):
+                item['match_reason'] = f'AI 等待重试 · {reason}'
     return {"channel_id": channel_id, "tab": tab, "items": result["items"], "total": total,
             "page": max(1, page), "page_size": size, "pages": (total + size - 1) // size,
             "sync": sync, "counts": result.get("counts") or {}, "overview": overview}

@@ -91,6 +91,25 @@ class ChannelDatabase:
                 CREATE TABLE IF NOT EXISTS channel_identification_job (
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1), job_json TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS identification_scan (
+                    seq INTEGER PRIMARY KEY, channel_id TEXT, message_id INTEGER, priority INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS scan_order ON identification_scan(priority,seq);
+                CREATE TABLE IF NOT EXISTS ai_schedule(singleton INTEGER PRIMARY KEY, state TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS ai_refs (
+                    channel_id TEXT, message_id INTEGER, name TEXT NOT NULL, title TEXT NOT NULL,
+                    year TEXT, episode INTEGER, original TEXT, priority INTEGER, created REAL, job_id TEXT,
+                    slot INTEGER, attempts INTEGER DEFAULT 0, outcome TEXT DEFAULT '', blocked INTEGER DEFAULT 0,
+                    PRIMARY KEY(channel_id,message_id)
+                );
+                CREATE INDEX IF NOT EXISTS ai_refs_pending ON ai_refs(outcome,name);
+                CREATE INDEX IF NOT EXISTS ai_refs_job ON ai_refs(job_id,outcome);
+                CREATE TRIGGER IF NOT EXISTS ai_refs_cleanup AFTER DELETE ON channel_messages
+                BEGIN DELETE FROM ai_refs WHERE channel_id=OLD.channel_id AND message_id=OLD.message_id; END;
+                CREATE TRIGGER IF NOT EXISTS ai_refs_resolved AFTER UPDATE OF tmdb_id,link_status ON channel_messages
+                WHEN NEW.tmdb_id IS NOT NULL OR NEW.link_status='invalid'
+                BEGIN UPDATE ai_refs SET outcome=CASE WHEN NEW.tmdb_id IS NULL THEN 'filtered' ELSE 'matched' END,
+                    original=NULL,blocked=0 WHERE channel_id=NEW.channel_id AND message_id=NEW.message_id AND outcome=''; END;
                 CREATE TABLE IF NOT EXISTS ai_identification_daily_usage (
                     usage_date TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0,
                     identified_titles INTEGER NOT NULL DEFAULT 0, cache_hits INTEGER NOT NULL DEFAULT 0,
@@ -229,6 +248,8 @@ class ChannelDatabase:
                 (str(channel_id), message_id),
             ).fetchone()
             if existing:
+                if item.get('_ai_ticket') and existing['tmdb_id']:
+                    return False
                 if values[17] == "needs_confirmation":
                     # An explicit ambiguous rematch must clear a stale TMDB identity.
                     values = (*values[:8], values[8], None, values[10], values[11], values[12],
@@ -259,6 +280,11 @@ class ChannelDatabase:
                 row = db.execute("SELECT rowid,title,matched_title,text FROM channel_messages WHERE channel_id=? AND message_id=?", (str(channel_id), message_id)).fetchone()
                 db.execute("DELETE FROM channel_message_fts WHERE rowid=?", (row["rowid"],))
                 db.execute("INSERT INTO channel_message_fts(rowid,title,matched_title,text,channel_id,message_id) VALUES(?,?,?,?,?,?)", (row["rowid"], row["title"], row["matched_title"] or "", row["text"], str(channel_id), message_id))
+            if ticket := item.get('_ai_ticket'):
+                db.execute("DELETE FROM ai_refs WHERE channel_id=? AND message_id=? AND outcome!='' AND blocked=0",
+                           (channel_id, message_id))
+                self._enqueue(db, [{'channel_id': channel_id, 'message_id': message_id,
+                                    'episode': item.get('_episode')}], ticket, '')
         return not bool(existing)
 
     def get_message(self, channel_id: str, message_id: int) -> dict[str, Any] | None:
@@ -396,7 +422,8 @@ class ChannelDatabase:
             )
             rows = db.execute(
                 f"SELECT m.*, s.title AS channel_title, {processed_sql} AS processed, "
-                f"{task_state_sql} AS task_state "
+                f"{task_state_sql} AS task_state, EXISTS(SELECT 1 FROM ai_refs a WHERE a.channel_id=m.channel_id "
+                "AND a.message_id=m.message_id AND a.outcome='') AS ai_waiting "
                 f"FROM channel_messages m LEFT JOIN channel_sync_state s ON s.channel_id=m.channel_id "
                 f"WHERE {base} AND ({tab_sql[tab]}) "
                 f"ORDER BY COALESCE(m.date,'') DESC, m.message_id DESC LIMIT ? OFFSET ?",
@@ -436,15 +463,121 @@ class ChannelDatabase:
         with self._lock, self.connect() as db:
             db.execute("INSERT INTO channel_identification_cache(cache_key,result_json,expires_at,rules_version,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET result_json=excluded.result_json,expires_at=excluded.expires_at,rules_version=excluded.rules_version,updated_at=excluded.updated_at", (cache_key, json.dumps(result, ensure_ascii=False) if result is not None else "null", float(expires_at), rules_version, self.now()))
 
+    def ai_schedule(self) -> dict:
+        with self._lock, self.connect() as db:
+            row = db.execute('SELECT state FROM ai_schedule WHERE singleton=1').fetchone()
+            return json.loads(row[0]) if row else {}
+
+    def save_ai_schedule(self, state: dict) -> None:
+        with self._lock, self.connect() as db:
+            db.execute('INSERT OR REPLACE INTO ai_schedule VALUES(1,?)', (json.dumps(state),))
+
+    def stage_scan(self, ranks: list, reset: bool = False) -> None:
+        # Disk-backed priority sort. Keep only one keyset page in Python.
+        with self._lock, self.connect() as db:
+            if reset:
+                db.execute('DELETE FROM identification_scan')
+            db.executemany('INSERT INTO identification_scan(channel_id,message_id,priority) VALUES(?,?,?)', ranks)
+
+    def scan_page(self, limit: int, after: tuple) -> list[dict]:
+        with self._lock, self.connect() as db:
+            return [dict(row) for row in db.execute('''SELECT m.channel_id,m.message_id,m.title,m.text,
+                    m.match_status,s.priority,s.seq FROM identification_scan s JOIN channel_messages m
+                    USING(channel_id,message_id) WHERE (s.priority,s.seq)>(?,?) ORDER BY s.priority,s.seq LIMIT ?''',
+                    (*after, limit))]
+
+    @staticmethod
+    def _enqueue(db, refs, ticket, job_id):
+        name, title, year, original, priority, created = ticket
+        for ref in refs:
+            keys = (str(ref['channel_id']), int(ref['message_id']))
+            db.execute('''INSERT INTO ai_refs(channel_id,message_id,name,title,year,episode,original,priority,created,job_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(channel_id,message_id) DO UPDATE SET
+                priority=MIN(priority,excluded.priority),job_id=COALESCE(NULLIF(excluded.job_id,''),job_id)
+                WHERE outcome='' ''', (*keys, name, title, year, ref.get('episode'), json.dumps(original, ensure_ascii=False),
+                                       priority, created, job_id))
+            candidates = original.get('match_candidates') or []
+            db.execute("""UPDATE channel_messages SET match_status=CASE WHEN match_status='needs_confirmation'
+                OR ? THEN 'needs_confirmation' ELSE 'unmatched' END,
+                match_candidates=CASE WHEN match_candidates='[]' THEN ? ELSE match_candidates END,
+                match_reason=CASE WHEN match_status='needs_confirmation' THEN match_reason ELSE ? END
+                WHERE channel_id=? AND message_id=? AND tmdb_id IS NULL""",
+                (bool(candidates), json.dumps(candidates, ensure_ascii=False),
+                 original.get('match_reason', '') if candidates else 'AI 等待重试', *keys))
+
+    def enqueue_ai(self, entries: list, job: dict) -> None:
+        with self._lock, self.connect() as db:
+            for refs, ticket in entries:
+                for ref in refs:
+                    db.execute("DELETE FROM ai_refs WHERE channel_id=? AND message_id=? AND outcome!=''",
+                               (ref['channel_id'], ref['message_id']))
+                self._enqueue(db, refs, ticket, job['job_id'])
+            self._write_identification_job(db, job)
+
+    def ai_window(self, size: int) -> list[dict]:
+        # A title occupies one slot regardless of how many messages reference it.
+        with self._lock, self.connect() as db:
+            return [dict(row) for row in db.execute("""SELECT name,title,MIN(priority) AS rank,
+                MIN(a.rowid) AS seq,MIN(created) AS oldest,MAX(attempts) AS attempts,MAX(slot) AS slot FROM ai_refs a
+                WHERE outcome='' GROUP BY name ORDER BY rank,seq LIMIT ?""", (min(size, 100),))]
+
+    def ai_summary(self) -> dict:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT COUNT(*),COUNT(DISTINCT name),MIN(created) FROM ai_refs WHERE outcome='' ").fetchone()
+            return dict(waiting=row[0], pending_titles=row[1], oldest=row[2])
+
+    def ai_members(self, name: str) -> list[dict]:
+        with self._lock, self.connect() as db:
+            return [dict(row) for row in db.execute('''SELECT a.*,m.tmdb_id,m.match_status,m.link_status
+                FROM ai_refs a LEFT JOIN channel_messages m USING(channel_id,message_id)
+                WHERE a.name=? AND a.outcome='' LIMIT 100''', (name,))]
+
+    def ai_ref_status(self, channel_id, message_id):
+        with self._lock, self.connect() as db:
+            row = db.execute('SELECT outcome,blocked FROM ai_refs WHERE channel_id=? AND message_id=?',
+                             (channel_id, message_id)).fetchone()
+            return bool(row and (not row[0] or row[1]))
+
+    def resume_ai(self, job_id: str, new_id: str) -> int:
+        with self._lock, self.connect() as db:
+            return db.execute("UPDATE ai_refs SET job_id=? WHERE job_id=? AND outcome=''",
+                              (new_id, job_id)).rowcount
+
+    def ai_cache_page(self, keys, now):
+        with self._lock, self.connect() as db:
+            rows = db.execute(f"SELECT cache_key,result_json,rules_version FROM channel_identification_cache "
+                              f"WHERE expires_at>? AND cache_key IN ({','.join('?' for _ in keys)})", (now, *keys))
+            results = {}
+            for key, data, version in rows:
+                try:
+                    results[key] = (json.loads(data), version)
+                except (ValueError, TypeError):
+                    continue
+            return results
+
     def get_identification_job(self) -> dict[str, Any] | None:
         with self._lock, self.connect() as db:
             row = db.execute("SELECT job_json FROM channel_identification_job WHERE singleton=1").fetchone()
-        if not row:
-            return None
-        try:
-            return json.loads(row[0])
-        except (TypeError, json.JSONDecodeError):
-            return None
+            if not row:
+                return None
+            try:
+                job = json.loads(row[0])
+            except (TypeError, json.JSONDecodeError):
+                return None
+            # The base snapshot counts rule-only outcomes. AI results commit with each reference.
+            if job.get('ai_count'):
+                counts = dict(db.execute('SELECT outcome,COUNT(*) FROM ai_refs WHERE job_id=? GROUP BY outcome',
+                                         (job['job_id'],)))
+                job['ai_waiting'] = counts.pop('', 0)
+                job['completed'] += job['ai_count'] - job['ai_waiting']
+                for key in ('matched', 'needs_confirmation', 'failed', 'filtered'):
+                    job[key] = job.get(key, 0) + counts.get(key, 0)
+                if job.get('status') == 'waiting' and not job['ai_waiting']:
+                    job['status'] = 'failed' if job['failed'] and not (job['matched'] or job['needs_confirmation']) else 'completed'
+                    job['stage'] = 'AI' if job['failed'] else 'complete'
+                if counts.get('failed') and not job.get('last_error'):
+                    job['last_error'] = 'AI 识别或 TMDB 验证失败，请查看消息详情'
+            return job
 
     def save_identification_job(self, job: dict[str, Any]) -> None:
         with self._lock, self.connect() as db:
@@ -463,13 +596,18 @@ class ChannelDatabase:
                 "budget": budget, "remaining": remaining, "budget_exhausted": remaining == 0,
                 "paused_reason": reason or ("今日 AI 预算已用完，次日恢复" if not remaining else "")}
 
-    def reserve_ai_request(self, day: str, budget: int) -> bool:
+    def reserve_ai_request(self, day: str, budget: int, names=(), schedule=None) -> bool:
         """The conditional update and insert share a SQLite write transaction."""
         with self._lock, self.connect() as db:
             db.execute("INSERT OR IGNORE INTO ai_identification_daily_usage(usage_date,updated_at) VALUES(?,?)",
                        (day, self.now()))
-            return db.execute("UPDATE ai_identification_daily_usage SET requests=requests+1,updated_at=? "
+            reserved = db.execute("UPDATE ai_identification_daily_usage SET requests=requests+1,updated_at=? "
                               "WHERE usage_date=? AND requests<?", (self.now(), day, budget)).rowcount == 1
+
+            if reserved and schedule is not None:
+                db.executemany("UPDATE ai_refs SET attempts=attempts+1,slot=? WHERE name=? AND outcome=''", names)
+                db.execute('INSERT OR REPLACE INTO ai_schedule VALUES(1,?)', (json.dumps(schedule),))
+            return reserved
 
     def record_ai_usage(self, day: str, titles: int = 0, hits: int = 0, pause: str | None = None) -> None:
         with self._lock, self.connect() as db:
@@ -482,6 +620,9 @@ class ChannelDatabase:
     @staticmethod
     def _identification_pending_sql(retry_failed: bool, include_confirmation: bool = False) -> str:
         eligible = "tmdb_id IS NULL AND link_status!='invalid'"
+        blocked = "" if retry_failed else " OR a.blocked=1"
+        eligible += (" AND NOT EXISTS (SELECT 1 FROM ai_refs a WHERE a.channel_id=channel_messages.channel_id "
+                     f"AND a.message_id=channel_messages.message_id AND (a.outcome=''{blocked}))")
         if retry_failed:
             return f"{eligible} AND match_status='failed'"
         extra = ", 'needs_confirmation'" if include_confirmation else ""
@@ -512,7 +653,7 @@ class ChannelDatabase:
 
     def update_identification_result(
         self, refs: list[dict[str, Any]], matched: dict[str, Any] | None, reason: str = "",
-        status: str = "unmatched", *, final_job: dict[str, Any] | None = None,
+        status: str = "unmatched", *, preserve: bool = False, ai_done: bool = False, blocked: bool = False, final_job: dict[str, Any] | None = None,
     ) -> int:
         if not refs:
             return 0
@@ -520,6 +661,13 @@ class ChannelDatabase:
         with self._lock, self.connect() as db:
             count = 0
             for ref in refs:
+                if ai_done:
+                    db.execute("UPDATE ai_refs SET outcome=?,blocked=?,original=NULL WHERE channel_id=? AND message_id=? AND outcome=''",
+                               (status, int(blocked), ref['channel_id'], ref['message_id']))
+                    if preserve or ref.get('tmdb_id') or ref.get('link_status') in (None, 'invalid'):
+                        continue
+                if status == 'failed' and ref.get('match_status') == 'needs_confirmation':
+                    continue
                 if matched and matched.get("match_status") == "needs_confirmation":
                     cursor = db.execute("UPDATE channel_messages SET tmdb_id=NULL,matched_title='',matched_year='',media_type=NULL,poster_url='',rating=NULL,match_status='needs_confirmation',match_reason=?,match_candidates=?,updated_at=? WHERE channel_id=? AND message_id=? AND tmdb_id IS NULL", (str(matched.get("match_reason") or reason), json.dumps(matched.get("match_candidates") or [], ensure_ascii=False), now, str(ref['channel_id']), int(ref['message_id'])))
                 elif matched and matched.get("tmdb_id") and matched.get("media_type") in {'movie','tv'}:

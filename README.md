@@ -2,7 +2,7 @@
 
 视界 Horizon 是中文影视探索与频道任务面板，使用 React、TypeScript、Vite、Tailwind CSS、shadcn/ui 风格组件和 FastAPI。FastAPI 提供密码登录、签名 Cookie 会话、队列与频道状态读取，三渠道（Re0/dian115/hdhaven）直连，资源进 115 后不负责整理。凭据保存在视界自己的配置目录，浏览器端不接触密钥。
 
-[变更记录](CHANGELOG.md) · [运行诊断与构建核验](docs/operations.md)
+[变更记录](CHANGELOG.md) · [AI 批量识别](docs/ai-batch-identification.md) · [运行诊断与构建核验](docs/operations.md)
 
 ## 本地演示
 
