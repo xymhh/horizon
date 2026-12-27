@@ -1119,11 +1119,20 @@ class ChannelDatabase:
         with self._lock, self.connect() as db:
             # 新消息优先：旧消息大多是已入库集的重复分享，跳过后不建任务，
             # 若正序取前 N 条，每轮都会卡在同一批旧消息上，新集永远排不到。
-            # 已判定处理完（建了任务/集已齐）的打 auto_processed_at 标记不再重扫。
+            # 已完成/已入队消息用 auto_processed_at 去重。自动任务失败后延迟重试，
+            # 最多三次，避免失败任务永久把订阅消息挡在扫描队列外。
             rows=db.execute(f"""SELECT m.* FROM channel_messages m WHERE m.tmdb_id IN ({marks})
               AND m.link_status!='invalid' AND m.date >= datetime('now', ?)
-              AND COALESCE(m.auto_processed_at,'')=''
-              AND NOT EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id)
+              AND (COALESCE(m.auto_processed_at,'')='' OR EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id AND t.source='auto' AND t.status='failed'))
+              AND NOT EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id
+                AND t.status NOT IN ('failed','done'))
+              AND NOT EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id
+                AND t.status='done')
+              AND (NOT EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id)
+                OR ((SELECT COUNT(*) FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id
+                    AND t.source='auto' AND t.status='failed') < 3
+                  AND (SELECT MAX(t.updated_at) FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id
+                       AND t.source='auto' AND t.status='failed') <= datetime('now','-10 minutes')))
               ORDER BY m.date DESC, m.message_id DESC LIMIT ?""", [*ids, f"-{max(1,int(days))} days", max(1,min(limit,500))]).fetchall()
         return [dict(r) for r in rows]
 

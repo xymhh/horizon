@@ -90,9 +90,9 @@ class Channels:
 
     def details(self):
         self.page.get_by_text(MESSAGE["title"], exact=True).click()
-        dialog = self.page.get_by_role("dialog")
-        expect(dialog).to_contain_text("年份冲突")
-        return dialog
+        detail = self.page.get_by_label("频道消息详情")
+        expect(detail).to_contain_text("年份冲突")
+        return detail
 
     def visible(self, pattern, timeout=1200):
         expect(self.page.locator("body")).to_contain_text(re.compile(pattern), timeout=timeout)
@@ -148,7 +148,7 @@ def test_38_trigger_scope(ui, single):
         ui.button("识别未匹配").click()
     ui.visible("暂无未匹配消息")
     assert ui.posts == [(JOB, REF if single else {})]
-    expect(ui.page.get_by_role("tab", name=re.compile("未匹配"))).to_contain_text("0")
+    expect(ui.page.get_by_role("tab", name=re.compile("待识别|未匹配"))).to_contain_text("0")
 
 
 @pytest.mark.parametrize("failure", ["start", "refresh", "confirm"])

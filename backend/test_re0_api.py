@@ -1075,6 +1075,30 @@ class TransferPolicyTests(unittest.TestCase):
             rows=db.list_recent_subscribed_unprocessed([77],7,3)
             self.assertEqual([r["message_id"] for r in rows],[4,3,2])
 
+    def test_auto_scan_retries_old_failed_auto_tasks_with_a_three_attempt_limit(self):
+        from backend.channel_db import ChannelDatabase
+        from datetime import datetime, timedelta, timezone
+        with tempfile.TemporaryDirectory() as folder:
+            db=ChannelDatabase(Path(folder)/"ch.sqlite")
+            now=datetime.now(timezone.utc)
+            db.upsert_message("c1", {"id": 1, "date": now.isoformat(), "text": "t",
+                "link": "https://pan.quark.cn/s/x", "link_type": "quark", "title": "剧集",
+                "matched_title": "剧集", "tmdb_id": 77, "media_type": "tv"})
+            base={"dedupe_key":"share-1", "source":"auto", "source_url":"https://pan.quark.cn/s/x",
+                "channel_id":"c1", "message_id":1, "tmdb_id":77, "media_type":"tv", "title":"剧集",
+                "status":"failed", "stage":"download", "task_id":"failed-1"}
+            self.assertTrue(db.create_media_task(base))
+            self.assertEqual(db.list_recent_subscribed_unprocessed([77],7,3), [])
+            with db.connect() as conn:
+                conn.execute("UPDATE media_transfer_tasks SET updated_at=datetime('now','-11 minutes') WHERE task_id='failed-1'")
+            self.assertEqual([r["message_id"] for r in db.list_recent_subscribed_unprocessed([77],7,3)], [1])
+            db.create_media_task({**base, "task_id":"done-2", "dedupe_key":"share-2", "status":"done"})
+            self.assertEqual(db.list_recent_subscribed_unprocessed([77],7,3), [])
+            db.delete_media_task("done-2")
+            for attempt in (2, 3):
+                db.create_media_task({**base, "task_id":f"failed-{attempt}", "dedupe_key":f"share-{attempt}"})
+            self.assertEqual(db.list_recent_subscribed_unprocessed([77],7,3), [])
+
 
 
 class TaskActionApiTests(unittest.TestCase):
