@@ -104,7 +104,14 @@ function sizeParts(value: unknown): [string, string] {
   if (n >= 1024) return [(n / 1024).toFixed(1), "KB"];
   return [String(n), "B"];
 }
-function speedText(value: unknown) { const [v, u] = sizeParts(value); return `${v} ${u}/s`; }
+function speedText(value: unknown) {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0 B/s";
+  if (n < 1) return "<1 B/s";
+  if (n < 10) return `${n.toFixed(1)} B/s`;
+  const [v, u] = sizeParts(n);
+  return `${Number(v).toLocaleString("zh-CN", { maximumFractionDigits: 1 })} ${u}/s`;
+}
 function gbText(value: unknown) { return (Number(value || 0) / 1024 ** 3).toFixed(2); }
 function percent(item: Row) {
   const done = item._source === "CD2" || item.status === "uploading" || item.status === "pending_upload" ? Number(item.transferred || 0) : Number(item.downloaded || item.transferred || 0);
@@ -1006,7 +1013,7 @@ function renderTaskRows(rows:Row[], expanded:string, setExpanded:(x:string)=>voi
     })}
   </>;
 }
-function etaText(item:Row){const total=Number(item.total_size||item.size||0);const done=Number(item.transferred||item.downloaded||0);const speed=Number(item.speed||0);if(!speed||total<=done)return "";const sec=Math.round((total-done)/speed);return sec<60?`剩约 ${sec} 秒`:sec<3600?`剩约 ${Math.ceil(sec/60)} 分钟`:`剩约 ${(sec/3600).toFixed(1)} 小时`;}
+function etaText(item:Row){const total=Number(item.total_size||item.size||0);const done=Number(item.transferred||item.downloaded||0);const speed=Number(item.speed||0);if(!Number.isFinite(speed)||speed<1||total<=done)return "";const sec=Math.round((total-done)/speed);if(sec>7*24*3600)return "剩余时间暂不可估";return sec<60?`剩约 ${sec} 秒`:sec<3600?`剩约 ${Math.ceil(sec/60)} 分钟`:sec<24*3600?`剩约 ${Math.ceil(sec/3600)} 小时`:`剩约 ${Math.ceil(sec/(24*3600))} 天`; }
 const TaskCenterRow = memo(function TaskCenterRow({item,busy,onAction}:{item:Row;busy:boolean;onAction:(action:string,ids?:string[],confirmed?:boolean)=>Promise<void>}) {
   const status = String(item.status || "pending_download");
   const paused = status === "pause" || status === "paused";
