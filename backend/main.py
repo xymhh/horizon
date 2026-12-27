@@ -3337,15 +3337,19 @@ def hdhaven_login_error(result: dict[str, Any]) -> str:
     return error or "hdhaven 登录验证失败，请改用 Cookie 登录"
 
 
-async def channel_params(site: str = "") -> dict[str, Any]:
+async def channel_params(site: str = "", force_hdhaven: bool = False) -> dict[str, Any]:
     """视界自己的渠道凭据；只有 hdhaven 搜索/转存才经内嵌浏览器换 Cookie，
     不能让 hdhaven 登录失败连带 dian115 搜索一起报错。"""
     params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
-    if site == "hdhaven" and not str(params.get("hdhaven_cookie") or "").strip():
+    if site == "hdhaven" and (force_hdhaven or not str(params.get("hdhaven_cookie") or "").strip()):
         username = str(params.get("hdhaven_username") or "").strip()
         password = str(params.get("hdhaven_password") or "")
         if username and password:
-            result = await hdhaven_login.get_cookie(username, password, wait_seconds=25)
+            result = await hdhaven_login.get_cookie(
+                username, password, force=force_hdhaven, wait_seconds=45,
+                solver_url=str(params.get("hdhaven_turnstile_solver_url") or ""),
+                solver_key=str(params.get("hdhaven_turnstile_solver_key") or ""),
+            )
             if result.get("ok") and result.get("cookie"):
                 params["hdhaven_cookie"] = result["cookie"]
                 # 回写落盘，重启后不用重新过人机验证。
@@ -3395,18 +3399,16 @@ async def channel_login(site: str, request: Request):
     updates = {k: body[k] for k in site_channels.CHANNEL_KEYS[site] if k in body}
     await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, updates)
     params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
-    if site == "hdhaven" and not str(params.get("hdhaven_cookie") or "").strip():
-        username = str(params.get("hdhaven_username") or "").strip()
-        password = str(params.get("hdhaven_password") or "")
-        if username and password:
-            result = await hdhaven_login.get_cookie(username, password, wait_seconds=45)
-            if result.get("ok") and result.get("cookie"):
-                await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"hdhaven_cookie": result["cookie"]})
-                params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
-            elif result.get("pending"):
-                raise HTTPException(status_code=409, detail=hdhaven_login_error(result))
-            else:
-                raise HTTPException(status_code=422, detail=hdhaven_login_error(result))
+    if site == "hdhaven" and (
+        not str(params.get("hdhaven_cookie") or "").strip()
+        or any(str(body.get(key) or "").strip() for key in (
+            "hdhaven_username", "hdhaven_password", "hdhaven_turnstile_solver_url", "hdhaven_turnstile_solver_key"
+        ))
+    ):
+        params = await channel_params("hdhaven", force_hdhaven=bool(str(params.get("hdhaven_cookie") or "").strip()))
+        if not str(params.get("hdhaven_cookie") or "").strip():
+            raise HTTPException(status_code=422, detail="hdhaven 没有可用会话")
+        await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"hdhaven_cookie": params["hdhaven_cookie"]})
     re0_info = None
     if site == "re0" and (str(body.get("re0_password") or "").strip() or not site_channels.re0_configured(params)):
         username = str(params.get("re0_username") or "").strip()
@@ -3582,7 +3584,11 @@ async def site_resource_search(request: Request):
         raise HTTPException(status_code=400, detail="资源检索需要 TMDB ID 和媒体类型")
     try:
         params = await channel_params(site)
-        rows = await asyncio.to_thread(site_channels.search_site, site, media_type, tmdb_id, params)
+        try:
+            rows = await asyncio.to_thread(site_channels.search_site, site, media_type, tmdb_id, params)
+        except site_channels.HdhavenAuthError:
+            params = await channel_params(site, force_hdhaven=True)
+            rows = await asyncio.to_thread(site_channels.search_site, site, media_type, tmdb_id, params)
     except (RuntimeError, HTTPException) as exc:
         detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
         return {"items": [], "error": detail, "upstream_unavailable": True}
@@ -3623,10 +3629,19 @@ async def site_resource_transfer(request: Request):
             # 手动确认即授权花费该条积分；实际积分高于确认数仍在渠道层拦截
             params = {**params, "max_unlock_points": max(int(params.get("max_unlock_points") or 0), points)}
         try:
-            row = await asyncio.to_thread(
-                site_channels.unlock_site, site, ref, points,
-                media_type if media_type in {"movie", "tv"} else "tv", tmdb_id, params,
-            )
+            try:
+                row = await asyncio.to_thread(
+                    site_channels.unlock_site, site, ref, points,
+                    media_type if media_type in {"movie", "tv"} else "tv", tmdb_id, params,
+                )
+            except site_channels.HdhavenAuthError:
+                params = await channel_params(site, force_hdhaven=True)
+                if body.get("confirm_paid") is True:
+                    params = {**params, "max_unlock_points": max(int(params.get("max_unlock_points") or 0), points)}
+                row = await asyncio.to_thread(
+                    site_channels.unlock_site, site, ref, points,
+                    media_type if media_type in {"movie", "tv"} else "tv", tmdb_id, params,
+                )
         except RuntimeError as exc:
             print(f"{site} 转存解锁失败：{exc}", flush=True)
             raise HTTPException(status_code=422, detail=str(exc)) from exc

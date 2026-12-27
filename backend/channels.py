@@ -401,7 +401,11 @@ def _unlock_dian115(ref, declared_points, query, params):
 
 # ==================== hdhaven（栖影） ====================
 
-def _hdhaven_cookie(params, force=False):
+class HdhavenAuthError(RuntimeError):
+    """Hdhaven session expired and can be refreshed by the authenticated API layer."""
+
+
+def _hdhaven_cookie(params):
     cookie = _cookie(params, "hdhaven_cookie")
     if cookie:
         return cookie
@@ -414,13 +418,8 @@ def _hdhaven_call(params, method, path, body=None):
         method, HDHAVEN_BASE + path, cookie=cookie, body=body,
         extra_headers={"Referer": HDHAVEN_BASE + "/"},
     )
-    if status == 401 and not _cookie(params, "hdhaven_cookie"):
-        # 自动登录的 Cookie 失效：让 horizon 强制重新登录一次再重试
-        cookie = _hdhaven_cookie(params, force=True)
-        status, text = _http(
-            method, HDHAVEN_BASE + path, cookie=cookie, body=body,
-            extra_headers={"Referer": HDHAVEN_BASE + "/"},
-        )
+    if status == 401:
+        raise HdhavenAuthError("hdhaven 登录已失效，需要刷新会话")
     payload = _json(text)
     if payload is None:
         raise RuntimeError(f"hdhaven 返回非 JSON 内容（HTTP {status}）")
@@ -558,6 +557,7 @@ def _unlock_hdhaven(ref, declared_points, query, params):
 CREDENTIAL_KEYS = [
     "dian115_email", "dian115_password", "dian115_cookie",
     "hdhaven_username", "hdhaven_password", "hdhaven_cookie",
+    "hdhaven_turnstile_solver_url", "hdhaven_turnstile_solver_key",
     "re0_username", "re0_password", "re0_cookie",
     "re0_client_secret", "re0_access_token", "re0_refresh_token",
     "max_unlock_points",
@@ -598,7 +598,7 @@ def masked_credentials(path) -> dict:
         if key == "max_unlock_points":
             out[key] = int(value or 0)
             out[key + "_configured"] = True
-        elif key.endswith(("_email", "_username")):
+        elif key.endswith(("_email", "_username", "_solver_url")):
             out[key] = str(value or "")
             out[key + "_configured"] = bool(str(value or "").strip())
         else:
@@ -1000,7 +1000,8 @@ def verify_channel(site: str, params: dict) -> dict:
 
 CHANNEL_KEYS = {
     "dian115": ["dian115_email", "dian115_password", "dian115_cookie"],
-    "hdhaven": ["hdhaven_username", "hdhaven_password", "hdhaven_cookie"],
+    "hdhaven": ["hdhaven_username", "hdhaven_password", "hdhaven_cookie",
+                "hdhaven_turnstile_solver_url", "hdhaven_turnstile_solver_key"],
     "re0": ["re0_username", "re0_password", "re0_cookie",
             "re0_client_secret", "re0_access_token", "re0_refresh_token"],
 }

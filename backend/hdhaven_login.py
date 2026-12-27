@@ -1,9 +1,8 @@
 """hdhaven 账号密码自动登录（移植自 CSX 的 hdhaven 实现）。
 
 hdhaven 登录强制 Cloudflare Turnstile 人机验证，账号密码无法直接程序登录。
-这里照 CSX 的做法：cloakbrowser 临时浏览器会话把本地 Turnstile 挂载页注入
-hdhaven.com/login，渲染官方组件求一次性 token，再 POST /api/auth/login
-换 hdh_session cookie。
+支持配置兼容的 Turnstile 求解网关优先获取一次性 token，并以 cloakbrowser
+本地浏览器作为回退，再 POST /api/auth/login 换 hdh_session cookie。
 
 为什么登录放在 horizon 侧而不是 TTD 插件里：冷启动浏览器 + 求解 token
 可能超过 TTD 插件单站 15 秒查询时限。horizon 侧完成登录并缓存 cookie，
@@ -200,8 +199,87 @@ class _BrowserSession:
 _SESSION = _BrowserSession()
 
 
-def _mint_turnstile_token(site_key: str) -> str:
-    """在临时浏览器会话中渲染并执行 Turnstile，返回一次性 token。"""
+def _solver_url(value: str) -> str:
+    endpoint = str(value or "").strip().rstrip("/")
+    if not endpoint:
+        return ""
+    parsed = urlsplit(endpoint)
+    local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    if parsed.scheme != "https" and not (parsed.scheme == "http" and local):
+        raise HdhavenLoginError("Turnstile 求解网关须使用 HTTPS（本机服务可用 HTTP）")
+    if not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise HdhavenLoginError("Turnstile 求解网关地址格式不正确")
+    return endpoint
+
+
+def _solver_token_from_result(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    solution = payload.get("solution")
+    if isinstance(solution, dict):
+        return str(solution.get("token") or solution.get("gRecaptchaResponse") or "").strip()
+    if isinstance(solution, str):
+        return solution.strip()
+    return str(payload.get("token") or "").strip()
+
+
+def _external_turnstile_token(site_key: str, endpoint: str, api_key: str) -> str:
+    """Try a configured Turnstile gateway. The site login is never sent to it."""
+    endpoint = _solver_url(endpoint)
+    if not endpoint:
+        return ""
+    headers = {"X-API-Key": str(api_key or "").strip()} if str(api_key or "").strip() else {}
+    timeout = httpx.Timeout(TOKEN_TIMEOUT + 15)
+    payload = {"url": f"{HDHAVEN_BASE}/login", "sitekey": site_key, "action": "login", "timeout": TOKEN_TIMEOUT}
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            try:
+                response = client.post(f"{endpoint}/solve", json=payload, headers=headers)
+                response.raise_for_status()
+                token = _solver_token_from_result(response.json())
+                if token:
+                    return token
+            except (httpx.HTTPError, ValueError):
+                pass
+
+            task = {"type": "TurnstileTaskProxyless", "websiteURL": payload["url"], "websiteKey": site_key, "action": "login"}
+            task_headers = {"Content-Type": "application/json"}
+            if headers:
+                task_payload = {"clientKey": str(api_key).strip(), "task": task}
+            else:
+                task_payload = {"task": task}
+            created = client.post(f"{endpoint}/createTask", json=task_payload, headers=task_headers)
+            created.raise_for_status()
+            task_id = str((created.json() or {}).get("taskId") or "").strip()
+            if not task_id:
+                return ""
+            deadline = time.monotonic() + TOKEN_TIMEOUT
+            while time.monotonic() < deadline:
+                time.sleep(2)
+                result = client.post(f"{endpoint}/getTaskResult", json={"clientKey": str(api_key or "").strip(), "taskId": task_id})
+                result.raise_for_status()
+                result_payload = result.json() or {}
+                if str(result_payload.get("status") or "").lower() == "ready":
+                    return _solver_token_from_result(result_payload)
+                if result_payload.get("errorId"):
+                    return ""
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        logging.info("Turnstile 外部求解服务不可用，将尝试本地浏览器（%s）", type(exc).__name__)
+    return ""
+
+
+def _mint_turnstile_token(site_key: str, solver_url: str = "", solver_key: str = "") -> str:
+    """Prefer an explicitly configured gateway, then fall back to the local browser."""
+    if solver_url:
+        try:
+            token = _external_turnstile_token(site_key, solver_url, solver_key)
+            if token:
+                logging.info("hdhaven Turnstile 外部求解成功")
+                return token
+        except HdhavenLoginError:
+            raise
+        except Exception as exc:
+            logging.info("Turnstile 外部求解失败，将尝试本地浏览器（%s）", type(exc).__name__)
     started = time.monotonic()
 
     def _flow(page) -> str:
@@ -242,17 +320,18 @@ _inflight: dict[str, asyncio.Task] = {}
 _login_queue = threading.Lock()  # 登录全局单并发排队，浏览器会话同一时刻只开一个
 
 
-def _cache_key(username: str, password: str) -> str:
-    return hashlib.sha256(f"{username}\0{password}".encode()).hexdigest()
+def _cache_key(username: str, password: str, solver_url: str = "", solver_key: str = "") -> str:
+    material = f"{username}\0{password}\0{solver_url}\0{solver_key}"
+    return hashlib.sha256(material.encode()).hexdigest()
 
 
-def _login_sync(username: str, password: str) -> str:
+def _login_sync(username: str, password: str, solver_url: str = "", solver_key: str = "") -> str:
     # 单并发排队：后到的登录等前一个释放浏览器会话后再开始，不并发抢会话。
     with _login_queue:
-        return _login_sync_locked(username, password)
+        return _login_sync_locked(username, password, solver_url, solver_key)
 
 
-def _login_sync_locked(username: str, password: str) -> str:
+def _login_sync_locked(username: str, password: str, solver_url: str = "", solver_key: str = "") -> str:
     """完整登录链路（同步，跑在线程里）：取 site key → 求 token → 登录换 cookie。"""
     global _site_key
     started = time.monotonic()
@@ -265,7 +344,7 @@ def _login_sync_locked(username: str, password: str) -> str:
                 ).strip()
         if not _site_key:
             raise HdhavenLoginError("hdhaven 无法获取人机验证 site key")
-        token = _mint_turnstile_token(_site_key)
+        token = _mint_turnstile_token(_site_key, solver_url, solver_key)
         resp = client.post(
             f"{HDHAVEN_BASE}/api/auth/login",
             json={
@@ -297,7 +376,8 @@ def _login_sync_locked(username: str, password: str) -> str:
 
 
 async def get_cookie(
-    username: str, password: str, force: bool = False, wait_seconds: float = 10
+    username: str, password: str, force: bool = False, wait_seconds: float = 10,
+    solver_url: str = "", solver_key: str = "",
 ) -> dict[str, Any]:
     """取登录 cookie：命中缓存直接返回；未命中在后台登录，最多等 wait_seconds。
 
@@ -309,7 +389,11 @@ async def get_cookie(
     password = str(password or "")
     if not username or not password:
         return {"ok": False, "error": "hdhaven 登录缺少用户名或密码"}
-    key = _cache_key(username, password)
+    try:
+        solver_url = _solver_url(solver_url) if str(solver_url or "").strip() else ""
+    except HdhavenLoginError as exc:
+        return {"ok": False, "error": str(exc)}
+    key = _cache_key(username, password, solver_url, solver_key)
     now = time.time()
     with _cache_lock:
         entry = _cache.get(key)
@@ -322,7 +406,7 @@ async def get_cookie(
     if task is None or task.done():
         async def _do_login() -> dict[str, Any]:
             try:
-                cookie = await asyncio.to_thread(_login_sync, username, password)
+                cookie = await asyncio.to_thread(_login_sync, username, password, solver_url, solver_key)
                 with _cache_lock:
                     _cache[key] = {"cookie": cookie, "ts": time.time()}
                 return {"ok": True, "cookie": cookie}

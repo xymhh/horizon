@@ -58,6 +58,34 @@ class SitesApiTests(unittest.TestCase):
                 "resource":{"points":10,"unlocked":False,"ref":"632665:286","share_url":"","remark":"需10积分 · 未解锁 · horizon-ref=632665:286"}})
         self.assertEqual(r.status_code,422)
         self.assertIn("解锁失败原因",r.json()["detail"])
+    def test_hdhaven_solver_credentials_are_masked_and_saved(self):
+        r=self.client.put("/api/channels/credentials",json={
+            "hdhaven_turnstile_solver_url":"https://solver.example",
+            "hdhaven_turnstile_solver_key":"solver-secret",
+        })
+        self.assertEqual(r.status_code,200,r.text)
+        body=r.json()
+        self.assertEqual(body["hdhaven_turnstile_solver_url"],"https://solver.example")
+        self.assertEqual(body["hdhaven_turnstile_solver_key"],"")
+        self.assertTrue(body["hdhaven_turnstile_solver_key_configured"])
+
+    def test_hdhaven_login_uses_configured_solver_and_persists_cookie(self):
+        from unittest.mock import AsyncMock
+        async def fake_login(username,password,**kwargs):
+            self.assertEqual((username,password),("user","pass"))
+            self.assertEqual(kwargs["solver_url"],"https://solver.example")
+            self.assertEqual(kwargs["solver_key"],"key-value")
+            return {"ok":True,"cookie":"hdh_session=fresh"}
+        with patch.object(main.hdhaven_login,"get_cookie",new=AsyncMock(side_effect=fake_login)), \
+             patch.object(main.site_channels,"verify_channel",return_value={"account":"user"}):
+            r=self.client.post("/api/channels/hdhaven/login",json={
+                "hdhaven_username":"user","hdhaven_password":"pass",
+                "hdhaven_turnstile_solver_url":"https://solver.example",
+                "hdhaven_turnstile_solver_key":"key-value",
+            })
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(main.site_channels.load_credentials(main.CREDENTIALS_FILE)["hdhaven_cookie"],"hdh_session=fresh")
+
     def test_credentials_masked_roundtrip(self):
         r=self.client.put("/api/channels/credentials",json={"dian115_email":"a@b.c","dian115_password":"secret","max_unlock_points":20})
         self.assertEqual(r.status_code,200,r.text)
@@ -75,6 +103,25 @@ class ChannelIsolationTests(unittest.TestCase):
              _patch.object(main.hdhaven_login, "get_cookie", new=AsyncMock(side_effect=AssertionError("不应触发 hdhaven 登录"))):
             params = asyncio.run(main.channel_params("dian115"))
         self.assertEqual(params["hdhaven_username"], "u")
+
+    def test_hdhaven_search_refreshes_expired_session_once(self):
+        from unittest.mock import AsyncMock
+        from backend.channels import HdhavenAuthError
+        from fastapi.testclient import TestClient as _TC
+        old_password=main.ADMIN_PASSWORD
+        main.ADMIN_PASSWORD="sites-refresh-test"
+        client=_TC(main.app)
+        client.post("/api/login",json={"username":main.ADMIN_USERNAME,"credential":main.ADMIN_PASSWORD})
+        rows=[]
+        with patch.object(main,"channel_params",new=AsyncMock(side_effect=[{"hdhaven_cookie":"old"},{"hdhaven_cookie":"new"}])) as params, \
+             patch.object(main.site_channels,"search_site",side_effect=[HdhavenAuthError("expired"),rows]) as search:
+            response=client.post("/api/sites/resources/search",json={"site":"hdhaven","tmdb_id":106449,"title":"凡人修仙传","media_type":"tv"})
+        main.ADMIN_PASSWORD=old_password
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertFalse(response.json()["upstream_unavailable"])
+        self.assertEqual(params.await_count,2)
+        self.assertEqual(search.call_count,2)
+        self.assertEqual(search.call_args.args[-1]["hdhaven_cookie"],"new")
 
     def test_re0_cookie_search_uses_web_group_data(self):
         import json as _json

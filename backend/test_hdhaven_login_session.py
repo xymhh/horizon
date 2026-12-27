@@ -35,7 +35,7 @@ class SessionTest(unittest.TestCase):
         self.assertIsNone(hl._SESSION._context)
     def test_login_queue_single(self):
         active=0; peak=0; lock=threading.Lock()
-        def fake(u,p):
+        def fake(u,p,solver_url="",solver_key=""):
             nonlocal active,peak
             with lock: active+=1; peak=max(peak,active)
             time.sleep(0.05)
@@ -46,3 +46,72 @@ class SessionTest(unittest.TestCase):
             [t.start() for t in ts]; [t.join() for t in ts]
         self.assertEqual(peak,1)
 if __name__=='__main__': unittest.main()
+
+class TurnstileGatewayTest(unittest.TestCase):
+    def test_gateway_endpoint_requires_https_or_loopback(self):
+        self.assertEqual(hl._solver_url("https://solver.example/"), "https://solver.example")
+        self.assertEqual(hl._solver_url("http://127.0.0.1:8090"), "http://127.0.0.1:8090")
+        with self.assertRaises(hl.HdhavenLoginError):
+            hl._solver_url("http://solver.example")
+        with self.assertRaises(hl.HdhavenLoginError):
+            hl._solver_url("https://user@solver.example")
+
+    def test_gateway_sync_endpoint_returns_token_without_launching_browser(self):
+        class Response:
+            def raise_for_status(self): pass
+            def json(self): return {"token": "gateway-token"}
+        class Client:
+            def __init__(self, **kwargs): self.calls=[]
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def post(self, url, **kwargs):
+                self.calls.append((url, kwargs))
+                return Response()
+        created=[]
+        def client_factory(**kwargs):
+            client=Client(**kwargs); created.append(client); return client
+        with patch.object(hl.httpx, "Client", side_effect=client_factory), \
+             patch.object(hl._SESSION, "run", side_effect=AssertionError("local browser should not run")):
+            token=hl._mint_turnstile_token("site-key", "https://solver.example", "solver-secret")
+        self.assertEqual(token,"gateway-token")
+        url, request=created[0].calls[0]
+        self.assertEqual(url,"https://solver.example/solve")
+        self.assertEqual(request["headers"]["X-API-Key"],"solver-secret")
+        self.assertEqual(request["json"]["sitekey"],"site-key")
+        self.assertNotIn("username", request["json"])
+
+    def test_gateway_create_task_flow_returns_ready_token(self):
+        class Response:
+            def __init__(self, payload): self.payload=payload
+            def raise_for_status(self): pass
+            def json(self): return self.payload
+        class Client:
+            def __init__(self, **kwargs): self.calls=[]
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def post(self, url, **kwargs):
+                self.calls.append((url,kwargs))
+                if url.endswith("/solve"):
+                    return Response({})
+                if url.endswith("/createTask"):
+                    return Response({"taskId":"task-1"})
+                return Response({"status":"ready","solution":{"token":"task-token"}})
+        created=[]
+        def client_factory(**kwargs):
+            client=Client(**kwargs); created.append(client); return client
+        with patch.object(hl.httpx,"Client",side_effect=client_factory), patch.object(time,"sleep"):
+            token=hl._external_turnstile_token("site-key","https://solver.example","solver-key")
+        self.assertEqual(token,"task-token")
+        self.assertEqual([call[0].rsplit("/",1)[-1] for call in created[0].calls],["solve","createTask","getTaskResult"])
+        self.assertEqual(created[0].calls[1][1]["json"]["clientKey"],"solver-key")
+
+    def test_gateway_task_result_accepts_nested_solution(self):
+        self.assertEqual(hl._solver_token_from_result({"status":"ready","solution":{"token":"task-token"}}),"task-token")
+        self.assertEqual(hl._solver_token_from_result({"status":"ready","solution":"task-token"}),"task-token")
+
+    def test_gateway_failure_falls_back_to_local_browser(self):
+        with patch.object(hl, "_external_turnstile_token", return_value=""), \
+             patch.object(hl._SESSION, "run", return_value="local-token") as run:
+            token=hl._mint_turnstile_token("site-key", "https://solver.example", "")
+        self.assertEqual(token,"local-token")
+        run.assert_called_once()
