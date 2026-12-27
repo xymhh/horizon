@@ -32,6 +32,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 import httpx
+from curl_cffi.requests import Session as CurlSession
 
 HDHAVEN_BASE = "https://hdhaven.com"
 # 可选出口代理（.env 的 HDHAVEN_PROXY，如 http://mihomo:7890）：CSX 时期
@@ -335,7 +336,7 @@ def _login_sync_locked(username: str, password: str, solver_url: str = "", solve
     """完整登录链路（同步，跑在线程里）：取 site key → 求 token → 登录换 cookie。"""
     global _site_key
     started = time.monotonic()
-    with httpx.Client(headers=_HEADERS, timeout=15, proxy=_PROXY) as client:
+    with CurlSession(impersonate="chrome", headers=_HEADERS, timeout=15, proxy=_PROXY) as client:
         if not _site_key:
             conf = client.get(f"{HDHAVEN_BASE}/api/auth/registration-config")
             if conf.status_code == 200:
@@ -365,7 +366,7 @@ def _login_sync_locked(username: str, password: str, solver_url: str = "", solve
             if "验证" in str(msg) or "turnstile" in str(msg).lower():
                 _site_key = ""
             raise HdhavenLoginError(f"hdhaven 登录失败：{msg}")
-        cookies = dict(client.cookies)
+        cookies = dict(client.cookies.items())
         if not cookies.get("hdh_session"):
             raise HdhavenLoginError("hdhaven 登录成功但没有下发会话 Cookie")
         cookie = "; ".join(f"{name}={value}" for name, value in cookies.items())

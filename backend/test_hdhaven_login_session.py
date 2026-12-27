@@ -48,6 +48,33 @@ class SessionTest(unittest.TestCase):
 if __name__=='__main__': unittest.main()
 
 class TurnstileGatewayTest(unittest.TestCase):
+    def test_site_login_uses_chrome_impersonation_session_and_keeps_cookie(self):
+        class Response:
+            status_code=200
+            def json(self): return {"success":True}
+        class Cookies:
+            def items(self): return [("hdh_session","session-value"),("other","value")]
+        class Client:
+            def __init__(self, **kwargs): self.kwargs=kwargs; self.cookies=Cookies(); self.posts=[]
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def post(self, url, **kwargs): self.posts.append((url,kwargs)); return Response()
+        clients=[]
+        def factory(**kwargs):
+            client=Client(**kwargs); clients.append(client); return client
+        old_site_key=hl._site_key
+        try:
+            hl._site_key="test-site-key"
+            with patch.object(hl,"CurlSession",side_effect=factory), \
+                 patch.object(hl,"_mint_turnstile_token",return_value="turnstile-token"):
+                cookie=hl._login_sync_locked("user", "fake-pw")
+        finally:
+            hl._site_key=old_site_key
+        self.assertTrue(cookie.startswith("hdh_session="))
+        self.assertIn("; other=value", cookie)
+        self.assertEqual(clients[0].kwargs["impersonate"],"chrome")
+        self.assertEqual(clients[0].posts[0][1]["json"]["turnstile_token"],"turnstile-token")
+
     def test_gateway_endpoint_requires_https_or_loopback(self):
         self.assertEqual(hl._solver_url("https://solver.example/"), "https://solver.example")
         self.assertEqual(hl._solver_url("http://127.0.0.1:8090"), "http://127.0.0.1:8090")

@@ -7,3 +7,4 @@ python-socks[asyncio]==2.7.1
 grpcio==1.71.0
 protobuf==5.29.5
 cloakbrowser==0.8.1
+curl_cffi==0.17.1
