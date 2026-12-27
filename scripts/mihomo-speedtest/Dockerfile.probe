@@ -1,0 +1,4 @@
+FROM python:3.12-alpine
+WORKDIR /app
+COPY probe.py /app/probe.py
+ENTRYPOINT ["python", "/app/probe.py"]
