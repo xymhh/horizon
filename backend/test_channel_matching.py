@@ -282,7 +282,7 @@ class ManualInboxTests(unittest.TestCase):
             try:
                 client = TestClient(main.app)
                 self.assertEqual(client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
-                with patch.object(main, "submit_gopeed_task", fake_submit):
+                with patch.object(main, "submit_gopeed_task", fake_submit), patch.object(main, "check_quark_link", return_value=True):
                     response = client.post("/api/channel-actions", json={"channel_id": "channel-1", "message_id": 19, "action": "transfer", "title": "星际变种 (2025) 4K S01E01"})
                 self.assertEqual(response.status_code, 200, response.text)
                 body = response.json()
