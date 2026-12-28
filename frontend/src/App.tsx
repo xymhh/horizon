@@ -69,6 +69,20 @@ const AI_FIELDS = [
   ["ai_failure_threshold", "连续报错暂停阈值", 3, 1, 1000000],
 ] as const;
 
+const AI_FIELD_HINTS: Record<string, string> = {
+  ai_min_request_interval_seconds: "两次 AI 请求至少隔多久，防限流",
+  ai_batch_min_size: "凑够多少个标题才发一批",
+  ai_batch_initial_size: "刚启动时每批先发多少个",
+  ai_batch_max_size: "每批最多打包多少个标题",
+  ai_batch_wait_seconds: "标题不够一批时最多等多久就发",
+  ai_batch_successes_to_grow: "连续成功几批后才加大批量",
+  ai_batch_grow_by: "加大批量时一次加多少个",
+  ai_connect_timeout_seconds: "连 AI 接口的等待上限",
+  ai_read_timeout_seconds: "等 AI 回复的上限",
+  ai_max_retries: "失败后自动重试几次",
+  ai_failure_threshold: "连续报错几次就暂停 AI",
+};
+
 function validateAi(settings: Row) {
   for (const [key, label, , min, max] of AI_FIELDS) {
     const n = settings[key];
@@ -903,7 +917,7 @@ function App() {
         return <form className="settings-screen" onSubmit={saveSettings}>
         {settingsError && <InlineMessage text={settingsError} retry={()=>void loadSettings()} />}
         <div className="settings-overview">
-          <div><b>{counted.length - pending.length} 正常</b><span>{pending.length ? `${pending.length} 待处理` : "全部正常"}</span></div>
+          <div>{pending.length ? <><b>{counted.length - pending.length} 正常</b><span>{pending.length} 待处理</span></> : <b>全部正常</b>}</div>
           <label className="settings-search"><Search /><Input value={settingsQuery} onChange={e=>setSettingsQuery(e.target.value)} placeholder="搜设置：缺集、令牌、磁盘…" aria-label="搜索设置" /></label>
         </div>
         {pending.length > 0 && <button type="button" className="settings-reminder" onClick={()=>setSettingsGroup(reminder.id)}><TriangleAlert /><span>{reminder.id === "pan115" && !pan115Logged ? "115 还没登录，115 分享没法同盘转存，只能先下载再经 CD2 上传，点这里处理" : reminder.id === "pan115" ? "115 已登录，但 CD2 还没测过连接，本地上传可能用不了，点这里进 115 网盘组测一下" : `${reminder.title}：${reminder.status}，点这里处理`}</span><ChevronRight /></button>}
@@ -955,16 +969,27 @@ function App() {
           {active?.id === "gopeed" && <SettingsSection n="07" title="Gopeed 连接和设置"><StatusLine label="连接状态" value={integrations.gopeed_configured ? "已配置" : "未配置"} /><div className="setting-grid"><NumberSetting label="最大下载数" value={settings.max_downloads} set={v=>setSettings({...settings,max_downloads:v})} /><NumberSetting label="最大上传数" value={settings.max_uploads} set={v=>setSettings({...settings,max_uploads:v})} /></div></SettingsSection>}
           {active?.id === "general" && <SettingsSection n="08" title="通用">
             <NumberSetting label="磁盘预留空间（GB）" value={settings.disk_reserve_gb} set={v=>setSettings({...settings,disk_reserve_gb:v})} />
-            <div className="setting-line"><div><b>启用 AI 辅助识别</b><small>规则和 TMDB 匹配失败时才调用，默认关闭</small></div><Switch checked={!!settings.ai_identification_enabled} onCheckedChange={v=>setSettings({...settings,ai_identification_enabled:v})} /></div>
-            <p className="settings-help">北京时间零点重置。每批、重试和接口测试各计一次请求。实时标题凑满即发，尾批可少于最小批量。</p>
+            <div className="setting-line"><div><b>启用 AI 辅助识别</b><small>{settings.ai_identification_enabled ? "已开启：规则和 TMDB 匹配失败时调用 AI 辅助" : "已关闭：只靠规则和 TMDB 匹配"}</small></div><Switch checked={!!settings.ai_identification_enabled} onCheckedChange={v=>setSettings({...settings,ai_identification_enabled:v})} /></div>
+            <p className="settings-help">北京时间零点重置。每批、重试和接口测试各计一次请求。</p>
             <div className="setting-grid">
-              {AI_FIELDS.map(([key, label, , min, max]) => <label className="setting-label" key={key}>
+              {AI_FIELDS.slice(0, 1).map(([key, label, , min, max]) => <label className="setting-label" key={key}>
                 {label}
                 <Input type="number" min={min} max={max} step={1} required value={settings[key]}
                   onChange={e => setSettings({...settings, [key]: e.target.value === "" ? "" : Number(e.target.value)})} />
-                <small>{min} – {max}</small>
+                <small>每天最多调 AI 多少次，填 0 停用（{min} – {max}）</small>
               </label>)}
             </div>
+            <details className="ai-advanced">
+              <summary>高级调参（一般不用改）</summary>
+              <div className="setting-grid">
+                {AI_FIELDS.slice(1).map(([key, label, , min, max]) => <label className="setting-label" key={key}>
+                  {label}
+                  <Input type="number" min={min} max={max} step={1} required value={settings[key]}
+                    onChange={e => setSettings({...settings, [key]: e.target.value === "" ? "" : Number(e.target.value)})} />
+                  <small>{AI_FIELD_HINTS[key]}（{min} – {max}）</small>
+                </label>)}
+              </div>
+            </details>
             {aiError && <span role="alert">{aiError}</span>}
             <div className="setting-grid"><label className="setting-label">AI 接口地址<Input value={settings.ai_api_base_url || ""} onChange={e=>setSettings({...settings,ai_api_base_url:e.target.value})} placeholder="https://api.example.com/v1" /></label><label className="setting-label">AI 模型名<Input value={settings.ai_model || ""} onChange={e=>setSettings({...settings,ai_model:e.target.value})} placeholder="模型名称" /></label></div>
             <label className="setting-label">AI API Key<Input type={"pass" + "word"} autoComplete={"new-" + "pass" + "word"} value={settings.ai_api_key || ""} onChange={e=>setSettings({...settings,ai_api_key:e.target.value})} placeholder={settings.ai_api_key_configured ? "已保存 · 输入新密钥可替换" : "输入 API Key"} /><small>{settings.ai_api_key_configured ? "已配置，密钥不会回显。留空会保留现有密钥。" : "密钥仅保存在服务端。"}</small></label>
