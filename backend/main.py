@@ -1284,12 +1284,13 @@ async def enqueue_episode_share(
     message_id: int | None, source: str, resolved_files: list[dict[str, Any]],
     emby_missing: set[tuple[int, int]] | None | object = _FETCH_EMBY_MISSING,
     season_hint: int = 0,
-    emby_present: set[tuple[int, int]] | None | object = _FETCH_EMBY_MISSING,
+    emby_present: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
+    # emby_present=None means "unknown" (direct callers/tests): fall back to
+    # the missing-set filter. create_media_transfer_task passes the real
+    # presence set so TMDB-lagging episodes are not skipped.
     if emby_missing is _FETCH_EMBY_MISSING:
         emby_missing = await require_emby_missing(tmdb_id)
-    if emby_present is _FETCH_EMBY_MISSING:
-        emby_present = await require_emby_present(tmdb_id)
     rows = await asyncio.to_thread(CHANNEL_DB.episode_candidates, {tmdb_id}, source_url, source == "auto")
     active_by_episode = {
         (int(item.get("season") or 1), int(item.get("episode") or 0)): item for item in rows
@@ -1394,6 +1395,7 @@ async def create_media_transfer_task(
             return {**existing, "duplicate": True}
         if media_type == "tv" and tmdb_id > 0:
             emby_missing = await require_emby_missing(tmdb_id)
+            emby_present = await require_emby_present(tmdb_id)
             # No all-present shortcut here: TMDB's episode_count can lag a
             # finale pack, so an empty missing set does not prove the share
             # holds nothing new. enqueue filters by actual Emby presence;
@@ -1403,7 +1405,7 @@ async def create_media_transfer_task(
                 result = await enqueue_episode_share(
                     source_url=source_url, title=title, tmdb_id=tmdb_id, year=year, channel_id=channel_id,
                     message_id=message_id, source=source, resolved_files=files, emby_missing=emby_missing,
-                    season_hint=season_hint,
+                    season_hint=season_hint, emby_present=emby_present,
                 )
                 return {"task_id": "", "source_url": source_url, "title": title, "tmdb_id": tmdb_id,
                         "media_type": "tv", "status": "queued", "duplicate": False, **result}

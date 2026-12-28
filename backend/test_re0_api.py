@@ -447,7 +447,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
                 return f"gopeed-{len(submitted)}"
             try:
                 with patch.object(main, "resolve_gopeed_quark_share", AsyncMock(return_value=("rid", files))), \
-                     patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": True, "matched": True, "missing": missing})), \
+                     patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": True, "matched": True, "missing": missing, "present": [{"season": 1, "episode": episode} for episode in range(1, 101)]})), \
                      patch.object(main, "get_settings_data", AsyncMock(return_value={"max_downloads": 5})), \
                      patch.object(main, "EPISODE_COMPARE_WINDOW_SECONDS", 0), \
                      patch.object(main, "submit_gopeed_resolved_file", fake_submit), \
@@ -986,7 +986,7 @@ class TransferPolicyTests(unittest.TestCase):
                      patch.object(main,"get_settings_data",AsyncMock(return_value={"max_downloads":5})), \
                      patch.object(main,"submit_gopeed_resolved_file",AsyncMock(return_value="gopeed-8")), \
                      patch.object(main.shutil,"disk_usage",return_value=type("Usage",(),{"free":100*1024**3})()):
-                    result=asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share",title="信号",tmdb_id=64840,year="2016",channel_id="-1",message_id=1,source="auto",resolved_files=files))
+                    result=asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share",title="信号",tmdb_id=64840,year="2016",channel_id="-1",message_id=1,source="auto",resolved_files=files,emby_present={(2,e) for e in range(1,8)}))
                 self.assertEqual(result["created_episodes"],[{"season":2,"episode":8}])
                 self.assertEqual(result["skipped_episodes"],[{"season":2,"episode":7}])
             finally:
