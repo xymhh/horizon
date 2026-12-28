@@ -95,3 +95,42 @@ def profile(cookie: str) -> dict:
     if match:
         account = match.group(1)
     return {"account": account or "观影账号", "points": None, "level": "", "vip": False}
+
+
+def login(username: str, password: str) -> str:
+    """账号密码登录换会话 Cookie。验证码只在风控触发时才要求
+    （2026-12-28 bero 实测 dummy 账号直接返回账号不存在，无验证码）。"""
+    last_error: Exception | None = None
+    for host in _hosts()[:4]:
+        base = _base(host)
+        try:
+            with httpx.Client(
+                headers={"User-Agent": _UA}, follow_redirects=True, timeout=20,
+            ) as client:
+                resp = client.get(base + "/user/login")
+                if "powChallengeId" in resp.text and not _solve_pow(client, base, resp.text):
+                    raise RuntimeError("观影浏览器验证没通过")
+                resp = client.post(
+                    base + "/user/login",
+                    data={"code": "", "siteid": 1, "dosubmit": 1,
+                          "cookietime": 10506240,
+                          "username": username, "password": password},
+                    headers={"Referer": base + "/user/login"},
+                )
+                try:
+                    payload = resp.json()
+                except ValueError:
+                    raise RuntimeError("观影登录返回异常，请稍后再试")
+                if payload.get("code") != 200:
+                    if payload.get("captcha"):
+                        raise RuntimeError("观影要求点击验证码，暂时无法自动登录，请稍后再试或改填 Cookie")
+                    raise RuntimeError(str(payload.get("msg") or "观影登录失败"))
+                cookie = "; ".join(f"{k}={v}" for k, v in client.cookies.items())
+                if not cookie:
+                    raise RuntimeError("观影登录没拿到会话")
+                return cookie
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            last_error = exc
+    raise RuntimeError(f"观影站点连不上：{last_error}")

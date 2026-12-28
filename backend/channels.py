@@ -561,7 +561,7 @@ CREDENTIAL_KEYS = [
     "re0_username", "re0_password", "re0_cookie",
     "re0_client_secret", "re0_access_token", "re0_refresh_token",
     "re0_enabled", "dian115_enabled", "hdhaven_enabled",
-    "gying_cookie", "gying_enabled",
+    "gying_username", "gying_password", "gying_cookie", "gying_enabled",
     "max_unlock_points",
 ]
 
@@ -1007,8 +1007,9 @@ def verify_channel(site: str, params: dict) -> dict:
         raise RuntimeError("hdhaven 未拿到登录态，请重试或改用 Cookie")
     if site == "re0" and not re0_configured(params):
         raise RuntimeError("请填写 Re0 用户名和密码，或改填 Cookie")
-    if site == "gying" and not _cookie(params, "gying_cookie"):
-        raise RuntimeError("请填写观影 Cookie")
+    if site == "gying" and not _cookie(params, "gying_cookie") \
+            and not str(params.get("gying_username") or "").strip():
+        raise RuntimeError("请填写观影账号密码")
     if site not in ("dian115", "hdhaven", "re0", "gying"):
         raise RuntimeError(f"未知渠道 {site}")
     return channel_profile(site, params)
@@ -1020,7 +1021,7 @@ CHANNEL_KEYS = {
                 "hdhaven_turnstile_solver_url", "hdhaven_turnstile_solver_key"],
     "re0": ["re0_username", "re0_password", "re0_cookie",
             "re0_client_secret", "re0_access_token", "re0_refresh_token"],
-    "gying": ["gying_cookie"],
+    "gying": ["gying_username", "gying_password", "gying_cookie"],
 }
 
 

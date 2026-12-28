@@ -3404,6 +3404,14 @@ async def channel_params(site: str = "", force_hdhaven: bool = False) -> dict[st
     """视界自己的渠道凭据；只有 hdhaven 搜索/转存才经内嵌浏览器换 Cookie，
     不能让 hdhaven 登录失败连带 dian115 搜索一起报错。"""
     params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+    if site == "gying" and not str(params.get("gying_cookie") or "").strip():
+        username = str(params.get("gying_username") or "").strip()
+        password = str(params.get("gying_password") or "")
+        if username and password:
+            from . import gying as gying_mod
+            cookie = await asyncio.to_thread(gying_mod.login, username, password)
+            params["gying_cookie"] = cookie
+            await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"gying_cookie": cookie})
     if site == "hdhaven" and (force_hdhaven or not str(params.get("hdhaven_cookie") or "").strip()):
         username = str(params.get("hdhaven_username") or "").strip()
         password = str(params.get("hdhaven_password") or "")
@@ -3472,6 +3480,18 @@ async def channel_login(site: str, request: Request):
         if not str(params.get("hdhaven_cookie") or "").strip():
             raise HTTPException(status_code=422, detail="hdhaven 没有可用会话")
         await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"hdhaven_cookie": params["hdhaven_cookie"]})
+    if site == "gying" and str(body.get("gying_password") or "").strip():
+        from . import gying as gying_mod
+        try:
+            cookie = await asyncio.to_thread(
+                gying_mod.login,
+                str(params.get("gying_username") or "").strip(),
+                str(params.get("gying_password") or ""),
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"gying_cookie": cookie})
+        params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
     re0_info = None
     if site == "re0" and (str(body.get("re0_password") or "").strip() or not site_channels.re0_configured(params)):
         username = str(params.get("re0_username") or "").strip()
@@ -3529,14 +3549,17 @@ async def channels_status(request: Request):
                             or str(params.get("dian115_cookie") or "").strip()),
             "hdhaven": bool(str(params.get("hdhaven_cookie") or "").strip()
                             or str(params.get("hdhaven_username") or "").strip()),
-            "gying": bool(str(params.get("gying_cookie") or "").strip()),
+            "gying": bool(str(params.get("gying_cookie") or "").strip() or str(params.get("gying_username") or "").strip()),
         }[site]
         if not site_channels.channel_enabled(params, site):
             return {"logged": False, "enabled": False, "configured": configured}
         if not configured:
             return {"logged": False, "enabled": True}
         try:
-            profile = await asyncio.to_thread(site_channels.channel_profile, site, params)
+            site_params = params
+            if site == "gying":
+                site_params = await channel_params("gying")
+            profile = await asyncio.to_thread(site_channels.channel_profile, site, site_params)
             return {"logged": True, "enabled": True, **profile}
         except Exception as exc:  # 单渠道失败不拖垮整页
             return {"logged": False, "enabled": True, "configured": True, "error": str(exc)[:160]}
@@ -3671,7 +3694,7 @@ async def site_resource_search(request: Request):
         "dian115": bool(str(creds.get("dian115_email") or "").strip() or str(creds.get("dian115_cookie") or "").strip()),
         "hdhaven": bool(str(creds.get("hdhaven_cookie") or "").strip()
                         or (str(creds.get("hdhaven_username") or "").strip() and str(creds.get("hdhaven_password") or ""))),
-        "gying": bool(str(creds.get("gying_cookie") or "").strip()),
+        "gying": bool(str(creds.get("gying_cookie") or "").strip() or str(creds.get("gying_username") or "").strip()),
     }[site]
     if not site_channels.channel_enabled(creds, site) or not configured:
         return {"items": [], "error": None, "upstream_unavailable": False, "disabled": True}
@@ -3767,7 +3790,7 @@ async def integrations(request: Request):
     site_available = {
         "dian115": channel_enabled["dian115"] and bool(str(params.get("dian115_email") or "").strip()
                                                        or str(params.get("dian115_cookie") or "").strip()),
-        "gying": channel_enabled["gying"] and bool(str(params.get("gying_cookie") or "").strip()),
+        "gying": channel_enabled["gying"] and bool(str(params.get("gying_cookie") or "").strip() or str(params.get("gying_username") or "").strip()),
         "hdhaven": channel_enabled["hdhaven"] and bool(str(params.get("hdhaven_cookie") or "").strip()
                                                        or (str(params.get("hdhaven_username") or "").strip()
                                                            and str(params.get("hdhaven_password") or ""))),
