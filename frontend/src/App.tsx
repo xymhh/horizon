@@ -14,11 +14,10 @@ import { Switch } from "./components/ui/switch";
 import { Textarea } from "./components/ui/textarea";
 import { toast } from "sonner";
 import { Toaster } from "./components/ui/sonner";
-import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger } from "./components/ui/sidebar";
+import { AppShell, Logo, type Screen } from "./layout/AppShell";
 import DetailPage from "./DetailPage";
 
 type Row = Record<string, any>;
-type Screen = "explore" | "channels" | "tasks" | "settings";
 type ExploreTab = "movie" | "tv" | "calendar" | "rankings" | "subscribed";
 type TaskGroup = "download" | "upload" | "failed";
 
@@ -49,12 +48,6 @@ function routeHash(route: Route): string {
   return "#/settings";
 }
 const INITIAL_ROUTE = typeof window !== "undefined" ? parseRoute(window.location.hash) : parseRoute("");
-const NAV: { id: Screen; label: string; icon: typeof Film }[] = [
-  { id: "explore", label: "探索", icon: Search },
-  { id: "channels", label: "频道", icon: Radio },
-  { id: "tasks", label: "任务", icon: Activity },
-  { id: "settings", label: "设置", icon: Settings2 },
-];
 const AI_FIELDS = [
   ["ai_daily_request_budget", "每日请求预算（0 停用）", 300, 0, 1000000],
   ["ai_min_request_interval_seconds", "最短请求间隔（秒）", 15, 1, 300],
@@ -137,9 +130,6 @@ async function api(path: string, init?: RequestInit) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || `请求失败（${res.status}）`);
   return data;
-}
-function Logo() {
-  return <span className="brand-mark" aria-label="视界 Horizon"><svg viewBox="0 0 64 64" role="img" aria-hidden="true"><path d="M7 32s9-15 25-15 25 15 25 15-9 15-25 15S7 32 7 32Z"/><circle cx="32" cy="32" r="6"/></svg></span>;
 }
 function Poster({ item, subscribed, missing, shareCount, onClick }: { item: Row; subscribed?: boolean; missing?: number; shareCount?: number; onClick: () => void }) {
   return <button className="poster-tile group" onClick={onClick} aria-label={`查看${item.title}`}>
@@ -729,41 +719,13 @@ function App() {
     <Logo /><h1>视界 Horizon</h1><form onSubmit={login}><label htmlFor="admin-username">用户名</label><Input id="admin-username" autoFocus autoComplete="username" value={adminUsername} onChange={e => setAdminUsername(e.target.value)} placeholder="输入用户名" /><label htmlFor="admin-adminPassword">密码</label><Input id="admin-adminPassword" autoFocus type={"pass" + "word"} autoComplete={"current-" + "pass" + "word"} value={adminPassword} onChange={e => setPassword(e.target.value)} placeholder="输入密码" />{loginError && <p className="form-error" role="alert">{loginError}</p>}<Button className="login-submit" disabled={!adminUsername || !adminPassword}>进入视界 <ChevronRight /></Button></form><p className="login-protection"><LockKeyhole />会话加密保护</p>
   </CardContent></Card></main>;
 
-  return <div className="horizon-shell">
+  return <>
     <Toaster />
-    <SidebarProvider>
-    <Sidebar collapsible="icon">
-      <SidebarHeader>
-        <SidebarMenu><SidebarMenuItem>
-          <SidebarMenuButton size="lg" onClick={() => { setDetail(null); setScreen("explore"); }}>
-            <Logo /><span className="font-semibold">视界 Horizon</span>
-          </SidebarMenuButton>
-        </SidebarMenuItem></SidebarMenu>
-      </SidebarHeader>
-      <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>主导航</SidebarGroupLabel>
-          <SidebarGroupContent><SidebarMenu>
-            {NAV.map(item => { const Icon = item.icon; return <SidebarMenuItem key={item.id}>
-              <SidebarMenuButton isActive={screen === item.id && !detail} tooltip={item.label} onClick={() => { setDetail(null); setScreen(item.id); }}>
-                <Icon /><span>{item.label}</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>; })}
-          </SidebarMenu></SidebarGroupContent>
-        </SidebarGroup>
-      </SidebarContent>
-      <SidebarFooter>
-        <SidebarMenu>
-          <SidebarMenuItem><SidebarMenuButton tooltip="在线"><span className="online-dot" /><span>在线</span></SidebarMenuButton></SidebarMenuItem>
-          <SidebarMenuItem><SidebarMenuButton tooltip="刷新数据" onClick={() => { void loadQueues(); void loadChannels(); if (exploreTab === "movie" || exploreTab === "tv") void loadExplore(); }}><RefreshCw /><span>刷新数据</span></SidebarMenuButton></SidebarMenuItem>
-          <SidebarMenuItem><SidebarMenuButton tooltip="退出登录" onClick={() => void logout()}><LogOut /><span>退出登录</span></SidebarMenuButton></SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarFooter>
-      <SidebarRail />
-    </Sidebar>
-    <SidebarInset>
-    <header className="topbar"><SidebarTrigger className="sidebar-trigger" /><button className="top-brand" onClick={() => { setDetail(null); setScreen("explore"); }}><Logo /><span>视界 Horizon</span></button><div className="top-actions"><span className="online-dot">在线</span><button className="icon-button" aria-label="刷新数据" onClick={() => { void loadQueues(); void loadChannels(); if (exploreTab === "movie" || exploreTab === "tv") void loadExplore(); }}><RefreshCw /></button><button className="icon-button" aria-label="退出登录" onClick={() => void logout()}><LogOut /></button></div></header>
-    <main className="main-content">
+    <AppShell screen={screen} detailOpen={!!detail}
+      onNavigate={id => { setDetail(null); setScreen(id); }}
+      onRefresh={() => { void loadQueues(); void loadChannels(); if (exploreTab === "movie" || exploreTab === "tv") void loadExplore(); }}
+      onLogout={() => void logout()}>
+
       {detail && <DetailPage detail={detail} missing={missing} resources={[...resources, ...re0Resources, ...siteResources]}
         subscribed={isSubscribed(detail)} busy={busy}
         resourcesLoading={detailResourcesLoading || re0ResourceLoading || siteResourceLoading}
@@ -946,19 +908,19 @@ function App() {
         const visible = q ? groups.filter(g => (g.label + g.title + g.keywords).toLowerCase().includes(q)) : groups;
         const active = visible.find(g => g.id === settingsGroup) || visible[0];
         const pending = groups.filter(g => !g.ok && !(g as {neutral?: boolean}).neutral); const counted = groups.filter(g => !(g as {neutral?: boolean}).neutral); const reminder = (!pan115Logged && pending.find(g=>g.id==="pan115")) || pending[0];
-        return <form className="settings-screen" onSubmit={saveSettings}>
+        return <form className="mx-auto w-full max-w-6xl space-y-3" onSubmit={saveSettings}>
         {settingsError && <InlineMessage text={settingsError} retry={()=>void loadSettings()} />}
-        <div className="settings-overview">
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-3">
           <div>{pending.length ? <><b>{counted.length - pending.length} 正常</b><span>{pending.length} 待处理</span></> : <b>全部正常</b>}</div>
-          <label className="settings-search"><Search /><Input value={settingsQuery} onChange={e=>setSettingsQuery(e.target.value)} placeholder="搜设置：缺集、令牌、磁盘…" aria-label="搜索设置" /></label>
+          <label className="ml-auto flex w-full items-center gap-2 text-muted-foreground sm:w-[280px]"><Search /><Input value={settingsQuery} onChange={e=>setSettingsQuery(e.target.value)} placeholder="搜设置：缺集、令牌、磁盘…" aria-label="搜索设置" /></label>
         </div>
-        {pending.length > 0 && <button type="button" className="settings-reminder" onClick={()=>setSettingsGroup(reminder.id)}><TriangleAlert /><span>{reminder.id === "pan115" && !pan115Logged ? "115 还没登录，115 分享没法同盘转存，只能先下载再经 CD2 上传，点这里处理" : reminder.id === "pan115" ? "115 已登录，但 CD2 还没测过连接，本地上传可能用不了，点这里进 115 网盘组测一下" : `${reminder.title}：${reminder.status}，点这里处理`}</span><ChevronRight /></button>}
-        <div className="settings-layout">
-          <nav className="settings-nav" aria-label="设置分组">
-            {visible.map(g => { const Icon = g.icon; return <button type="button" key={g.id} className={active?.id === g.id ? "active" : ""} aria-current={active?.id === g.id ? "true" : undefined} onClick={()=>setSettingsGroup(g.id)}><Icon /><span className="settings-nav-text"><b>{g.label}</b><small>{g.status}</small></span><i className={(g as {neutral?: boolean}).neutral ? "dot neutral" : g.ok ? "dot ok" : "dot warn"} />{dirty(g) && <i className="dot dirty" title="未保存" />}</button>; })}
+        {pending.length > 0 && <button type="button" className="flex w-full items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-left text-sm text-amber-200" onClick={()=>setSettingsGroup(reminder.id)}><TriangleAlert /><span>{reminder.id === "pan115" && !pan115Logged ? "115 还没登录，115 分享没法同盘转存，只能先下载再经 CD2 上传，点这里处理" : reminder.id === "pan115" ? "115 已登录，但 CD2 还没测过连接，本地上传可能用不了，点这里进 115 网盘组测一下" : `${reminder.title}：${reminder.status}，点这里处理`}</span><ChevronRight /></button>}
+        <div className="grid items-start gap-3 lg:grid-cols-[220px_minmax(0,1fr)]">
+          <nav className="grid grid-cols-4 gap-1 rounded-xl border border-border bg-card p-2 lg:sticky lg:top-16 lg:flex lg:flex-col" aria-label="设置分组">
+            {visible.map(g => { const Icon = g.icon; return <button type="button" key={g.id} className={`relative flex flex-col items-center gap-1 rounded-lg px-2 py-2 text-center transition-colors lg:flex-row lg:gap-2.5 lg:px-3 lg:py-2.5 lg:text-left ${active?.id === g.id ? "bg-amber-500/15 text-amber-200" : "text-foreground hover:bg-accent"}`} aria-current={active?.id === g.id ? "true" : undefined} onClick={()=>setSettingsGroup(g.id)}><Icon /><span className="flex min-w-0 flex-1 flex-col"><b>{g.label}</b><small>{g.status}</small></span><i className={(g as {neutral?: boolean}).neutral ? "dot neutral" : g.ok ? "dot ok" : "dot warn"} />{dirty(g) && <i className="dot dirty" title="未保存" />}</button>; })}
             {!visible.length && <p className="settings-help">没有匹配的设置分组。</p>}
           </nav>
-          <div className="settings-panel">
+          <div className="min-w-0 space-y-3">
           {active?.id === "ttd" && <SettingsSection n="01" title="连接 TTD（可选）" note="可选。不连也能独立运行，各组在本地填；连上后自动同步 TMDB、Emby、115 Cookie、TG API。">
             {ttdOn && <div className="route-badges"><span className="route-badge on">已连接 TTD</span>{(ttd.synced || []).map((x: string) => <span key={x} className="route-badge on">{x} 已同步</span>)}</div>}
             {ttdOn && <p className="settings-help">上次同步：{ttd.last_sync_at ? new Date(ttd.last_sync_at).toLocaleString("zh-CN") : "—"}{ttd.last_error ? ` · 上次自动同步失败：${ttd.last_error}` : ""}。每 6 小时自动同步一次。</p>}
@@ -1030,14 +992,12 @@ function App() {
             <div className="setting-grid"><label className="setting-label">当前密码<Input type={"pass"+"word"} autoComplete={"current-"+"pass"+"word"} value={authDraft.current_password || ""} onChange={e=>setAuthDraft({...authDraft,current_password:e.target.value})} placeholder="改账号密码需验证当前密码" /></label><label className="setting-label">新密码（不改留空）<Input type={"pass"+"word"} autoComplete={"new-"+"pass"+"word"} value={authDraft.new_password || ""} onChange={e=>setAuthDraft({...authDraft,new_password:e.target.value})} placeholder="至少 6 位" /></label></div>
             <Button type="button" variant="outline" disabled={!authDraft.username || !authDraft.current_password} onClick={()=>void saveAdminAuth()}>保存视界账号</Button>
           </SettingsSection>}
-          <div className="settings-save"><span className="settings-help">保存各组本地设置；连接、登录类操作在各组内单独完成</span><Button disabled={busy||!settingsLoaded||!!aiError}>{busy&&<LoaderCircle className="animate-spin" />}保存设置</Button></div>
+          <div className="flex items-center justify-end gap-3 rounded-xl border border-border bg-card px-3 py-2.5"><span className="settings-help">保存各组本地设置；连接、登录类操作在各组内单独完成</span><Button disabled={busy||!settingsLoaded||!!aiError}>{busy&&<LoaderCircle className="animate-spin" />}保存设置</Button></div>
           </div>
         </div>
       </form>;
       })()}
-    </main>
-    </SidebarInset>
-    </SidebarProvider>
+    </AppShell>
     {loginSite && <div className="modal-backdrop" onClick={()=>!loginBusy&&setLoginSite("")}><div className="message-modal login-modal" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}><button type="button" className="modal-close" aria-label="关闭" onClick={()=>setLoginSite("")}><X /></button><h2>{loginSite} 登录</h2><p className="settings-help">{loginSite==="gying"?"填观影账号密码登录验证，登录态保存在视界；被要求验证码时可改填 Cookie。":loginSite==="hdhaven"?"填用户名密码自动登录验证；过不了人机验证时改填 Cookie。":loginSite==="dian115"?"填邮箱密码登录验证。":"填用户名密码登录验证；登录不了可改填 Cookie。"}</p>{channelLoginError&&<p className="login-error">{channelLoginError}</p>}{((loginSite==="dian115"?[["dian115_email","邮箱",0],["dian115_password","密码",1],["dian115_cookie","Cookie（可选）",1]]:loginSite==="gying"?[["gying_username","用户名/邮箱",0],["gying_password","密码",1],["gying_cookie","Cookie（可选）",1]]:loginSite==="hdhaven"?[["hdhaven_username","用户名",0],["hdhaven_password","密码",1],["hdhaven_cookie","Cookie（可选）",1]]:[["re0_username","用户名",0],["re0_password","密码",1],["re0_cookie","Cookie（可选）",1]]) as [string,string,number][]).map(([key,label,secret])=><label className="setting-label" key={key}>{label}<Input type={secret?"pass"+"word":"text"} autoComplete="off" value={loginDraft[key]||""} placeholder={credentials[key]||(credentials[key+"_configured"]?"已设置 · 输入可替换":"")} onChange={e=>setLoginDraft({...loginDraft,[key]:e.target.value})} /></label>)}<div className="inline-actions login-actions"><Button type="button" variant="outline" onClick={()=>void logoutChannel(loginSite)}>退出登录</Button><Button type="button" variant="outline" onClick={()=>setLoginSite("")}>取消</Button><Button type="button" disabled={loginBusy} onClick={()=>void submitChannelLogin()}>{loginBusy&&<LoaderCircle className="animate-spin" />}登录并验证</Button></div></div></div>}
     {tgModal && <div className="modal-backdrop" onClick={()=>setTgModal(false)}><div className="message-modal login-modal" role="dialog" aria-modal="true" aria-label="Telegram 登录" onClick={e=>e.stopPropagation()}><button type="button" className="modal-close" aria-label="关闭" onClick={()=>setTgModal(false)}><X /></button><h2>Telegram 登录</h2>
       <div className="login-steps"><span className={tgStep===3?"on":""}>1 手机号</span><span className={tgStep===1?"on":""}>2 验证码</span><span className={tgStep===2?"on":""}>3 两步验证</span></div>
@@ -1061,9 +1021,8 @@ function App() {
         <Button type="button" variant="outline" onClick={()=>setPan115Modal(false)}>取消</Button>
         {pan115Tab==="cookie" && <Button type="button" disabled={!cookie115Draft.trim()} onClick={()=>void save115Cookie()}>登录并验证</Button>}
       </div></div></div>}
-    <nav className="bottom-nav" aria-label="主导航">{NAV.map(item=>{const Icon=item.icon;return <button key={item.id} aria-current={screen===item.id?"page":undefined} className={screen===item.id?"active":""} onClick={()=>{setDetail(null);setScreen(item.id);}}><Icon /><span>{item.label}</span></button>;})}</nav>
     {message && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setMessage(null);}}><section className="message-modal" role="dialog" aria-modal="true" aria-label="处理频道消息"><button className="modal-close" aria-label="关闭" onClick={()=>setMessage(null)}><X /></button><h2>{message.title || "频道消息"}</h2><p className="message-time">{message.channel_title||message.channel_id||""} · {formatMessageTime(message.date)} · {message.match_status === "needs_confirmation" ? `TMDB 版本待确认${message.match_reason?` · ${message.match_reason}`:""}` : message.tmdb_id ? `TMDB 已匹配 · ${formatMatchedLabel(message)}` : `未匹配 TMDB${message.match_reason?` · ${message.match_reason}`:" · 标题没对上 TMDB 条目"}`}</p>{message.text && <p className="message-body">{message.text}</p>}<div className="message-actions"><Button disabled={["processing", "queued", "invalid"].includes(transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`])} onClick={()=>void channelAction("transfer", { title: message.matched_title || message.title })}>{message.match_status === "needs_confirmation" ? (transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`] === "queued" ? "待确认" : "选择版本后转存") : transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`] === "processing" ? "处理中" : transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`] === "queued" ? "已入队" : transferStates[`${message.channel_id || channelId}:${message.message_id || message.id}`] === "invalid" ? "已失效" : "转存到 115"}</Button><Button variant={isSubscribed(message)?"default":"outline"} disabled={!message.tmdb_id} onClick={()=>void toggleSubscription(message)}><Heart fill={isSubscribed(message)?"currentColor":"none"}/>{!message.tmdb_id ? "绑定后订阅" : isSubscribed(message)?"取消订阅":"订阅"}</Button><Button variant="outline" onClick={()=>void channelAction("ignore")}>忽略此消息</Button></div>{!message.tmdb_id && <Button variant="outline" onClick={()=>void startIdentification({channel_id:String(message.channel_id||channelId),message_id:Number(message.message_id||message.id)})}>重新识别此条</Button>}{message.match_status === "needs_confirmation" && Array.isArray(message.match_candidates) && message.match_candidates.length > 0 && <div className="match-candidates"><b>请选择正确版本</b>{message.match_candidates.map((candidate:Row)=><button type="button" key={candidate.tmdb_id} onClick={()=>void channelAction("rematch", {title:candidate.title,tmdb_id:candidate.tmdb_id,media_type:candidate.media_type,year:candidate.year,poster_url:candidate.poster_url,rating:candidate.rating})}><span>{candidate.poster_url && <img onError={e=>{(e.currentTarget as HTMLImageElement).style.display="none";}} src={candidate.poster_url} alt="" />}</span><strong>{candidate.title}</strong><small>{candidate.year || "年份未知"} · {candidate.media_label || (candidate.media_type === "tv" ? "电视剧" : "电影")}{candidate.episode_count ? ` · ${candidate.episode_count} 集` : ""}</small></button>)}</div>}<div className="bind-tmdb"><label className="setting-label">手动绑定 TMDB 编号</label><div className="bind-row"><div className="bind-type">{([["tv","剧集"],["movie","电影"]] as ["tv"|"movie",string][]).map(([id,label])=><button type="button" key={id} className={bindMediaType===id?"active":""} onClick={()=>setBindMediaType(id)}>{label}</button>)}</div><Input inputMode="numeric" aria-label="TMDB 编号" value={bindTmdbId} onChange={e=>setBindTmdbId(e.target.value.replace(/\D/g,""))} placeholder="如 106449" /><Button variant="outline" disabled={!bindTmdbId} onClick={()=>void channelAction("rematch",{tmdb_id:Number(bindTmdbId),media_type:bindMediaType})}>绑定</Button></div></div><label className="setting-label">重新匹配片名<Input value={messageSearch} onChange={e=>setMessageSearch(e.target.value)} placeholder={message.title} /></label><Button variant="outline" disabled={!messageSearch.trim()||rematching} onClick={()=>void searchRematch()}>{rematching&&<LoaderCircle className="animate-spin"/>}搜索 TMDB 匹配</Button>{rematchResults.length>0&&<div className="rematch-results">{rematchResults.map((item,i)=><button key={`${item.tmdb_id}-${i}`} onClick={()=>void channelAction("rematch",{title:item.title,tmdb_id:item.tmdb_id,media_type:item.media_type,year:item.year,poster_url:item.poster_url,rating:item.rating})}><span>{item.title}</span><small>{item.year} · {item.media_label} · TMDB</small></button>)}</div>}{message.link&&<a className="share-link" href={message.link} target="_blank" rel="noreferrer">打开分享链接 <ChevronRight /></a>}</section></div>}
-  </div>;
+  </>;
 }
 const RESOURCE_CHANNELS = ["Telegram", "Re0", "dian115", "hdhaven"];
 function resourceChannel(resource: Row) {
