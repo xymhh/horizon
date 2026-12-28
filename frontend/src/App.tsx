@@ -303,7 +303,8 @@ function App() {
   const loadSettings = useCallback(async () => {
     try {
       const [data, token, integrationState, credentialState, authState, connState] = await Promise.all([api("/settings"), api("/cd2/token"), api("/integrations"), api("/channels/credentials"), api("/admin-auth"), api("/connections").catch(() => ({}))]); void api("/ttd").then((t: Row) => { setTtd(t || {}); if (t?.base_url) setTtdDraft({ base_url: t.base_url, username: t.username || "" }); }).catch(() => {}); setConn(connState || {}); setConnSaved(connState || {}); setAuthDraft({ username: authState?.username || "" });
-      setSettings({ ...EMPTY_SETTINGS, ...data }); setSavedSnapshot({ ...EMPTY_SETTINGS, ...data, max_unlock_points: credentialState?.max_unlock_points ?? 0 }); setSettingsLoaded(true); setTokenSet(!!token.configured); setCd2State(token.configured ? "saved" : "empty"); setIntegrations(integrationState || {}); setCredentials(credentialState || {}); setSettingsError("");
+      setSettings({ ...EMPTY_SETTINGS, ...data }); setSavedSnapshot({ ...EMPTY_SETTINGS, ...data, max_unlock_points: credentialState?.max_unlock_points ?? 0 }); setSettingsLoaded(true); setTokenSet(!!token.configured); setCd2State(token.connected ? "connected" : token.configured ? "saved" : "empty");
+      if (token.configured && !token.connected) void api("/cd2/test", { method: "POST" }).then(() => setCd2State("connected")).catch(() => {}); setIntegrations(integrationState || {}); setCredentials(credentialState || {}); setSettingsError("");
       void api("/channels/status").then(status => setChannelStatus(status || {})).catch(() => {});
     } catch (e) { setSettingsError((e as Error).message); }
   }, []);

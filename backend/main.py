@@ -4139,11 +4139,23 @@ async def ttd_sync_worker() -> None:
         await asyncio.sleep(6 * 3600)
 
 
+def _cd2_test_state_file() -> Path:
+    return CD2_TOKEN_FILE.with_suffix(".test.json")
+
+
+def _read_cd2_test_state() -> dict[str, Any]:
+    try:
+        return json.loads(_cd2_test_state_file().read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
 @app.get("/api/cd2/token")
 async def cd2_token_status(request: Request):
     require_auth(request)
     configured = bool(await asyncio.to_thread(cd2_client.read_token, CD2_TOKEN_FILE))
-    return {"configured": configured}
+    state = _read_cd2_test_state() if configured else {}
+    return {"configured": configured, "connected": bool(state.get("connected")), "tested_at": state.get("tested_at") or ""}
 
 
 @app.put("/api/cd2/token")
@@ -4154,14 +4166,16 @@ async def save_cd2_token(request: Request):
     if not token:
         return {"configured": bool(await asyncio.to_thread(cd2_client.read_token, CD2_TOKEN_FILE))}
     await asyncio.to_thread(cd2_client.store_token, CD2_TOKEN_FILE, token)
-    return {"configured": True}
+    _cd2_test_state_file().unlink(missing_ok=True)
+    return {"configured": True, "connected": False}
 
 
 @app.delete("/api/cd2/token")
 async def delete_cd2_token(request: Request):
     require_auth(request)
     await asyncio.to_thread(cd2_client.clear_token, CD2_TOKEN_FILE)
-    return {"configured": False}
+    _cd2_test_state_file().unlink(missing_ok=True)
+    return {"configured": False, "connected": False}
 
 
 @app.post("/api/cd2/test")
@@ -4177,7 +4191,13 @@ async def cd2_test(request: Request):
         raise HTTPException(status_code=status, detail=reason) from None
     except (OSError, ValueError):
         raise HTTPException(status_code=502, detail="CD2 连接失败") from None
-    return {"ok": True, "connected": True}
+    tested_at = datetime.now(timezone.utc).isoformat()
+    try:
+        _cd2_test_state_file().parent.mkdir(parents=True, exist_ok=True)
+        _cd2_test_state_file().write_text(json.dumps({"connected": True, "tested_at": tested_at}), encoding="utf-8")
+    except OSError:
+        pass
+    return {"ok": True, "connected": True, "tested_at": tested_at}
 
 
 @app.get("/api/cd2/uploads")
