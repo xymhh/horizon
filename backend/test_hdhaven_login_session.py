@@ -33,6 +33,22 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(len(contexts),3)
         self.assertTrue(all(c.closed for c in contexts))
         self.assertIsNone(hl._SESSION._context)
+    def test_keep_open_preserves_browser_until_explicit_close(self):
+        contexts=[]
+        def fake_launch(**kw):
+            context=FakeContext(); contexts.append(context); return context
+        with patch.object(hl,"_mount_turnstile_page",lambda page:None):
+            import sys, types
+            mod=types.ModuleType("cloakbrowser"); mod.launch_context=fake_launch
+            with patch.dict(sys.modules,{"cloakbrowser":mod}):
+                result=hl._SESSION.run(lambda page:"token",5,keep_open=True)
+                self.assertEqual(result,"token")
+                self.assertFalse(contexts[-1].closed)
+                self.assertIsNotNone(hl._SESSION._context)
+                hl._SESSION.close()
+        self.assertTrue(contexts[-1].closed)
+        self.assertIsNone(hl._SESSION._context)
+
     def test_login_queue_single(self):
         active=0; peak=0; lock=threading.Lock()
         def fake(u,p,solver_url="",solver_key=""):
@@ -66,13 +82,16 @@ class TurnstileGatewayTest(unittest.TestCase):
         try:
             hl._site_key="test-site-key"
             with patch.object(hl,"CurlSession",side_effect=factory), \
-                 patch.object(hl,"_mint_turnstile_token",return_value="turnstile-token"):
+                 patch.object(hl,"_mint_turnstile_token",return_value="turnstile-token"), \
+                 patch.object(hl._SESSION,"close") as close_browser:
                 cookie=hl._login_sync_locked("user", "fake-pw")
+                close_browser.assert_called_once()
         finally:
             hl._site_key=old_site_key
         self.assertTrue(cookie.startswith("hdh_session="))
         self.assertIn("; other=value", cookie)
         self.assertEqual(clients[0].kwargs["impersonate"],"chrome")
+        self.assertEqual(clients[0].kwargs["headers"]["sec-ch-ua-mobile"],"?0")
         self.assertEqual(clients[0].posts[0][1]["json"]["turnstile_token"],"turnstile-token")
 
     def test_gateway_endpoint_requires_https_or_loopback(self):

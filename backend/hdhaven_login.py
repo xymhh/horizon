@@ -54,6 +54,12 @@ _HEADERS = {
     "Sec-Fetch-Site": "same-origin",
     "Sec-Fetch-Mode": "cors",
     "Sec-Fetch-Dest": "empty",
+    # Match the browser Client Hints sent by Odomu's working HDHaven client.
+    "sec-ch-ua": '\"Chromium\";v=\"128\", \"Not(A:Brand\";v=\"24\", \"Google Chrome\";v=\"128\"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '\"Windows\"',
+    "Cache-Control": "no-cache",
+    "Pragma": "no-cache",
 }
 
 COOKIE_CACHE_TTL = 12 * 3600  # 登录 cookie 缓存 12 小时，失效由插件 force 刷新
@@ -129,8 +135,8 @@ def _mount_turnstile_page(page) -> None:
 
 
 class _BrowserSession:
-    """临时 cloakbrowser 会话：单并发排队（executor 只有 1 个 worker，
-    后到的求解在队列里等），每次用完立刻关闭释放会话，不常驻、不预热。
+    """临时 cloakbrowser 会话：单并发排队（executor 只有 1 个 worker）。
+    Turnstile 成功时保留上下文到对应登录 POST 发送后，随后立即关闭。
     浏览器只在会话线程内创建和使用（Playwright 同步 API 有线程亲和性）。"""
 
     def __init__(self) -> None:
@@ -141,19 +147,30 @@ class _BrowserSession:
         self._page = None
         self._lock = threading.RLock()
 
-    def run(self, callback, wait_timeout: float):
-        future = self._executor.submit(self._run, callback)
+    def run(self, callback, wait_timeout: float, keep_open: bool = False):
+        future = self._executor.submit(self._run, callback, keep_open)
         return future.result(timeout=wait_timeout)
 
-    def _run(self, callback):
+    def _run(self, callback, keep_open: bool = False):
         with self._lock:
+            succeeded = False
             try:
                 page = self._ensure_page()
-                return callback(page)
+                result = callback(page)
+                succeeded = True
+                return result
             finally:
-                # 登录求解结束（成功或失败）立刻释放浏览器会话，
-                # 免费版只有 1 个并发，常驻会把后续登录堵死。
-                self._close_locked()
+                # Keep the browser alive only across token minting and its
+                # immediate login POST. Failed flows always release it.
+                if not keep_open or not succeeded:
+                    self._close_locked()
+
+    def close(self) -> None:
+        """Close the browser on its owning executor thread."""
+        try:
+            self._executor.submit(self._close_locked).result(timeout=10)
+        except Exception:
+            pass
 
     def _ensure_page(self):
         self._close_locked()
@@ -307,7 +324,7 @@ def _mint_turnstile_token(site_key: str, solver_url: str = "", solver_key: str =
             page.wait_for_timeout(200)
         raise HdhavenLoginError(f"hdhaven 人机验证超过 {TOKEN_TIMEOUT} 秒未完成")
 
-    token = _SESSION.run(_flow, wait_timeout=TOKEN_TIMEOUT + 60)
+    token = _SESSION.run(_flow, wait_timeout=TOKEN_TIMEOUT + 60, keep_open=True)
     logging.info("hdhaven Turnstile 求解完成，耗时 %.1fs", time.monotonic() - started)
     return token
 
@@ -345,15 +362,20 @@ def _login_sync_locked(username: str, password: str, solver_url: str = "", solve
                 ).strip()
         if not _site_key:
             raise HdhavenLoginError("hdhaven 无法获取人机验证 site key")
-        token = _mint_turnstile_token(_site_key, solver_url, solver_key)
-        resp = client.post(
-            f"{HDHAVEN_BASE}/api/auth/login",
-            json={
-                "username": username,
-                "password": password,
-                "turnstile_token": token,
-            },
-        )
+        try:
+            token = _mint_turnstile_token(_site_key, solver_url, solver_key)
+            # Keep the browser context that minted the one-time token alive
+            # until the matching login request has been sent.
+            resp = client.post(
+                f"{HDHAVEN_BASE}/api/auth/login",
+                json={
+                    "username": username,
+                    "password": password,
+                    "turnstile_token": token,
+                },
+            )
+        finally:
+            _SESSION.close()
         try:
             data = resp.json()
         except ValueError as exc:
