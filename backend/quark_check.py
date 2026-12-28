@@ -60,3 +60,21 @@ async def check_quark_links(pairs: list[tuple[str, str]]) -> list[bool | None]:
         async with _SEMAPHORE:
             return await asyncio.to_thread(check_quark_link, url, password)
     return await asyncio.gather(*(one(url, password) for url, password in pairs))
+
+
+def peek_quark_link(url: str) -> bool | None:
+    """只查缓存，不发请求。"""
+    pwd_id = _pwd_id(url)
+    if not pwd_id:
+        return None
+    with _LOCK:
+        cached = _CACHE.get(pwd_id)
+    return cached[1] if cached and cached[0] > time.time() else None
+
+
+async def validate_quark_links_background(pairs, on_dead=None) -> None:
+    results = await check_quark_links(pairs)
+    if on_dead:
+        for (url, _), valid in zip(pairs, results):
+            if valid is False:
+                on_dead(url)

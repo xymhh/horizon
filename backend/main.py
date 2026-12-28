@@ -31,7 +31,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from . import cd2_client, channel_ai
 from . import channels as site_channels
-from .quark_check import check_quark_links
+from .quark_check import check_quark_link, peek_quark_link, validate_quark_links_background
 from . import hdhaven_login
 from . import re0_login
 from .channel_db import ChannelDatabase
@@ -3607,9 +3607,11 @@ async def re0_resource_search(request: Request):
     items = [item for item in items if str(item.get("pan_type") or "115") in {"115", "115网盘", "quark", "夸克", "夸克网盘", ""}]
     quark_items = [item for item in items if "pan.quark.cn/s/" in str(item.get("share_url") or "")]
     if quark_items:
-        results = await check_quark_links([(str(i.get("share_url") or ""), str(i.get("password") or "")) for i in quark_items])
-        dead = {id(item) for item, valid in zip(quark_items, results) if valid is False}
-        items = [item for item in items if id(item) not in dead]
+        items = [item for item in items if peek_quark_link(str(item.get("share_url") or "")) is not False]
+        uncached = [(str(i.get("share_url") or ""), str(i.get("password") or "")) for i in quark_items
+                    if peek_quark_link(str(i.get("share_url") or "")) is None]
+        if uncached:
+            asyncio.create_task(validate_quark_links_background(uncached))
     return {"items": items, "error": None, "upstream_unavailable": False}
 
 
@@ -3643,6 +3645,8 @@ async def re0_resource_transfer(request: Request):
         share_url = unlocked["share_url"]
         password = unlocked["password"] or password
     if "pan.quark.cn/s/" in share_url:
+        if await asyncio.to_thread(check_quark_link, share_url, password) is False:
+            raise HTTPException(status_code=422, detail="夸克分享已失效，换一条资源试试")
         task = await create_media_transfer_task(
             source_url=share_url,
             title=str(body.get("title") or resource.get("title") or ""),
@@ -3743,9 +3747,11 @@ async def site_resource_search(request: Request):
     items = [item for item in items if supported_share_url(item.get("share_url") or "") or item.get("ref")]
     quark_items = [item for item in items if "pan.quark.cn/s/" in str(item.get("share_url") or "")]
     if quark_items:
-        results = await check_quark_links([(str(i.get("share_url") or ""), str(i.get("password") or "")) for i in quark_items])
-        dead = {id(item) for item, valid in zip(quark_items, results) if valid is False}
-        items = [item for item in items if id(item) not in dead]
+        items = [item for item in items if peek_quark_link(str(item.get("share_url") or "")) is not False]
+        uncached = [(str(i.get("share_url") or ""), str(i.get("password") or "")) for i in quark_items
+                    if peek_quark_link(str(i.get("share_url") or "")) is None]
+        if uncached:
+            asyncio.create_task(validate_quark_links_background(uncached))
     return {
         "items": items,
         "error": None,
@@ -3768,6 +3774,8 @@ async def site_resource_transfer(request: Request):
     share_url = str(resource.get("share_url") or "")
     password = str(resource.get("password") or resource.get("access_code") or "")
     if "pan.quark.cn/s/" in share_url:
+        if await asyncio.to_thread(check_quark_link, share_url, password) is False:
+            raise HTTPException(status_code=422, detail="夸克分享已失效，换一条资源试试")
         task = await create_media_transfer_task(
             source_url=share_url,
             title=str(body.get("title") or resource.get("title") or ""),
@@ -3818,6 +3826,8 @@ async def site_resource_transfer(request: Request):
         if not share_url:
             raise HTTPException(status_code=422, detail="解锁失败，未拿到分享链接")
     if "pan.quark.cn/s/" in share_url:
+        if await asyncio.to_thread(check_quark_link, share_url, password) is False:
+            raise HTTPException(status_code=422, detail="夸克分享已失效，换一条资源试试")
         task = await create_media_transfer_task(
             source_url=share_url,
             title=str(body.get("title") or resource.get("title") or ""),
@@ -5943,6 +5953,10 @@ async def channel_actions(request: Request, background: BackgroundTasks):
 
             async def _run_transfer() -> None:
                 try:
+                    if "pan.quark.cn/s/" in url and await asyncio.to_thread(check_quark_link, url, str(message.get("extract_code") or "")) is False:
+                        await asyncio.to_thread(CHANNEL_DB.mark_link_invalid, channel_id, int(message_id))
+                        logging.warning("频道转存夸克分享已失效 title=%s channel_id=%s message_id=%s", title, channel_id, message_id)
+                        return
                     await create_media_transfer_task(
                         source_url=url, title=title, tmdb_id=tmdb_id, media_type=str(message.get("media_type") or ""),
                         year=str(message.get("matched_year") or ""), season=parse_title_season(str(message.get("title") or "")),
@@ -6036,12 +6050,22 @@ async def media_resources(request: Request, media_id: int, title: str = "", medi
     ignored = set(str(x) for x in phase_state.get("ignored", []))
     quark_rows = [m for m in rows if m.get("link_type") == "quark"]
     validity = {}
-    if quark_rows:
-        results = await check_quark_links([(str(m.get("link") or ""), str(m.get("extract_code") or "")) for m in quark_rows])
-        for message, valid in zip(quark_rows, results):
-            validity[f"{message.get('channel_id')}:{message.get('message_id')}"] = valid
-            if valid is False:
-                await asyncio.to_thread(CHANNEL_DB.mark_link_invalid, str(message.get("channel_id")), int(message.get("message_id")))
+    uncached = []
+    for message in quark_rows:
+        valid = peek_quark_link(str(message.get("link") or ""))
+        validity[f"{message.get('channel_id')}:{message.get('message_id')}"] = valid
+        if valid is None:
+            uncached.append(message)
+        elif valid is False:
+            await asyncio.to_thread(CHANNEL_DB.mark_link_invalid, str(message.get("channel_id")), int(message.get("message_id")))
+    if uncached:
+        by_link = {str(m.get("link") or ""): m for m in uncached}
+        def _mark_dead(url: str) -> None:
+            message = by_link.get(url)
+            if message:
+                CHANNEL_DB.mark_link_invalid(str(message.get("channel_id")), int(message.get("message_id")))
+        asyncio.create_task(validate_quark_links_background(
+            [(str(m.get("link") or ""), str(m.get("extract_code") or "")) for m in uncached], _mark_dead))
     resources = []
     for message in rows:
         if validity.get(f"{message.get('channel_id')}:{message.get('message_id')}") is False:
