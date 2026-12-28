@@ -428,12 +428,12 @@ function App() {
     api(`/emby/missing/${detail.media_type}/${detail.tmdb_id}`).then(setMissing).catch(() => setMissing(null));
     api(`/media-resources/${detail.tmdb_id}?title=${encodeURIComponent(detail.title || "")}&media_type=${encodeURIComponent(detail.media_type || "")}`).then(data => setResources(data.items || [])).catch(() => setResources([])).finally(() => setDetailResourcesLoading(false));
     setRe0ResourceLoading(true);
-    api("/re0/resources/search", { method: "POST", body: JSON.stringify({ tmdb_id: detail.tmdb_id, title: detail.title, year: detail.year, media_type: detail.media_type }) })
+    if (integrations.cloud_logins?.Re0) api("/re0/resources/search", { method: "POST", body: JSON.stringify({ tmdb_id: detail.tmdb_id, title: detail.title, year: detail.year, media_type: detail.media_type }) })
       .then(data => { setRe0Resources(data.items || []); setRe0ResourceError(data.error || ""); })
       .catch(error => { setRe0Resources([]); setRe0ResourceError((error as Error).message); })
-      .finally(() => setRe0ResourceLoading(false));
+      .finally(() => setRe0ResourceLoading(false)); else setRe0ResourceLoading(false);
     setSiteResourceLoading(true);
-    Promise.all(["dian115", "hdhaven"].map(site =>
+    Promise.all(["dian115", "hdhaven"].filter(site => integrations.cloud_logins?.[site]).map(site =>
       api("/sites/resources/search", { method: "POST", body: JSON.stringify({ site, tmdb_id: detail.tmdb_id, title: detail.title, year: detail.year, media_type: detail.media_type }) })
         .then(data => ({ site, items: data.items || [], error: data.error || "" }))
         .catch(error => ({ site, items: [], error: (error as Error).message }))
@@ -441,7 +441,7 @@ function App() {
       setSiteResources(results.flatMap(result => result.items));
       setSiteResourceErrors(Object.fromEntries(results.filter(result => result.error).map(result => [result.site, result.error])));
     }).finally(() => setSiteResourceLoading(false));
-  }, [detail?.tmdb_id, detail?.media_type, detail?.title, detailRefresh]);
+  }, [detail?.tmdb_id, detail?.media_type, detail?.title, detailRefresh, integrations.cloud_logins]);
   useEffect(() => {
     if (!detail?.tmdb_id) return;
     const timer = window.setInterval(() => {
@@ -547,6 +547,14 @@ function App() {
   async function logoutChannel(site: string) {
     try { await api(`/channels/${site}/login`, { method: "DELETE" }); setChannelAccounts({ ...channelAccounts, [site]: "" }); setLoginSite(""); void loadSettings(); notify(`${site} 已退出登录`); }
     catch (e) { setChannelLoginError((e as Error).message); }
+  }
+  async function toggleChannelEnabled(site: string, enabled: boolean) {
+    setChannelStatus((current: Row) => ({ ...current, [site]: { ...(current[site] || {}), enabled } }));
+    try {
+      await api(`/channels/${site}/enabled`, { method: "PUT", body: JSON.stringify({ enabled }) });
+      notify(enabled ? `${site} 渠道已启用` : `${site} 渠道已停用，不再搜索和报错`);
+      void loadSettings();
+    } catch (e) { notify((e as Error).message); void loadSettings(); }
   }
   async function testAiSettings() {
     setAiTesting(true);
@@ -714,6 +722,7 @@ function App() {
         resourcesLoading={detailResourcesLoading || re0ResourceLoading || siteResourceLoading}
         re0Connected={!!integrations.cloud_logins?.Re0} re0Error={re0ResourceError}
         siteConnected={{ dian115: !!integrations.cloud_logins?.dian115, hdhaven: !!integrations.cloud_logins?.hdhaven }}
+        channelEnabled={integrations.channel_enabled || {}}
         siteErrors={siteResourceErrors}
         transferStates={transferStates} isSubscribedItem={isSubscribed}
         onBack={() => setDetail(null)}
@@ -868,13 +877,14 @@ function App() {
       {!detail && screen === "settings" && (() => {
         const tgLogged = !!integrations.tg_logged;
         const pan115Logged = !!integrations.transfer_115_configured;
-        const sitesLogged = ["re0","dian115","hdhaven"].filter(x => channelStatus[x]?.logged).length;
+        const enabledSites = ["re0","dian115","hdhaven"].filter(x => channelStatus[x]?.enabled !== false);
+        const sitesLogged = enabledSites.filter(x => channelStatus[x]?.logged).length;
         const cd2Label = cd2State === "connected" ? "已连接" : cd2State === "saved" ? "待测试" : "待填令牌";
         const ttdOn = !!ttd.connected;
         const groups = [
           { id: "ttd", label: "TTD", icon: Globe, title: "连接 TTD（可选）", status: ttdOn ? "已连接 · 自动同步" : "未连接 · 可选", ok: true, keywords: "ttd 连接 同步 自动 配置", fields: [] as string[] },
           { id: "channel", label: "频道", icon: Send, title: "频道登录与监控", status: tgLogged ? (settings.enable_channel_monitor ? "已登录 · 监控中" : "已登录 · 监控已暂停") : "未登录 · 监控暂停", ok: tgLogged && !!settings.enable_channel_monitor, keywords: "频道 telegram tg 登录 监控 自动转存 订阅", fields: ["enable_channel_monitor","auto_transfer_enabled","monitor_channels"] },
-          { id: "sites", label: "三渠道", icon: Globe, title: "三渠道登录与积分解锁", status: `${sitesLogged}/3 已登录`, ok: sitesLogged === 3, keywords: "re0 dian115 hdhaven 渠道 登录 积分 解锁", fields: [] as string[] },
+          { id: "sites", label: "三渠道", icon: Globe, title: "三渠道登录与积分解锁", status: `${sitesLogged}/${enabledSites.length} 已登录${enabledSites.length < 3 ? ` · ${3 - enabledSites.length} 个已停用` : ""}`, ok: sitesLogged === enabledSites.length, keywords: "re0 dian115 hdhaven 渠道 登录 积分 解锁", fields: [] as string[] },
           { id: "emby", label: "Emby", icon: MonitorPlay, title: "Emby 连接", status: ttdOn ? "来自 TTD · 自动同步" : integrations.emby_configured ? "已配置 · 缺集检测" : "未配置", ok: !!integrations.emby_configured, keywords: "emby 缺集 媒体库 入库 地址 密钥 用户", fields: [] as string[] },
           { id: "tmdb", label: "TMDB", icon: Film, title: "TMDB 连接", status: ttdOn ? "来自 TTD · 自动同步" : integrations.tmdb_configured ? "已配置 · 探索/匹配" : "未配置", ok: !!integrations.tmdb_configured, keywords: "tmdb 密钥 api 地址 图片 语言 地区 自动匹配", fields: ["tmdb_auto_match_enabled"] },
           { id: "pan115", label: "115 网盘", icon: HardDrive, title: "115 网盘", status: !pan115Logged ? "未登录 · 同盘转存停用" : cd2State === "connected" ? "同盘转存 + 本地上传" : `115 已登录 · CD2 ${cd2Label}`, ok: pan115Logged && cd2State === "connected", keywords: "115 网盘 cookie 扫码 同盘转存 cd2 令牌 上传 目录", fields: ["cd2_upload_dir"] },
@@ -918,7 +928,7 @@ function App() {
             <label className="setting-label">监控频道（每行一个）<Textarea rows={4} value={settings.monitor_channels || ""} onChange={e=>setSettings({...settings,monitor_channels:e.target.value})} /></label>
             <div className="setting-line"><div><b>自动转存规则</b><small>只转已订阅的 TMDB 编号，没订阅、没匹配上编号的一律不转。</small></div><Button type="button" variant="outline" onClick={()=>{setScreen("explore");setExploreTab("subscribed");}}>去已订阅</Button></div>
           </SettingsSection>}
-          {active?.id === "sites" && <SettingsSection n="03" title="三渠道登录与积分解锁" note="点渠道弹窗登录验证，登录态保存在视界，默认不花积分。">{([[ "re0","Re0","re0_username"],["dian115","dian115","dian115_email"],["hdhaven","hdhaven","hdhaven_username"]] as [string,string,string][]).map(([site,label,acctKey])=>{const st=channelStatus[site]||{};const logged=!!st.logged;const account=st.account||channelAccounts[site]||credentials[acctKey]||"";const parts=[account, st.points!=null?`积分 ${st.points}`:"", st.level||"", logged?"已登录":""].filter(Boolean);const sub=logged?parts.join(" · "):(st.error||"未登录，点这里登录");return <button type="button" key={site} className="channel-login-row" onClick={()=>{setLoginSite(site);setLoginDraft({});setChannelLoginError("");}}><span><b>{label}</b><small>{sub}</small></span><span className={logged?"login-state on":"login-state"}>{logged?"已登录":"去登录"}</span></button>;})}<label className="setting-label">单条付费解锁积分上限<Input type="number" min="0" value={credentials.max_unlock_points ?? 0} onChange={e=>setCredentials({...credentials,max_unlock_points:Math.max(0,Number(e.target.value))})} /><small>默认 0；手动点转存并确认积分时不受此上限限制，自动转存受限。</small></label></SettingsSection>}
+          {active?.id === "sites" && <SettingsSection n="03" title="三渠道登录与积分解锁" note="点渠道弹窗登录验证，右侧开关可停用渠道（停用后不搜索、不报错，凭据保留），默认不花积分。">{([[ "re0","Re0","re0_username"],["dian115","dian115","dian115_email"],["hdhaven","hdhaven","hdhaven_username"]] as [string,string,string][]).map(([site,label,acctKey])=>{const st=channelStatus[site]||{};const enabled=st.enabled!==false;const logged=!!st.logged;const account=st.account||channelAccounts[site]||credentials[acctKey]||"";const parts=[account, st.points!=null?`积分 ${st.points}`:"", st.level||"", logged?"已登录":""].filter(Boolean);const sub=!enabled?"已停用，不搜索、不报错，凭据保留":logged?parts.join(" · "):(st.error||"未登录，点这里登录");return <div key={site} className={`channel-login-row${enabled?"":" disabled"}`}><button type="button" className="channel-login-main" onClick={()=>{setLoginSite(site);setLoginDraft({});setChannelLoginError("");}}><span><b>{label}</b><small>{sub}</small></span><span className={logged&&enabled?"login-state on":"login-state"}>{!enabled?"已停用":logged?"已登录":"去登录"}</span></button><button type="button" role="switch" aria-checked={enabled} aria-label={`${label} 渠道开关`} className={`channel-switch${enabled?" on":""}`} onClick={()=>void toggleChannelEnabled(site,!enabled)}><i /></button></div>;})}<label className="setting-label">单条付费解锁积分上限<Input type="number" min="0" value={credentials.max_unlock_points ?? 0} onChange={e=>setCredentials({...credentials,max_unlock_points:Math.max(0,Number(e.target.value))})} /><small>默认 0；手动点转存并确认积分时不受此上限限制，自动转存受限。</small></label></SettingsSection>}
           {active?.id === "emby" && <SettingsSection n="04" title="Emby 连接" note={ttdOn ? "来自 TTD · 自动同步，字段已锁定，断开 TTD 后可改。缺集检测靠它。" : "在这里就能改，不用回 TTD。缺集检测靠它。"}>
             <div className="setting-grid"><label className="setting-label">Emby 地址<Input value={conn.emby_host || ""} onChange={e=>setConn({...conn,emby_host:e.target.value})} disabled={ttdOn} placeholder="http://embyserver:8096" /></label>
             <label className="setting-label">Emby 用户 ID<Input value={conn.emby_user_id || ""} onChange={e=>setConn({...conn,emby_user_id:e.target.value})} disabled={ttdOn} placeholder="缺集按这个用户算" /></label></div>

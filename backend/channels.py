@@ -560,6 +560,7 @@ CREDENTIAL_KEYS = [
     "hdhaven_turnstile_solver_url", "hdhaven_turnstile_solver_key",
     "re0_username", "re0_password", "re0_cookie",
     "re0_client_secret", "re0_access_token", "re0_refresh_token",
+    "re0_enabled", "dian115_enabled", "hdhaven_enabled",
     "max_unlock_points",
 ]
 
@@ -580,6 +581,8 @@ def save_credentials(path, updates: dict) -> dict:
             # 空串/掩码表示未改，保留旧值；显式 null 表示清除
             if value is None:
                 current[key] = ""
+            elif key.endswith("_enabled"):
+                current[key] = bool(value)
             elif str(value).strip() and str(value).strip() != "********":
                 current[key] = value if key == "max_unlock_points" else str(value).strip()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -595,7 +598,10 @@ def masked_credentials(path) -> dict:
     out = {}
     for key in CREDENTIAL_KEYS:
         value = creds.get(key, "")
-        if key == "max_unlock_points":
+        if key.endswith("_enabled"):
+            out[key] = channel_enabled(creds, key[:-len("_enabled")])
+            out[key + "_configured"] = True
+        elif key == "max_unlock_points":
             out[key] = int(value or 0)
             out[key + "_configured"] = True
         elif key.endswith(("_email", "_username", "_solver_url")):
@@ -1005,3 +1011,13 @@ CHANNEL_KEYS = {
     "re0": ["re0_username", "re0_password", "re0_cookie",
             "re0_client_secret", "re0_access_token", "re0_refresh_token"],
 }
+
+
+def channel_enabled(params: dict, site: str) -> bool:
+    """渠道开关:缺省开;显式 false/0/off 才停用,凭据保留。"""
+    value = params.get(f"{site}_enabled")
+    if value is None or value == "":
+        return True
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() not in {"false", "0", "off", "no"}

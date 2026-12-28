@@ -12,6 +12,7 @@ class SitesApiTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory()
         main.PHASE1_STATE_FILE=Path(self.temp.name)/"phase1.json"
         main.CREDENTIALS_FILE=Path(self.temp.name)/"creds.json"
+        main.site_channels.save_credentials(main.CREDENTIALS_FILE,{"dian115_email":"a@b.c","hdhaven_cookie":"s=1"})
         self.client=TestClient(main.app)
         self.assertEqual(self.client.post("/api/login",json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code,200)
     def tearDown(self):
@@ -113,7 +114,8 @@ class ChannelIsolationTests(unittest.TestCase):
         client=_TC(main.app)
         client.post("/api/login",json={"username":main.ADMIN_USERNAME,"credential":main.ADMIN_PASSWORD})
         rows=[]
-        with patch.object(main,"channel_params",new=AsyncMock(side_effect=[{"hdhaven_cookie":"old"},{"hdhaven_cookie":"new"}])) as params, \
+        with patch.object(main.site_channels,"load_credentials",return_value={"hdhaven_cookie":"old"}), \
+             patch.object(main,"channel_params",new=AsyncMock(side_effect=[{"hdhaven_cookie":"old"},{"hdhaven_cookie":"new"}])) as params, \
              patch.object(main.site_channels,"search_site",side_effect=[HdhavenAuthError("expired"),rows]) as search:
             response=client.post("/api/sites/resources/search",json={"site":"hdhaven","tmdb_id":106449,"title":"凡人修仙传","media_type":"tv"})
         main.ADMIN_PASSWORD=old_password
@@ -190,3 +192,26 @@ class ChannelStatusTests(unittest.TestCase):
             self.assertIn("登录态", body["hdhaven"]["error"])
         finally:
             main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE = old
+
+
+class ChannelToggleTests(SitesApiTests):
+    def test_disable_channel_skips_search_and_status(self):
+        r=self.client.put("/api/channels/hdhaven/enabled",json={"enabled":False})
+        self.assertEqual((r.status_code,r.json()["enabled"]),(200,False),r.text)
+        with patch.object(main.site_channels,"search_site",side_effect=AssertionError("停用渠道不应搜索")):
+            r=self.client.post("/api/sites/resources/search",json={"site":"hdhaven","tmdb_id":1,"media_type":"tv"})
+        self.assertEqual((r.json()["items"],r.json()["error"]),([],None))
+        status=self.client.get("/api/channels/status").json()
+        self.assertEqual(status["hdhaven"]["enabled"],False)
+        self.assertNotIn("error",status["hdhaven"])
+        # 凭据保留,重新打开即恢复
+        self.assertTrue(main.site_channels.load_credentials(main.CREDENTIALS_FILE)["hdhaven_cookie"])
+        self.client.put("/api/channels/hdhaven/enabled",json={"enabled":True})
+        self.assertTrue(main.site_channels.channel_enabled(
+            main.site_channels.load_credentials(main.CREDENTIALS_FILE),"hdhaven"))
+
+    def test_unconfigured_channel_search_is_silent(self):
+        main.site_channels.save_credentials(main.CREDENTIALS_FILE,{"hdhaven_cookie":None})
+        with patch.object(main.site_channels,"search_site",side_effect=AssertionError("未配置不应搜索")):
+            r=self.client.post("/api/sites/resources/search",json={"site":"hdhaven","tmdb_id":1,"media_type":"tv"})
+        self.assertEqual((r.json()["items"],r.json()["error"]),([],None))

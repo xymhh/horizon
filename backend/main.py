@@ -3484,11 +3484,13 @@ async def channel_login(site: str, request: Request):
             await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"re0_cookie": cookie})
             params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
     if re0_info is not None:
+        await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {f"{site}_enabled": True})
         return {"ok": True, "site": site, **re0_info}
     try:
         info = await asyncio.to_thread(site_channels.verify_channel, site, params)
     except RuntimeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {f"{site}_enabled": True})
     return {"ok": True, "site": site, **info}
 
 
@@ -3499,6 +3501,18 @@ async def channel_logout(site: str, request: Request):
         raise HTTPException(status_code=404, detail="未知渠道")
     await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {k: None for k in site_channels.CHANNEL_KEYS[site]})
     return {"ok": True, "site": site}
+
+
+@app.put("/api/channels/{site}/enabled")
+async def channel_set_enabled(site: str, request: Request):
+    require_auth(request)
+    if site not in site_channels.CHANNEL_KEYS:
+        raise HTTPException(status_code=404, detail="未知渠道")
+    body = await request.json()
+    if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
+        raise HTTPException(status_code=400, detail="enabled 必须是布尔值")
+    await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {f"{site}_enabled": body["enabled"]})
+    return {"ok": True, "site": site, "enabled": body["enabled"]}
 
 
 @app.get("/api/channels/status")
@@ -3516,13 +3530,15 @@ async def channels_status(request: Request):
             "hdhaven": bool(str(params.get("hdhaven_cookie") or "").strip()
                             or str(params.get("hdhaven_username") or "").strip()),
         }[site]
+        if not site_channels.channel_enabled(params, site):
+            return {"logged": False, "enabled": False, "configured": configured}
         if not configured:
-            return {"logged": False}
+            return {"logged": False, "enabled": True}
         try:
             profile = await asyncio.to_thread(site_channels.channel_profile, site, params)
-            return {"logged": True, **profile}
+            return {"logged": True, "enabled": True, **profile}
         except Exception as exc:  # 单渠道失败不拖垮整页
-            return {"logged": False, "configured": True, "error": str(exc)[:160]}
+            return {"logged": False, "enabled": True, "configured": True, "error": str(exc)[:160]}
 
     re0, dian, haven = await asyncio.gather(one("re0"), one("dian115"), one("hdhaven"))
     return {"re0": re0, "dian115": dian, "hdhaven": haven}
@@ -3555,6 +3571,8 @@ async def re0_resource_search(request: Request):
     if tmdb_id <= 0 or media_type not in {"movie", "tv"}:
         raise HTTPException(status_code=400, detail="资源检索需要 TMDB ID 和媒体类型")
     params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+    if not site_channels.channel_enabled(params, "re0") or not site_channels.re0_configured(params):
+        return {"items": [], "error": None, "upstream_unavailable": False, "disabled": True}
     try:
         rows = await asyncio.to_thread(site_channels.re0_search, params, media_type, tmdb_id)
     except RuntimeError as exc:
@@ -3583,6 +3601,8 @@ async def re0_resource_transfer(request: Request):
         if not slug:
             raise HTTPException(status_code=400, detail="资源缺少 Re0 slug，无法解锁")
         params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+        if not site_channels.channel_enabled(params, "re0"):
+            raise HTTPException(status_code=409, detail="Re0 渠道已停用，请在设置里打开开关")
         # 手动确认即授权花费该条积分，单条上限只拦未确认/自动解锁
         try:
             unlocked = await asyncio.to_thread(site_channels.re0_unlock, params, slug)
@@ -3645,6 +3665,14 @@ async def site_resource_search(request: Request):
     media_type = str(body.get("media_type") or "")
     if tmdb_id <= 0 or media_type not in {"movie", "tv"}:
         raise HTTPException(status_code=400, detail="资源检索需要 TMDB ID 和媒体类型")
+    creds = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+    configured = {
+        "dian115": bool(str(creds.get("dian115_email") or "").strip() or str(creds.get("dian115_cookie") or "").strip()),
+        "hdhaven": bool(str(creds.get("hdhaven_cookie") or "").strip()
+                        or (str(creds.get("hdhaven_username") or "").strip() and str(creds.get("hdhaven_password") or ""))),
+    }[site]
+    if not site_channels.channel_enabled(creds, site) or not configured:
+        return {"items": [], "error": None, "upstream_unavailable": False, "disabled": True}
     try:
         params = await channel_params(site)
         try:
@@ -3687,6 +3715,9 @@ async def site_resource_transfer(request: Request):
         except (TypeError, ValueError):
             tmdb_id = 0
         media_type = str(body.get("media_type") or item.get("media_type") or "tv")
+        creds = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
+        if not site_channels.channel_enabled(creds, site):
+            raise HTTPException(status_code=409, detail=f"{site} 渠道已停用，请在设置里打开开关")
         params = await channel_params(site)
         if body.get("confirm_paid") is True:
             # 手动确认即授权花费该条积分；实际积分高于确认数仍在渠道层拦截
@@ -3729,12 +3760,14 @@ async def integrations(request: Request):
     except HTTPException:
         env = {}
     params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
-    re0_connected = site_channels.re0_configured(params)
+    channel_enabled = {site: site_channels.channel_enabled(params, site) for site in ("re0", "dian115", "hdhaven")}
+    re0_connected = channel_enabled["re0"] and site_channels.re0_configured(params)
     site_available = {
-        "dian115": True,
-        "hdhaven": bool(str(params.get("hdhaven_cookie") or "").strip()
-                        or (str(params.get("hdhaven_username") or "").strip()
-                            and str(params.get("hdhaven_password") or ""))),
+        "dian115": channel_enabled["dian115"] and bool(str(params.get("dian115_email") or "").strip()
+                                                       or str(params.get("dian115_cookie") or "").strip()),
+        "hdhaven": channel_enabled["hdhaven"] and bool(str(params.get("hdhaven_cookie") or "").strip()
+                                                       or (str(params.get("hdhaven_username") or "").strip()
+                                                           and str(params.get("hdhaven_password") or ""))),
     }
     return {
         "tmdb_configured": bool(str(env.get("ENV_TMDB_API_KEY") or "").strip()),
@@ -3744,6 +3777,7 @@ async def integrations(request: Request):
         "gopeed_configured": bool(GOPEED_BASE_URL and GOPEED_TOKEN),
         "transfer_115_configured": bool(str(env.get("ENV_115_COOKIES") or "").strip()),
         "cloud_logins": {"Re0": re0_connected, **site_available},
+        "channel_enabled": channel_enabled,
         "re0_configured": re0_connected,
     }
 

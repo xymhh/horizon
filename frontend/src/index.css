@@ -595,3 +595,10 @@ button.ident-stat:hover{border-color:#343c49}
 }
 
 .message-list.loading{opacity:.5;transition:opacity .15s}
+
+.channel-login-main{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:1;min-width:0;padding:0;border:0;background:transparent;color:inherit;text-align:left;cursor:pointer}
+.channel-login-row.disabled{opacity:.65}
+.channel-switch{flex:none;width:44px;height:24px;padding:3px;border:1px solid var(--line);border-radius:999px;background:#232a35;cursor:pointer}
+.channel-switch i{display:block;width:16px;height:16px;border-radius:50%;background:#8b95a5;transition:transform .15s,background .15s}
+.channel-switch.on{background:#2a2312;border-color:#6b5518}
+.channel-switch.on i{transform:translateX(20px);background:var(--gold)}

@@ -80,6 +80,7 @@ export interface DetailPageProps {
   re0Connected: boolean;
   re0Error: string;
   siteConnected: Record<string, boolean>;
+  channelEnabled?: Record<string, boolean>;
   siteErrors: Record<string, string>;
   transferStates: Record<string, string>;
   isSubscribedItem: (item: Row) => boolean;
@@ -300,7 +301,7 @@ export default function DetailPage(props: DetailPageProps) {
       </div>}
 
       <div className="d-res">
-        <div className="d-sec-head"><h3>四渠道资源</h3><span>TG 频道点标题打开夸克分享确认文件</span></div>
+        <div className="d-sec-head"><h3>渠道资源</h3><span>TG 频道点标题打开夸克分享确认文件</span></div>
         <div className="d-chips" role="tablist" aria-label="资源渠道">
           {(["全部", ...CHANNELS] as const).map(name => {
             const stat = channelStats.find(s => s.name === name);
@@ -322,7 +323,7 @@ export default function DetailPage(props: DetailPageProps) {
               onClick={() => { setCostFilter(name); setVisibleCount(10); }}>{name}</button>)}
         </div>
         <p className="d-res-sum">
-          {props.resourcesLoading ? "正在搜四渠道资源…"
+          {props.resourcesLoading ? "正在搜渠道资源…"
             : resources.length
               ? <>共 <b>{resources.length} 条</b> · 免费 <b>{freeTotal} 条</b> · 需积分 <b>{resources.length - freeTotal} 条</b>
                   {channelStats.filter(s => s.total > 0).map(s =>
