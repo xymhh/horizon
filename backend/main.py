@@ -3745,7 +3745,7 @@ async def site_resource_transfer(request: Request):
     points = max(0, int(resource.get("points") or 0))
     share_url = str(resource.get("share_url") or "")
     password = str(resource.get("password") or resource.get("access_code") or "")
-    if site == "gying" and "pan.quark.cn/s/" in share_url:
+    if "pan.quark.cn/s/" in share_url:
         task = await create_media_transfer_task(
             source_url=share_url,
             title=str(body.get("title") or resource.get("title") or ""),
@@ -3754,7 +3754,7 @@ async def site_resource_transfer(request: Request):
             year=str(body.get("year") or ""),
             source="manual", share_pw=password,
         )
-        return {"ok": True, "result": {"message": "观影夸克资源已加入下载队列", "task": task}}
+        return {"ok": True, "result": {"message": "夸克资源已加入下载队列", "task": task}}
     if not ("115.com/s/" in share_url or "115cdn.com/s/" in share_url):
         if points > 0 and body.get("confirm_paid") is not True:
             raise HTTPException(status_code=400, detail="该资源需要积分，确认后才能转存")
@@ -3794,7 +3794,17 @@ async def site_resource_transfer(request: Request):
         share_url = target["share_url"]
         password = str(target.get("password") or password)
         if not share_url:
-            raise HTTPException(status_code=422, detail="解锁失败，未拿到 115 链接")
+            raise HTTPException(status_code=422, detail="解锁失败，未拿到分享链接")
+    if "pan.quark.cn/s/" in share_url:
+        task = await create_media_transfer_task(
+            source_url=share_url,
+            title=str(body.get("title") or resource.get("title") or ""),
+            tmdb_id=int(body.get("tmdb_id") or 0),
+            media_type=str(body.get("media_type") or ""),
+            year=str(body.get("year") or ""),
+            source="manual", share_pw=password,
+        )
+        return {"ok": True, "result": {"message": "夸克资源已加入下载队列", "task": task}}
     try:
         result = await receive_to_115(share_url, password)
     except RuntimeError as exc:

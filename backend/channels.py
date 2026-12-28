@@ -437,7 +437,7 @@ def _hdhaven_shares(params, media_type, tmdb_id):
     for share in payload.get("data") or []:
         if not isinstance(share, dict) or not share.get("slug"):
             continue
-        if str(share.get("pan_type") or "").strip() not in ("115", "115网盘"):
+        if str(share.get("pan_type") or "").strip() not in ("115", "115网盘", "quark", "夸克", "夸克网盘"):
             continue
         if str(share.get("validate_status") or "").lower() == "invalid":
             continue
@@ -455,7 +455,7 @@ def _hdhaven_cost(share):
 
 def _hdhaven_owned_link(share):
     url = str(share.get("url") or "").strip()
-    if "115.com/s/" in url or "115cdn.com/s/" in url:
+    if "115.com/s/" in url or "115cdn.com/s/" in url or "pan.quark.cn/s/" in url:
         return url, str(share.get("access_code") or "").strip()
     return "", ""
 
