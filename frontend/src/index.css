@@ -577,3 +577,19 @@ button.ident-stat:hover{border-color:#343c49}
   .ident-stats{grid-template-columns:repeat(auto-fit,minmax(96px,1fr))}
   .ident-card{padding:13px 14px}
 }
+
+/* PC 端侧边导航:顶栏(品牌/状态/操作)+主导航拼成一条左侧栏,手机保持顶栏+底部导航 */
+@media(min-width:1024px){
+  .horizon-shell{padding-left:224px;padding-bottom:24px}
+  .topbar{position:fixed;left:0;top:0;z-index:41;width:224px;height:132px;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:14px;padding:22px 18px 12px;border-bottom:0;border-right:1px solid var(--line);background:#10141b;backdrop-filter:none}
+  .top-brand{font-size:16px}
+  .top-actions{margin-left:0;padding-top:12px;border-top:1px solid var(--line)}
+  .bottom-nav{left:0;top:132px;bottom:0;width:224px;height:auto;transform:none;grid-template-columns:1fr;grid-auto-rows:48px;align-content:start;gap:4px;padding:14px 12px;border:0;border-right:1px solid var(--line);border-radius:0;background:#10141b;box-shadow:none;backdrop-filter:none}
+  .bottom-nav button{flex-direction:row;justify-content:flex-start;gap:12px;padding:0 14px;border-radius:11px;color:var(--muted)}
+  .bottom-nav button:hover{background:var(--panel-raised);color:var(--text)}
+  .bottom-nav button svg{width:19px;height:19px}
+  .bottom-nav button span{font-size:14px}
+  .bottom-nav button.active{background:#2a2312;color:var(--gold)}
+  .main-content{width:min(100%,1240px);padding:28px 40px 40px}
+  .channel-screen .channel-tabs{top:12px}
+}
