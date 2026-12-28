@@ -561,6 +561,7 @@ CREDENTIAL_KEYS = [
     "re0_username", "re0_password", "re0_cookie",
     "re0_client_secret", "re0_access_token", "re0_refresh_token",
     "re0_enabled", "dian115_enabled", "hdhaven_enabled",
+    "gying_cookie", "gying_enabled",
     "max_unlock_points",
 ]
 
@@ -619,6 +620,8 @@ def search_site(site: str, media_type: str, tmdb_id: int, params: dict) -> list[
         return _search_dian115(query, params)["items"]
     if site == "hdhaven":
         return _search_hdhaven(query, params)["items"]
+    if site == "gying":
+        raise RuntimeError("观影渠道接入中，填好 Cookie 后稍等")
     raise RuntimeError(f"未知站点 {site}")
 
 
@@ -628,6 +631,8 @@ def unlock_site(site: str, ref: str, declared_points: int, media_type: str, tmdb
         return _unlock_dian115(ref, declared_points, query, params)["items"][0]
     if site == "hdhaven":
         return _unlock_hdhaven(ref, declared_points, query, params)["items"][0]
+    if site == "gying":
+        raise RuntimeError("观影渠道接入中")
     raise RuntimeError(f"未知站点 {site}")
 
 
@@ -958,6 +963,9 @@ def channel_profile(site: str, params: dict) -> dict:
             "VIP" if data.get("is_member") else (level.get("name") or level.get("key") or ""),
             bool(data.get("is_member")),
         )
+    if site == "gying":
+        from . import gying
+        return gying.profile(_cookie(params, "gying_cookie"))
     if site == "re0":
         if _re0_open_configured(params):
             me = re0_me(params)
@@ -999,7 +1007,9 @@ def verify_channel(site: str, params: dict) -> dict:
         raise RuntimeError("hdhaven 未拿到登录态，请重试或改用 Cookie")
     if site == "re0" and not re0_configured(params):
         raise RuntimeError("请填写 Re0 用户名和密码，或改填 Cookie")
-    if site not in ("dian115", "hdhaven", "re0"):
+    if site == "gying" and not _cookie(params, "gying_cookie"):
+        raise RuntimeError("请填写观影 Cookie")
+    if site not in ("dian115", "hdhaven", "re0", "gying"):
         raise RuntimeError(f"未知渠道 {site}")
     return channel_profile(site, params)
 
@@ -1010,6 +1020,7 @@ CHANNEL_KEYS = {
                 "hdhaven_turnstile_solver_url", "hdhaven_turnstile_solver_key"],
     "re0": ["re0_username", "re0_password", "re0_cookie",
             "re0_client_secret", "re0_access_token", "re0_refresh_token"],
+    "gying": ["gying_cookie"],
 }
 
 

@@ -3529,6 +3529,7 @@ async def channels_status(request: Request):
                             or str(params.get("dian115_cookie") or "").strip()),
             "hdhaven": bool(str(params.get("hdhaven_cookie") or "").strip()
                             or str(params.get("hdhaven_username") or "").strip()),
+            "gying": bool(str(params.get("gying_cookie") or "").strip()),
         }[site]
         if not site_channels.channel_enabled(params, site):
             return {"logged": False, "enabled": False, "configured": configured}
@@ -3540,8 +3541,8 @@ async def channels_status(request: Request):
         except Exception as exc:  # 单渠道失败不拖垮整页
             return {"logged": False, "enabled": True, "configured": True, "error": str(exc)[:160]}
 
-    re0, dian, haven = await asyncio.gather(one("re0"), one("dian115"), one("hdhaven"))
-    return {"re0": re0, "dian115": dian, "hdhaven": haven}
+    re0, dian, haven, gying = await asyncio.gather(one("re0"), one("dian115"), one("hdhaven"), one("gying"))
+    return {"re0": re0, "dian115": dian, "hdhaven": haven, "gying": gying}
 
 
 @app.get("/api/re0/status")
@@ -3619,7 +3620,7 @@ async def re0_resource_transfer(request: Request):
     return {"ok": True, "result": result}
 
 
-SITE_NAMES = {"dian115", "hdhaven"}
+SITE_NAMES = {"dian115", "hdhaven", "gying"}
 
 
 def normalize_site_resource(item: dict[str, Any], site: str) -> dict[str, Any]:
@@ -3670,6 +3671,7 @@ async def site_resource_search(request: Request):
         "dian115": bool(str(creds.get("dian115_email") or "").strip() or str(creds.get("dian115_cookie") or "").strip()),
         "hdhaven": bool(str(creds.get("hdhaven_cookie") or "").strip()
                         or (str(creds.get("hdhaven_username") or "").strip() and str(creds.get("hdhaven_password") or ""))),
+        "gying": bool(str(creds.get("gying_cookie") or "").strip()),
     }[site]
     if not site_channels.channel_enabled(creds, site) or not configured:
         return {"items": [], "error": None, "upstream_unavailable": False, "disabled": True}
@@ -3760,11 +3762,12 @@ async def integrations(request: Request):
     except HTTPException:
         env = {}
     params = await asyncio.to_thread(site_channels.load_credentials, CREDENTIALS_FILE)
-    channel_enabled = {site: site_channels.channel_enabled(params, site) for site in ("re0", "dian115", "hdhaven")}
+    channel_enabled = {site: site_channels.channel_enabled(params, site) for site in ("re0", "dian115", "hdhaven", "gying")}
     re0_connected = channel_enabled["re0"] and site_channels.re0_configured(params)
     site_available = {
         "dian115": channel_enabled["dian115"] and bool(str(params.get("dian115_email") or "").strip()
                                                        or str(params.get("dian115_cookie") or "").strip()),
+        "gying": channel_enabled["gying"] and bool(str(params.get("gying_cookie") or "").strip()),
         "hdhaven": channel_enabled["hdhaven"] and bool(str(params.get("hdhaven_cookie") or "").strip()
                                                        or (str(params.get("hdhaven_username") or "").strip()
                                                            and str(params.get("hdhaven_password") or ""))),
