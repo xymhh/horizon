@@ -8,7 +8,8 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { AppSidebar, type SubNav } from "./app-sidebar";
 
-export type Screen = "explore" | "channels" | "tasks" | "settings";
+import type { Screen } from "../lib/routes";
+export type { Screen } from "../lib/routes";
 export type { SubNav };
 
 export const NAV: { id: Screen; label: string; icon: typeof Search }[] = [

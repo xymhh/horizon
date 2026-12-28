@@ -14,40 +14,12 @@ import { Switch } from "./components/ui/switch";
 import { Textarea } from "./components/ui/textarea";
 import { toast } from "sonner";
 import { Toaster } from "./components/ui/sonner";
-import { AppShell, Logo, type Screen } from "./layout/AppShell";
+import { AppShell, Logo } from "./layout/AppShell";
+import { parseRoute, routeHash, type Screen, type Route, type ExploreTab, type TaskGroup, type ChannelTab } from "./lib/routes";
 import DetailPage from "./DetailPage";
 import { mockApi } from "./mock";
 
 type Row = Record<string, any>;
-type ExploreTab = "movie" | "tv" | "calendar" | "rankings" | "subscribed";
-type TaskGroup = "download" | "upload" | "failed";
-
-type ChannelTab = "matched" | "transferable" | "processed" | "unmatched";
-type Route = { screen: Screen; exploreTab: ExploreTab; taskGroup: TaskGroup; channelTab: ChannelTab; detail: { mediaType: string; tmdbId: number } | null };
-const SCREENS: Screen[] = ["explore", "channels", "tasks", "settings"];
-const EXPLORE_TABS: ExploreTab[] = ["movie", "tv", "calendar", "rankings", "subscribed"];
-const TASK_GROUPS: TaskGroup[] = ["download", "upload", "failed"];
-const CHANNEL_TABS: ChannelTab[] = ["matched", "transferable", "processed", "unmatched"];
-function parseRoute(hash: string): Route {
-  const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
-  const route: Route = { screen: "explore", exploreTab: "movie", taskGroup: "download", channelTab: "matched", detail: null };
-  if (parts[0] === "detail" && (parts[1] === "movie" || parts[1] === "tv") && Number(parts[2]) > 0) {
-    route.detail = { mediaType: parts[1], tmdbId: Number(parts[2]) };
-    return route;
-  }
-  if (SCREENS.includes(parts[0] as Screen)) route.screen = parts[0] as Screen;
-  if (route.screen === "explore" && EXPLORE_TABS.includes(parts[1] as ExploreTab)) route.exploreTab = parts[1] as ExploreTab;
-  if (route.screen === "tasks" && TASK_GROUPS.includes(parts[1] as TaskGroup)) route.taskGroup = parts[1] as TaskGroup;
-  if (route.screen === "channels" && CHANNEL_TABS.includes(parts[1] as ChannelTab)) route.channelTab = parts[1] as ChannelTab;
-  return route;
-}
-function routeHash(route: Route): string {
-  if (route.detail) return `#/detail/${route.detail.mediaType}/${route.detail.tmdbId}`;
-  if (route.screen === "explore") return `#/explore/${route.exploreTab}`;
-  if (route.screen === "tasks") return `#/tasks/${route.taskGroup}`;
-  if (route.screen === "channels") return `#/channels/${route.channelTab}`;
-  return "#/settings";
-}
 const INITIAL_ROUTE = typeof window !== "undefined" ? parseRoute(window.location.hash) : parseRoute("");
 const AI_FIELDS = [
   ["ai_daily_request_budget", "每日请求预算（0 停用）", 300, 0, 1000000],

@@ -626,3 +626,20 @@ button.ident-stat:hover{border-color:#343c49}
   .settings-section>header{padding:15px 15px 0}
   .settings-panel .settings-body{padding:14px 15px 16px}
 }
+
+/* Narrow-screen refinements for the primary page controls. */
+@media (min-width: 700px) and (max-width: 1099px) {
+  .poster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 440px) {
+  .channel-toolbar { grid-template-columns: 1fr; gap: 0; }
+  .channel-toolbar .channel-select-wrap,
+  .channel-toolbar .channel-search { margin-bottom: 8px; }
+  .settings-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 6px; }
+  .settings-nav button { min-width: 0; font-size: 11px; }
+  .settings-nav-text b { font-size: 11px; }
+  .settings-nav .dot { right: 5px; }
+  .settings-nav .dot.dirty { right: 15px; }
+  .d-res-row { align-items: flex-start; gap: 9px; }
+  .d-res-transfer { padding: 0 10px; font-size: 12px; }
+}
