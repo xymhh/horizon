@@ -334,7 +334,7 @@ export default function DetailPage(props: DetailPageProps) {
         {props.re0Error && (channelFilter === "全部" || channelFilter === "Re0") &&
           <p className="d-res-error" role="status">Re0 搜索失败：{props.re0Error}</p>}
         {["dian115", "hdhaven", "gying"].map(site => props.siteErrors[site] && (channelFilter === "全部" || channelFilter === site) &&
-          <p className="d-res-error" role="status" key={site}>{site} 搜索失败：{props.siteErrors[site]}</p>)}
+          <p className="d-res-error" role="status" key={site}>{site === "gying" ? "观影" : site} 搜索失败：{props.siteErrors[site]}</p>)}
         {visibleResources.length ? <div className="d-res-list">
           {visibleResources.slice(0, visibleCount).map((resource, index) => {
             const channel = resourceChannel(resource);
@@ -372,7 +372,7 @@ export default function DetailPage(props: DetailPageProps) {
                   : <b>{resource.title || resource.matched_title || "未命名资源"}</b>}
                 {!isRe0 && <span>{meta}</span>}
                 <span className="d-res-tags">
-                  {!isRe0 && <em className="d-badge gold">{channel === "Telegram" ? "TG 频道 · 夸克" : `${channel} · 115`}</em>}
+                  {!isRe0 && <em className="d-badge gold">{channel === "Telegram" ? "TG 频道 · 夸克" : `${channel === "gying" ? "观影" : channel} · ${resource.provider || "115"}`}</em>}
                   {points !== null && points > 0 && !resource.unlocked
                     ? <em className="d-badge gold">{points} 积分</em>
                     : <em className="d-badge green">{resource.unlocked && points ? "已解锁" : "免费"}</em>}
@@ -394,11 +394,11 @@ export default function DetailPage(props: DetailPageProps) {
             </Button>}
         </div> : !props.resourcesLoading && <p className="d-res-empty">
           {(channelFilter === "dian115" || channelFilter === "hdhaven" || channelFilter === "gying") && !props.siteConnected[channelFilter]
-            ? `${channelFilter} 渠道尚未接入`
+            ? `${channelFilter === "gying" ? "观影" : channelFilter} 渠道尚未接入`
             : channelFilter === "Re0" && !props.re0Connected
               ? "Re0 渠道尚未接入"
               : props.siteErrors[channelFilter]
-                ? `${channelFilter} 搜索失败：${props.siteErrors[channelFilter]}`
+                ? `${channelFilter === "gying" ? "观影" : channelFilter} 搜索失败：${props.siteErrors[channelFilter]}`
                 : "当前筛选下暂无资源"}
         </p>}
       </div>

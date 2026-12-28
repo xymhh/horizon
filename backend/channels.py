@@ -614,14 +614,15 @@ def masked_credentials(path) -> dict:
     return out
 
 
-def search_site(site: str, media_type: str, tmdb_id: int, params: dict) -> list[dict]:
+def search_site(site: str, media_type: str, tmdb_id: int, params: dict, title: str = "", year: str = "") -> list[dict]:
     query = {"media_type": media_type, "tmdb_id": tmdb_id}
     if site == "dian115":
         return _search_dian115(query, params)["items"]
     if site == "hdhaven":
         return _search_hdhaven(query, params)["items"]
     if site == "gying":
-        raise RuntimeError("观影渠道接入中，填好 Cookie 后稍等")
+        from . import gying
+        return gying.search_resources(_cookie(params, "gying_cookie"), title, year, media_type)
     raise RuntimeError(f"未知站点 {site}")
 
 

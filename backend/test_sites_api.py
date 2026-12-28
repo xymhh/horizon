@@ -123,7 +123,7 @@ class ChannelIsolationTests(unittest.TestCase):
         self.assertFalse(response.json()["upstream_unavailable"])
         self.assertEqual(params.await_count,2)
         self.assertEqual(search.call_count,2)
-        self.assertEqual(search.call_args.args[-1]["hdhaven_cookie"],"new")
+        self.assertEqual(search.call_args.args[3]["hdhaven_cookie"],"new")
 
     def test_re0_cookie_search_uses_web_group_data(self):
         import json as _json

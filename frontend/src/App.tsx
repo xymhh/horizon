@@ -648,7 +648,7 @@ function App() {
     try {
       const result = channel === "Re0"
         ? await api("/re0/resources/transfer", { method: "POST", body: JSON.stringify({ resource, confirm_paid: paid }) })
-        : await api("/sites/resources/transfer", { method: "POST", body: JSON.stringify({ site: channel, resource, confirm_paid: paid, tmdb_id: detail?.tmdb_id, media_type: detail?.media_type }) });
+        : await api("/sites/resources/transfer", { method: "POST", body: JSON.stringify({ site: channel, resource, confirm_paid: paid, tmdb_id: detail?.tmdb_id, media_type: detail?.media_type, title: detail?.title, year: detail?.year }) });
       setTransferStates(current => ({ ...current, [key]: "queued" }));
       notify(result.result?.message || `${channel} 资源已提交到 115 转存`);
     } catch (error) {
@@ -884,7 +884,7 @@ function App() {
         const groups = [
           { id: "ttd", label: "TTD", icon: Globe, title: "连接 TTD（可选）", status: ttdOn ? "已连接 · 自动同步" : "未连接 · 可选", ok: true, keywords: "ttd 连接 同步 自动 配置", fields: [] as string[] },
           { id: "channel", label: "频道", icon: Send, title: "频道登录与监控", status: tgLogged ? (settings.enable_channel_monitor ? "已登录 · 监控中" : "已登录 · 监控已暂停") : "未登录 · 监控暂停", ok: tgLogged && !!settings.enable_channel_monitor, keywords: "频道 telegram tg 登录 监控 自动转存 订阅", fields: ["enable_channel_monitor","auto_transfer_enabled","monitor_channels"] },
-          { id: "sites", label: "四渠道", icon: Globe, title: "四渠道登录与积分解锁", status: `${sitesLogged}/${enabledSites.length} 已登录${enabledSites.length < 4 ? ` · ${4 - enabledSites.length} 个已停用` : ""}`, ok: sitesLogged === enabledSites.length, keywords: "re0 dian115 hdhaven gying 观影 渠道 登录 积分 解锁", fields: [] as string[] },
+          { id: "sites", label: "渠道", icon: Globe, title: "渠道登录与积分解锁", status: `${sitesLogged}/${enabledSites.length} 已登录${enabledSites.length < 4 ? ` · ${4 - enabledSites.length} 个已停用` : ""}`, ok: sitesLogged === enabledSites.length, keywords: "re0 dian115 hdhaven gying 观影 渠道 登录 积分 解锁", fields: [] as string[] },
           { id: "emby", label: "Emby", icon: MonitorPlay, title: "Emby 连接", status: ttdOn ? "来自 TTD · 自动同步" : integrations.emby_configured ? "已配置 · 缺集检测" : "未配置", ok: !!integrations.emby_configured, keywords: "emby 缺集 媒体库 入库 地址 密钥 用户", fields: [] as string[] },
           { id: "tmdb", label: "TMDB", icon: Film, title: "TMDB 连接", status: ttdOn ? "来自 TTD · 自动同步" : integrations.tmdb_configured ? "已配置 · 探索/匹配" : "未配置", ok: !!integrations.tmdb_configured, keywords: "tmdb 密钥 api 地址 图片 语言 地区 自动匹配", fields: ["tmdb_auto_match_enabled"] },
           { id: "pan115", label: "115 网盘", icon: HardDrive, title: "115 网盘", status: !pan115Logged ? "未登录 · 同盘转存停用" : cd2State === "connected" ? "同盘转存 + 本地上传" : `115 已登录 · CD2 ${cd2Label}`, ok: pan115Logged && cd2State === "connected", keywords: "115 网盘 cookie 扫码 同盘转存 cd2 令牌 上传 目录", fields: ["cd2_upload_dir"] },

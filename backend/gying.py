@@ -91,9 +91,10 @@ def profile(cookie: str) -> dict:
     if "未登录" in page[:2000]:
         raise RuntimeError("观影登录已失效，请重新填 Cookie")
     account = ""
-    match = re.search(r'"(?:username|nickname|name)"\s*:\s*"([^"]{1,40})"', page)
-    if match:
-        account = match.group(1)
+    try:
+        account = str((_obj(page, "header").get("u") or {}).get("n") or "")
+    except Exception:
+        account = ""
     return {"account": account or "观影账号", "points": None, "level": "", "vip": False}
 
 
@@ -134,3 +135,85 @@ def login(username: str, password: str) -> str:
         except Exception as exc:
             last_error = exc
     raise RuntimeError(f"观影站点连不上：{last_error}")
+
+
+def _obj(page: str, name: str) -> dict:
+    import json
+    marker = f"_obj.{name}="
+    start = page.index(marker) + len(marker)
+    depth = 0
+    for i in range(start, len(page)):
+        if page[i] == "{":
+            depth += 1
+        elif page[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return json.loads(page[start:i + 1])
+    raise RuntimeError("观影页面数据解析失败")
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[\s·・:：\-—_()（）\[\]【】]", "", str(text or "")).lower()
+
+
+def search_resources(cookie: str, title: str, year: str, media_type: str) -> list[dict]:
+    """按片名搜索，片名+年份+类型匹配条目，取其 115/夸克网盘资源。"""
+    import json
+    from urllib.parse import quote
+    if not title.strip():
+        return []
+    _, page = fetch_page(cookie, f"/search?q={quote(title)}&type=&mode=1")
+    if "未登录" in page[:2000]:
+        raise RuntimeError("观影登录已失效，请在设置里重新登录")
+    cols = _obj(page, "search").get("l") or {}
+    titles = cols.get("title") or []
+    want_dir = "mv" if media_type == "movie" else "tv"
+    try:
+        want_year = int(str(year)[:4])
+    except ValueError:
+        want_year = 0
+    scored = []
+    for idx, entry_title in enumerate(titles):
+        if (cols.get("d") or [None] * len(titles))[idx] != want_dir:
+            continue
+        norm_title, norm_want = _norm(entry_title), _norm(title)
+        if norm_title != norm_want and norm_want not in norm_title and norm_title not in norm_want:
+            continue
+        entry_year = int((cols.get("year") or [0] * len(titles))[idx] or 0)
+        year_diff = abs(entry_year - want_year) if want_year and entry_year else 99
+        if want_year and year_diff > (0 if media_type == "movie" else 2):
+            continue
+        scored.append((0 if norm_title == norm_want else 1, year_diff, idx))
+    scored.sort()
+    items: list[dict] = []
+    seen: set[str] = set()
+    for _, _, idx in scored[:3]:
+        entry_id = (cols.get("i") or [])[idx]
+        _, raw = fetch_page(cookie, f"/res/downurl/{want_dir}/{entry_id}?tab=pan")
+        pan = json.loads(raw).get("panlist") or {}
+        tnames = pan.get("tname") or []
+        for pos, url in enumerate(pan.get("url") or []):
+            if url in seen:
+                continue
+            seen.add(url)
+            if "115.com/s/" in url or "115cdn.com/s/" in url:
+                provider = "115"
+            elif "pan.quark.cn/s/" in url:
+                provider = "夸克"
+            else:
+                continue
+            type_idx = (pan.get("type") or [0] * len(pan.get("url") or []))[pos]
+            items.append({
+                "title": (pan.get("name") or [""] * (pos + 1))[pos],
+                "share_url": url,
+                "password": (pan.get("p") or [""] * (pos + 1))[pos],
+                "provider": provider,
+                "remark": " · ".join(filter(None, [
+                    tnames[type_idx] if type_idx < len(tnames) else provider,
+                    (pan.get("user") or [""] * (pos + 1))[pos],
+                    (pan.get("time") or [""] * (pos + 1))[pos],
+                ])),
+                "ref": (pan.get("id") or [""] * (pos + 1))[pos],
+            })
+    items.sort(key=lambda item: 0 if item["provider"] == "115" else 1)
+    return items[:80]

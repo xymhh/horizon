@@ -3376,7 +3376,7 @@ def normalize_re0_resource(item: dict[str, Any]) -> dict[str, Any]:
         **item,
         "id": str(item.get("candidate_item_id") or item.get("id") or item.get("item_id") or item.get("item_key") or item.get("slug") or item.get("share_url") or title),
         "source": "re0",
-        "provider": "115",
+        "provider": str(item.get("provider") or "115"),
         "title": title,
         "episode_range": episode_range,
         "size": size,
@@ -3655,18 +3655,20 @@ def normalize_site_resource(item: dict[str, Any], site: str) -> dict[str, Any]:
     unlocked = "已解锁" in remark or points == 0
     share_url = str(item.get("share_url") or item.get("url") or "")
     is_115 = "115.com/s/" in share_url or "115cdn.com/s/" in share_url
+    is_quark = "pan.quark.cn/s/" in share_url
     episode = item.get("episode") if isinstance(item.get("episode"), dict) else {}
     normalized = normalize_re0_resource(item)
     normalized.update({
         "title": str(item.get("title") or item.get("name") or "未命名资源"),
         "id": f"{site}:{ref}" if ref else str(item.get("item_key") or share_url),
         "source": site,
-        "provider": "115",
+        "provider": str(item.get("provider") or "115"),
         "points": points,
-        "unlocked": unlocked and is_115,
+        "unlocked": unlocked and (is_115 or is_quark),
         "ref": ref,
-        "share_url": share_url if is_115 else "",
-        "page_url": "" if is_115 else share_url,
+        "share_url": share_url if (is_115 or is_quark) else "",
+        "page_url": "" if (is_115 or is_quark) else share_url,
+        "password": str(item.get("password") or ""),
         "episode_range": episode.get("source_text") or normalized.get("episode_range") or "",
         "remark": remark,
     })
@@ -3701,10 +3703,10 @@ async def site_resource_search(request: Request):
     try:
         params = await channel_params(site)
         try:
-            rows = await asyncio.to_thread(site_channels.search_site, site, media_type, tmdb_id, params)
+            rows = await asyncio.to_thread(site_channels.search_site, site, media_type, tmdb_id, params, str(body.get("title") or ""), str(body.get("year") or ""))
         except site_channels.HdhavenAuthError:
             params = await channel_params(site, force_hdhaven=True)
-            rows = await asyncio.to_thread(site_channels.search_site, site, media_type, tmdb_id, params)
+            rows = await asyncio.to_thread(site_channels.search_site, site, media_type, tmdb_id, params, str(body.get("title") or ""), str(body.get("year") or ""))
     except (RuntimeError, HTTPException) as exc:
         detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
         return {"items": [], "error": detail, "upstream_unavailable": True}
@@ -3729,6 +3731,16 @@ async def site_resource_transfer(request: Request):
     points = max(0, int(resource.get("points") or 0))
     share_url = str(resource.get("share_url") or "")
     password = str(resource.get("password") or resource.get("access_code") or "")
+    if site == "gying" and "pan.quark.cn/s/" in share_url:
+        task = await create_media_transfer_task(
+            source_url=share_url,
+            title=str(body.get("title") or resource.get("title") or ""),
+            tmdb_id=int(body.get("tmdb_id") or 0),
+            media_type=str(body.get("media_type") or ""),
+            year=str(body.get("year") or ""),
+            source="manual", share_pw=password,
+        )
+        return {"ok": True, "result": {"message": "观影夸克资源已加入下载队列", "task": task}}
     if not ("115.com/s/" in share_url or "115cdn.com/s/" in share_url):
         if points > 0 and body.get("confirm_paid") is not True:
             raise HTTPException(status_code=400, detail="该资源需要积分，确认后才能转存")
