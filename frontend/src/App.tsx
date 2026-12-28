@@ -722,6 +722,11 @@ function App() {
   return <>
     <Toaster />
     <AppShell screen={screen} detailOpen={!!detail}
+      sub={{ exploreTab, channelTab, taskGroup, settingsGroup,
+        onExploreTab: id => { setExploreTab(id as ExploreTab); setSearch(""); },
+        onChannelTab: id => setChannelTab(id as ChannelTab),
+        onTaskGroup: id => setTaskGroup(id as TaskGroup),
+        onSettingsGroup: setSettingsGroup }}
       onNavigate={id => { setDetail(null); setScreen(id); }}
       onRefresh={() => { void loadQueues(); void loadChannels(); if (exploreTab === "movie" || exploreTab === "tv") void loadExplore(); }}
       onLogout={() => void logout()}>
