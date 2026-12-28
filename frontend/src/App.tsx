@@ -18,6 +18,7 @@ import { AppShell, Logo } from "./layout/AppShell";
 import { parseRoute, routeHash, type Screen, type Route, type ExploreTab, type TaskGroup, type ChannelTab } from "./lib/routes";
 import DetailPage from "./DetailPage";
 import { mockApi } from "./mock";
+import { ChannelMessageCard } from "./components/ChannelMessageCard";
 
 type Row = Record<string, any>;
 const INITIAL_ROUTE = typeof window !== "undefined" ? parseRoute(window.location.hash) : parseRoute("");
@@ -758,12 +759,8 @@ function App() {
       </section>}
       {!detail && screen === "channels" && <section className="channel-screen">
         <header className="section-page-heading"><div><p className="eyebrow">CHANNEL ACTIVITY</p><h1>频道动态</h1><p>查看匹配内容、可转存资源与待识别消息。</p></div></header>
-        {(()=>{const monitoring=channelOverview.monitoring ?? settings.enable_channel_monitor;return <div className="channel-monitor-line" aria-label="监控状态">
-          <span className={`channel-ov-dot${monitoring?" on":""}`}/><b>{monitoring?"监控中":"已暂停"}</b>
-          <span className="channel-ov-meta">每 {Math.round(Number(channelOverview.interval_seconds||300)/60)} 分钟检查{channelOverview.last_check_at?` · 上次 ${formatMessageTime(channelOverview.last_check_at)}`:""}{channelSync.stored_count>0?` · 已存 ${channelSync.stored_count} 条${channelSync.backfill_complete?"":" · 回填中"}`:""}</span>
-          <button type="button" className="channel-icon-btn" aria-label="立即检查" title="立即检查" onClick={()=>void checkChannelsNow()}><RefreshCw/></button>
-          <button type="button" className="channel-icon-btn" aria-label={monitoring?"暂停监控":"继续监控"} title={monitoring?"暂停监控":"继续监控"} onClick={()=>void toggleChannelMonitor()}>{monitoring?<Pause/>:<Play/>}</button>
-        </div>;})()}
+        {(()=>{const monitoring=channelOverview.monitoring ?? settings.enable_channel_monitor;return <div className="channel-overview" aria-label="频道监控总览"><div className="channel-overview-head"><div><span className={`channel-ov-dot${monitoring?" on":""}`}/><b>{monitoring?"频道监控运行中":"频道监控已暂停"}</b><small>每 {Math.round(Number(channelOverview.interval_seconds||300)/60)} 分钟检查{channelOverview.last_check_at?` · 上次 ${formatMessageTime(channelOverview.last_check_at)}`:""}</small></div>
+          <div className="channel-overview-actions"><button type="button" className="channel-icon-btn" aria-label="立即检查" title="立即检查" onClick={()=>void checkChannelsNow()}><RefreshCw/></button><button type="button" className="channel-icon-btn" aria-label={monitoring?"暂停监控":"继续监控"} title={monitoring?"暂停监控":"继续监控"} onClick={()=>void toggleChannelMonitor()}>{monitoring?<Pause/>:<Play/>}</button></div></div><div className="channel-overview-stats"><div><b>{countText(channelCounts.matched)}</b><span>已匹配</span></div><div><b>{countText(channelCounts.transferable)}</b><span>可转存</span></div><div><b>{countText(channelCounts.unmatched)}</b><span>待识别</span></div><div><b>{countText(channelSync.stored_count)}</b><span>{channelSync.backfill_complete?"已同步消息":"同步消息"}</span></div></div></div>;})()}
         <div className="channel-toolbar">
           <div className="channel-select-wrap"><button className="channel-select" aria-expanded={channelMenu} onClick={()=>setChannelMenu(x=>!x)}><Radio /><span>{channelId==="all"?"全部频道":channel ? channel.title || channelId : "选择频道"}</span><ChevronDown /></button>{channelMenu && <div className="channel-menu" role="listbox"><button role="option" aria-selected={channelId==="all"} onClick={()=>{setChannelId("all");setChannelMenu(false);}}><span className="channel-status" />全部频道<small>{countText(Object.values(channels).reduce((sum:number,info:Row)=>sum+Number(info.messages_total||0),0))} 条</small></button>{Object.entries(channels).map(([id,info])=><button key={id} role="option" aria-selected={id===channelId} onClick={()=>{setChannelId(id);setChannelMenu(false);}}><span className="channel-status" />{info.title || id}<small>{info.username ? `@${info.username} · ` : ""}{countText(info.messages_total)} 条</small></button>)}</div>}</div>
           <div className="search-wrap channel-search"><Search /><Input aria-label="搜索频道剧名" placeholder="搜索剧名或原标题…" value={channelQuery} onChange={e=>setChannelQuery(e.target.value)} /><button aria-label="清除搜索" onClick={()=>setChannelQuery("")}><X /></button></div>
@@ -854,25 +851,22 @@ function App() {
         </div>}
         {channelError && <InlineMessage text={channelError} retry={()=>void loadChannelMessages(1)} />}
         {channelSync.last_error && <div className="channel-progress">{channelSync.last_error}</div>}
-        {visibleMessages.length ? <div className={`message-list${channelLoading ? " loading" : ""}`} aria-busy={channelLoading}>{visibleMessages.map((item:Row)=>{const key=`${item.channel_id}:${item.message_id||item.id}`;const subscribed=!!item.subscribed||isSubscribed(item);const badge=channelProcessBadge(item,subscribed,transferStates[key]);const open=()=>{setMessage(item);setMessageSearch("");setRematchResults([]);setBindTmdbId("");};return <div className={`message-row ${item.match_status === "needs_confirmation" ? "needs-confirmation" : ""}`} key={key} role="button" tabIndex={0} onClick={open} onKeyDown={e=>{if(e.key==="Enter")open();}}>
-          <div className="message-poster">{item.poster_url ? <img onError={e=>{(e.currentTarget as HTMLImageElement).style.display="none";}} src={item.poster_url} alt="" loading="lazy" /> : <Film />}</div>
-          <div className="message-copy">
-            <div className="message-title-line"><b>{item.tmdb_id ? formatMatchedLabel(item) : item.title || item.name || "频道消息"}</b>{item.tmdb_id && subscribed ? <span className="message-sub on"><Heart fill="currentColor" />已订阅</span> : null}</div>
-            <span className="message-raw">{item.tmdb_id ? (item.title || item.name || "") : item.match_status==="needs_confirmation" ? `待确认版本 · ${item.match_reason||"同名多版本"}` : `未匹配${item.match_reason?` · ${item.match_reason}`:""}`}</span>
-            <div className="message-meta-line"><small>{item.channel_title||item.channel_id} · {formatMessageTime(item.date)}</small><em className={`process-badge ${badge.kind}`}>{badge.icon}{badge.label}</em></div>
-          </div>
-        </div>;})}</div> : !channelError && <EmptyState title={channelLoading?"正在读取频道消息":channelTab==="unmatched"?"暂无未匹配消息":channelTab==="processed"?"暂无已处理消息":channelTab==="transferable"?"暂无可转存消息":"暂无匹配消息"} detail={channelTab==="matched"?"默认只展示已匹配 TMDB 的消息，未匹配在未匹配页签里。":"换个页签或频道看看。"} />}
+        {visibleMessages.length ? <div className={`message-list${channelLoading ? " loading" : ""}`} aria-busy={channelLoading}>{visibleMessages.map((item:Row)=>{const key=`${item.channel_id}:${item.message_id||item.id}`;const subscribed=!!item.subscribed||isSubscribed(item);const badge=channelProcessBadge(item,subscribed,transferStates[key]);const open=()=>{setMessage(item);setMessageSearch("");setRematchResults([]);setBindTmdbId("");};return <ChannelMessageCard key={key} item={item} subscribed={subscribed} onOpen={open}
+          title={item.tmdb_id ? formatMatchedLabel(item) : item.title || item.name || "频道消息"}
+          rawTitle={item.tmdb_id ? (item.title || item.name || "") : item.match_status==="needs_confirmation" ? `待确认版本 · ${item.match_reason||"同名多版本"}` : `未匹配${item.match_reason?` · ${item.match_reason}`:""}`}
+          channelTime={`${item.channel_title||item.channel_id} · ${formatMessageTime(item.date)}`}
+          badgeLabel={badge.label} badgeKind={badge.kind} />;})}</div> : !channelError && <EmptyState title={channelLoading?"正在读取频道消息":channelTab==="unmatched"?"暂无未匹配消息":channelTab==="processed"?"暂无已处理消息":channelTab==="transferable"?"暂无可转存消息":"暂无匹配消息"} detail={channelTab==="matched"?"默认只展示已匹配 TMDB 的消息，未匹配在未匹配页签里。":"换个页签或频道看看。"} />}
         {channelPage < channelPages && <Button className="channel-load-more" variant="outline" disabled={channelLoading} onClick={()=>void loadChannelMessages(channelPage+1,true)}>{channelLoading?"读取中…":`加载更多（共 ${channelTotal} 条）`}</Button>}
       </section>}
       {!detail && screen === "tasks" && <section className="tasks-screen">
         <header className="section-page-heading"><div><p className="eyebrow">TRANSFER CENTER</p><h1>任务中心</h1><p>跟踪下载、上传进度与需要处理的失败任务。</p></div></header>
         {taskError && <InlineMessage text={taskError} retry={()=>void loadQueues()} />}
-        {(()=>{const sum=taskData.summary||{};const free=Number(sum.disk_free||0);const total=Number(sum.disk_total||0);const reserve=Number(settings.disk_reserve_gb||20);const low=free>0&&free<reserve*1024**3;const [dv,du]=sizeParts(sum.download_speed||0);const [uv,uu]=sizeParts(sum.upload_speed||0);const [fv,fu]=sizeParts(free);return <section className="task-overview" aria-label="总览"><div className="task-ov-row">
+        {(()=>{const sum=taskData.summary||{};const free=Number(sum.disk_free||0);const total=Number(sum.disk_total||0);const reserve=Number(settings.disk_reserve_gb||20);const low=free>0&&free<reserve*1024**3;const [dv,du]=sizeParts(sum.download_speed||0);const [uv,uu]=sizeParts(sum.upload_speed||0);const [fv,fu]=sizeParts(free);return <section className="task-overview" aria-label="任务与磁盘总览"><div className="task-overview-heading"><div><span className="eyebrow">LIVE TRANSFERS</span><h2>传输状态</h2></div><span>{Object.values(taskData.counts||{}).reduce((count: number,value: unknown)=>count+Number(value||0),0)} 项任务</span></div><div className="task-ov-row">
           <div className="task-ov"><div className="task-ov-lab"><span className="down">↓</span>下载中 {Number(sum.downloading||0)}</div><div className="task-ov-val">{dv} <small>{du}/s</small></div></div>
           <div className="task-ov"><div className="task-ov-lab"><span className="up">↑</span>上传中 {Number(sum.uploading||0)}</div><div className="task-ov-val">{uv} <small>{uu}/s</small></div></div>
           <div className="task-ov"><div className="task-ov-lab">磁盘剩余</div><div className={`task-ov-val${low?" low":""}`}>{fv} <small>{fu}</small></div></div>
         </div>{total>0&&<><div className="task-disk-bar"><i className={low?"low":""} style={{width:`${Math.min(100,Math.round(free/total*100))}%`}}/></div><div className="task-disk-note"><span>下载目录</span><span className={low?"low":""}>{low?`低于 ${reserve} GB，已暂停下载`:`低于 ${reserve} GB 自动暂停下载`}</span></div></>}</section>;})()}
-        <div className="task-tabrow">
+        <div className="task-tabrow"><div className="task-group-label"><span>任务队列</span><small>下载 · 上传 · 失败</small></div>
           <div className="task-center-tabs" role="tablist" aria-label="任务分组">{taskGroups.map(group=>{return <button type="button" role="tab" aria-selected={taskGroup===group.id} aria-controls="task-center-panel" className={taskGroup===group.id?"active":""} key={group.id} onClick={()=>{if(group.id===taskGroup)return;setTaskGroup(group.id);setTaskPage(1);setTaskLoading(true);setTaskData(prev=>taskCache.current[`${group.id}:1`]||{...prev,items:[],pages:0,total:0});}}><span>{group.label}</span><b>{Number(taskData.counts?.[group.id] || 0)}</b></button>;})}</div>
           <button type="button" className={`task-pause-all${allPaused?" on":""}`} disabled={taskActionBusy} aria-label={allPaused?"全部启动":"全部暂停"} title={allPaused?"全部启动":"全部暂停"} onClick={()=>{void runTaskAction(allPaused?"continue_all":"pause_all");setAllPaused(x=>!x);}}>{allPaused?<Play/>:<Pause/>}</button>
         </div>
@@ -907,17 +901,17 @@ function App() {
         return <form className="mx-auto w-full max-w-6xl space-y-3 settings-screen" onSubmit={saveSettings}>
         <header className="section-page-heading"><div><p className="eyebrow">PREFERENCES</p><h1>设置</h1><p>连接服务、管理频道行为并调整任务运行规则。</p></div></header>
         {settingsError && <InlineMessage text={settingsError} retry={()=>void loadSettings()} />}
-        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-3">
+        <div className="settings-overview">
           <div>{pending.length ? <><b>{counted.length - pending.length} 正常</b><span>{pending.length} 待处理</span></> : <b>全部正常</b>}</div>
           <label className="ml-auto flex w-full items-center gap-2 text-muted-foreground sm:w-[280px]"><Search /><Input value={settingsQuery} onChange={e=>setSettingsQuery(e.target.value)} placeholder="搜设置：缺集、令牌、磁盘…" aria-label="搜索设置" /></label>
         </div>
         {pending.length > 0 && <button type="button" className="flex w-full items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-left text-sm text-amber-200" onClick={()=>setSettingsGroup(reminder.id)}><TriangleAlert /><span>{reminder.id === "pan115" && !pan115Logged ? "115 还没登录，115 分享没法同盘转存，只能先下载再经 CD2 上传，点这里处理" : reminder.id === "pan115" ? "115 已登录，但 CD2 还没测过连接，本地上传可能用不了，点这里进 115 网盘组测一下" : `${reminder.title}：${reminder.status}，点这里处理`}</span><ChevronRight /></button>}
-        <div className="grid items-start gap-3 lg:grid-cols-[220px_minmax(0,1fr)]">
-          <nav className="grid grid-cols-4 gap-1 rounded-xl border border-border bg-card p-2 lg:sticky lg:top-16 lg:flex lg:flex-col" aria-label="设置分组">
+        <div className="settings-layout">
+          <nav className="settings-nav" aria-label="设置分组">
             {visible.map(g => { const Icon = g.icon; return <button type="button" key={g.id} className={`relative flex flex-col items-center gap-1 rounded-lg px-2 py-2 text-center transition-colors lg:flex-row lg:gap-2.5 lg:px-3 lg:py-2.5 lg:text-left ${active?.id === g.id ? "bg-amber-500/15 text-amber-200" : "text-foreground hover:bg-accent"}`} aria-current={active?.id === g.id ? "true" : undefined} onClick={()=>setSettingsGroup(g.id)}><Icon /><span className="flex min-w-0 flex-1 flex-col"><b>{g.label}</b><small>{g.status}</small></span><i className={(g as {neutral?: boolean}).neutral ? "dot neutral" : g.ok ? "dot ok" : "dot warn"} />{dirty(g) && <i className="dot dirty" title="未保存" />}</button>; })}
             {!visible.length && <p className="settings-help">没有匹配的设置分组。</p>}
           </nav>
-          <div className="min-w-0 space-y-3">
+          <div className="settings-panel">
           {active?.id === "ttd" && <SettingsSection n="01" title="连接 TTD（可选）" note="可选。不连也能独立运行，各组在本地填；连上后自动同步 TMDB、Emby、115 Cookie、TG API。">
             {ttdOn && <div className="route-badges"><span className="route-badge on">已连接 TTD</span>{(ttd.synced || []).map((x: string) => <span key={x} className="route-badge on">{x} 已同步</span>)}</div>}
             {ttdOn && <p className="settings-help">上次同步：{ttd.last_sync_at ? new Date(ttd.last_sync_at).toLocaleString("zh-CN") : "—"}{ttd.last_error ? ` · 上次自动同步失败：${ttd.last_error}` : ""}。每 6 小时自动同步一次。</p>}
@@ -970,7 +964,7 @@ function App() {
                 <small>每天最多调 AI 多少次，填 0 停用（{min} – {max}）</small>
               </label>)}
             </div>
-            <details className="ai-advanced">
+            <details className="ai-advanced" open={q.includes("批量")}>
               <summary>高级调参（一般不用改）</summary>
               <div className="setting-grid">
                 {AI_FIELDS.slice(1).map(([key, label, , min, max]) => <label className="setting-label" key={key}>
@@ -989,7 +983,7 @@ function App() {
             <div className="setting-grid"><label className="setting-label">当前密码<Input type={"pass"+"word"} autoComplete={"current-"+"pass"+"word"} value={authDraft.current_password || ""} onChange={e=>setAuthDraft({...authDraft,current_password:e.target.value})} placeholder="改账号密码需验证当前密码" /></label><label className="setting-label">新密码（不改留空）<Input type={"pass"+"word"} autoComplete={"new-"+"pass"+"word"} value={authDraft.new_password || ""} onChange={e=>setAuthDraft({...authDraft,new_password:e.target.value})} placeholder="至少 6 位" /></label></div>
             <Button type="button" variant="outline" disabled={!authDraft.username || !authDraft.current_password} onClick={()=>void saveAdminAuth()}>保存视界账号</Button>
           </SettingsSection>}
-          <div className="flex items-center justify-end gap-3 rounded-xl border border-border bg-card px-3 py-2.5"><span className="settings-help">保存各组本地设置；连接、登录类操作在各组内单独完成</span><Button disabled={busy||!settingsLoaded||!!aiError}>{busy&&<LoaderCircle className="animate-spin" />}保存设置</Button></div>
+          <div className="settings-save"><span className="settings-help">保存各组本地设置；连接、登录类操作在各组内单独完成</span><Button disabled={busy||!settingsLoaded||!!aiError}>{busy&&<LoaderCircle className="animate-spin" />}保存设置</Button></div>
           </div>
         </div>
       </form>;

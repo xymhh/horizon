@@ -257,56 +257,8 @@ export default function DetailPage(props: DetailPageProps) {
       </div>
     </div>
 
-    <div className="d-grid">
-      <div className="d-card d-status">
-        <h3>入库状态{statusBadge}</h3>
-        <div className="d-big">{statusBig}</div>
-        <div className={`d-bar${pct >= 100 ? " full" : ""}`} role="progressbar"
-          aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-          <i style={{ width: `${pct}%` }} />
-        </div>
-        {isTv && embyKnown && totalEpisodes > 0 && <div className="d-status-eps">
-        {totalEpisodes <= 60 ? <>
-          <div className="d-ep-legend">
-            <span><i className="lg-have" />已落盘</span>
-            <span><i className="lg-miss" />缺集</span>
-            <span><i className="lg-none" />未入库</span>
-          </div>
-          {seasons.map(({ season, count }) => {
-            const present = new Set(presentList.filter(m => m.season === season).map(m => m.episode));
-            const miss = new Set(missingList.filter(m => m.season === season).map(m => m.episode));
-            return <div key={season}>
-              {multiSeason && <div className="d-season-label">第 {season} 季</div>}
-              <div className="d-ep-grid">
-                {Array.from({ length: count }, (_, i) => i + 1).map(ep =>
-                  <span key={ep} className={`d-ep${present.has(ep) ? " have" : miss.has(ep) ? " miss" : ""}`}>
-                    {epLabel(season, ep, multiSeason)}
-                  </span>)}
-              </div>
-            </div>;
-          })}
-        </> : <>
-          <p className="d-note">集数多，下面只列待补的 {missingCount} 集。</p>
-          {missingCount > 0
-            ? <div className="d-ep-grid">
-                {missingList.slice(0, 48).map(m =>
-                  <span className="d-ep miss" key={`${m.season}-${m.episode}`}>{epLabel(m.season, m.episode, multiSeason)}</span>)}
-                {missingCount > 48 && <span className="d-ep">余 {missingCount - 48} 集</span>}
-              </div>
-            : <p className="d-note">已播出的集数都已落盘。</p>}
-        </>}
-      </div>}
-        <p className="d-note">{statusNote}</p>
-        <div className="d-status-act">
-          {!subscribed
-            ? <Button className="d-act-btn" onClick={props.onToggleSubscription}>
-                {isTv && missingCount > 0 ? "订阅并自动补缺集" : "订阅这部"}
-              </Button>
-            : isTv && missingCount > 0 &&
-              <Button variant="outline" className="d-act-btn ghost" onClick={props.onGoTasks}>去任务看进度</Button>}
-        </div>
-      </div>
-
+    <div className="d-detail-layout">
+      <div className="d-primary-column">
       {(detail.overview || props.busy) && <div className="d-card d-syn">
         <h3>简介</h3>
         {detail.tagline && <p className="d-tagline">{detail.tagline}</p>}
@@ -435,6 +387,57 @@ export default function DetailPage(props: DetailPageProps) {
         </p>}
       </div>
 
+      </div>
+      <aside className="d-detail-sidebar" aria-label="入库状态与影视信息">
+      <div className="d-card d-status">
+        <h3>入库状态{statusBadge}</h3>
+        <div className="d-big">{statusBig}</div>
+        <div className={`d-bar${pct >= 100 ? " full" : ""}`} role="progressbar"
+          aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+          <i style={{ width: `${pct}%` }} />
+        </div>
+        {isTv && embyKnown && totalEpisodes > 0 && <div className="d-status-eps">
+        {totalEpisodes <= 60 ? <>
+          <div className="d-ep-legend">
+            <span><i className="lg-have" />已落盘</span>
+            <span><i className="lg-miss" />缺集</span>
+            <span><i className="lg-none" />未入库</span>
+          </div>
+          {seasons.map(({ season, count }) => {
+            const present = new Set(presentList.filter(m => m.season === season).map(m => m.episode));
+            const miss = new Set(missingList.filter(m => m.season === season).map(m => m.episode));
+            return <div key={season}>
+              {multiSeason && <div className="d-season-label">第 {season} 季</div>}
+              <div className="d-ep-grid">
+                {Array.from({ length: count }, (_, i) => i + 1).map(ep =>
+                  <span key={ep} className={`d-ep${present.has(ep) ? " have" : miss.has(ep) ? " miss" : ""}`}>
+                    {epLabel(season, ep, multiSeason)}
+                  </span>)}
+              </div>
+            </div>;
+          })}
+        </> : <>
+          <p className="d-note">集数多，下面只列待补的 {missingCount} 集。</p>
+          {missingCount > 0
+            ? <div className="d-ep-grid">
+                {missingList.slice(0, 48).map(m =>
+                  <span className="d-ep miss" key={`${m.season}-${m.episode}`}>{epLabel(m.season, m.episode, multiSeason)}</span>)}
+                {missingCount > 48 && <span className="d-ep">余 {missingCount - 48} 集</span>}
+              </div>
+            : <p className="d-note">已播出的集数都已落盘。</p>}
+        </>}
+      </div>}
+        <p className="d-note">{statusNote}</p>
+        <div className="d-status-act">
+          {!subscribed
+            ? <Button className="d-act-btn" onClick={props.onToggleSubscription}>
+                {isTv && missingCount > 0 ? "订阅并自动补缺集" : "订阅这部"}
+              </Button>
+            : isTv && missingCount > 0 &&
+              <Button variant="outline" className="d-act-btn ghost" onClick={props.onGoTasks}>去任务看进度</Button>}
+        </div>
+      </div>
+
       <div className="d-card d-info-card">
         <h3>更多信息</h3>
         <div className="d-info-rows">
@@ -443,6 +446,8 @@ export default function DetailPage(props: DetailPageProps) {
         </div>
       </div>
 
+      </aside>
+    </div>
       {related.length > 0 && <div className="d-rel">
         <div className="d-sec-head"><h3>相关推荐</h3><span>TMDB 推荐 · 点开看详情</span></div>
         <div className="d-rel-grid">
@@ -462,6 +467,5 @@ export default function DetailPage(props: DetailPageProps) {
             </button>)}
         </div>
       </div>}
-    </div>
   </section>;
 }
