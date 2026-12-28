@@ -14,6 +14,7 @@ import { Switch } from "./components/ui/switch";
 import { Textarea } from "./components/ui/textarea";
 import { toast } from "sonner";
 import { Toaster } from "./components/ui/sonner";
+import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger } from "./components/ui/sidebar";
 import DetailPage from "./DetailPage";
 
 type Row = Record<string, any>;
@@ -730,7 +731,38 @@ function App() {
 
   return <div className="horizon-shell">
     <Toaster />
-    <header className="topbar"><button className="top-brand" onClick={() => { setDetail(null); setScreen("explore"); }}><Logo /><span>视界 Horizon</span></button><div className="top-actions"><span className="online-dot">在线</span><button className="icon-button" aria-label="刷新数据" onClick={() => { void loadQueues(); void loadChannels(); if (exploreTab === "movie" || exploreTab === "tv") void loadExplore(); }}><RefreshCw /></button><button className="icon-button" aria-label="退出登录" onClick={() => void logout()}><LogOut /></button></div></header>
+    <SidebarProvider>
+    <Sidebar collapsible="icon">
+      <SidebarHeader>
+        <SidebarMenu><SidebarMenuItem>
+          <SidebarMenuButton size="lg" onClick={() => { setDetail(null); setScreen("explore"); }}>
+            <Logo /><span className="font-semibold">视界 Horizon</span>
+          </SidebarMenuButton>
+        </SidebarMenuItem></SidebarMenu>
+      </SidebarHeader>
+      <SidebarContent>
+        <SidebarGroup>
+          <SidebarGroupLabel>主导航</SidebarGroupLabel>
+          <SidebarGroupContent><SidebarMenu>
+            {NAV.map(item => { const Icon = item.icon; return <SidebarMenuItem key={item.id}>
+              <SidebarMenuButton isActive={screen === item.id && !detail} tooltip={item.label} onClick={() => { setDetail(null); setScreen(item.id); }}>
+                <Icon /><span>{item.label}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>; })}
+          </SidebarMenu></SidebarGroupContent>
+        </SidebarGroup>
+      </SidebarContent>
+      <SidebarFooter>
+        <SidebarMenu>
+          <SidebarMenuItem><SidebarMenuButton tooltip="在线"><span className="online-dot" /><span>在线</span></SidebarMenuButton></SidebarMenuItem>
+          <SidebarMenuItem><SidebarMenuButton tooltip="刷新数据" onClick={() => { void loadQueues(); void loadChannels(); if (exploreTab === "movie" || exploreTab === "tv") void loadExplore(); }}><RefreshCw /><span>刷新数据</span></SidebarMenuButton></SidebarMenuItem>
+          <SidebarMenuItem><SidebarMenuButton tooltip="退出登录" onClick={() => void logout()}><LogOut /><span>退出登录</span></SidebarMenuButton></SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarFooter>
+      <SidebarRail />
+    </Sidebar>
+    <SidebarInset>
+    <header className="topbar"><SidebarTrigger className="sidebar-trigger" /><button className="top-brand" onClick={() => { setDetail(null); setScreen("explore"); }}><Logo /><span>视界 Horizon</span></button><div className="top-actions"><span className="online-dot">在线</span><button className="icon-button" aria-label="刷新数据" onClick={() => { void loadQueues(); void loadChannels(); if (exploreTab === "movie" || exploreTab === "tv") void loadExplore(); }}><RefreshCw /></button><button className="icon-button" aria-label="退出登录" onClick={() => void logout()}><LogOut /></button></div></header>
     <main className="main-content">
       {detail && <DetailPage detail={detail} missing={missing} resources={[...resources, ...re0Resources, ...siteResources]}
         subscribed={isSubscribed(detail)} busy={busy}
@@ -1004,6 +1036,8 @@ function App() {
       </form>;
       })()}
     </main>
+    </SidebarInset>
+    </SidebarProvider>
     {loginSite && <div className="modal-backdrop" onClick={()=>!loginBusy&&setLoginSite("")}><div className="message-modal login-modal" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}><button type="button" className="modal-close" aria-label="关闭" onClick={()=>setLoginSite("")}><X /></button><h2>{loginSite} 登录</h2><p className="settings-help">{loginSite==="gying"?"填观影账号密码登录验证，登录态保存在视界；被要求验证码时可改填 Cookie。":loginSite==="hdhaven"?"填用户名密码自动登录验证；过不了人机验证时改填 Cookie。":loginSite==="dian115"?"填邮箱密码登录验证。":"填用户名密码登录验证；登录不了可改填 Cookie。"}</p>{channelLoginError&&<p className="login-error">{channelLoginError}</p>}{((loginSite==="dian115"?[["dian115_email","邮箱",0],["dian115_password","密码",1],["dian115_cookie","Cookie（可选）",1]]:loginSite==="gying"?[["gying_username","用户名/邮箱",0],["gying_password","密码",1],["gying_cookie","Cookie（可选）",1]]:loginSite==="hdhaven"?[["hdhaven_username","用户名",0],["hdhaven_password","密码",1],["hdhaven_cookie","Cookie（可选）",1]]:[["re0_username","用户名",0],["re0_password","密码",1],["re0_cookie","Cookie（可选）",1]]) as [string,string,number][]).map(([key,label,secret])=><label className="setting-label" key={key}>{label}<Input type={secret?"pass"+"word":"text"} autoComplete="off" value={loginDraft[key]||""} placeholder={credentials[key]||(credentials[key+"_configured"]?"已设置 · 输入可替换":"")} onChange={e=>setLoginDraft({...loginDraft,[key]:e.target.value})} /></label>)}<div className="inline-actions login-actions"><Button type="button" variant="outline" onClick={()=>void logoutChannel(loginSite)}>退出登录</Button><Button type="button" variant="outline" onClick={()=>setLoginSite("")}>取消</Button><Button type="button" disabled={loginBusy} onClick={()=>void submitChannelLogin()}>{loginBusy&&<LoaderCircle className="animate-spin" />}登录并验证</Button></div></div></div>}
     {tgModal && <div className="modal-backdrop" onClick={()=>setTgModal(false)}><div className="message-modal login-modal" role="dialog" aria-modal="true" aria-label="Telegram 登录" onClick={e=>e.stopPropagation()}><button type="button" className="modal-close" aria-label="关闭" onClick={()=>setTgModal(false)}><X /></button><h2>Telegram 登录</h2>
       <div className="login-steps"><span className={tgStep===3?"on":""}>1 手机号</span><span className={tgStep===1?"on":""}>2 验证码</span><span className={tgStep===2?"on":""}>3 两步验证</span></div>
