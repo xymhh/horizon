@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState, useRef } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useState, useRef } from "react";
 import {
   Activity, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
   CircleAlert, Clock3, CloudDownload, CloudUpload, Film, Heart, LoaderCircle, LockKeyhole,
@@ -1071,10 +1071,11 @@ function renderTaskRows(rows:Row[], expanded:string, setExpanded:(x:string)=>voi
   let queuedHeaderShown=false;
   return <>
     {runningCount>0 && <div className="task-section-head"><b>{runningLabel}</b>{group!=="failed"&&<span>{runningCount} / {slots} 槽位{group==="upload"?" · 到 115":""}</span>}{group==="failed"&&<><span>{runningCount} 条 · 不自动重试</span><span className="task-sec-spacer"/><button type="button" className="task-sec-act" disabled={busy} onClick={()=>void onAction("retry",rows.filter(u=>u._unit!=="group").map(u=>String(u.task_id||u.gopeed_task_id||u.id)).filter(Boolean))}>全部重试</button></>}</div>}
-    {rows.map(unit=>{
+    {rows.map((unit, index)=>{
+      const rowKey=String(unit.key||unit.task_id||unit.gopeed_task_id||unit.id||`task-${index}`);
       const header=(unit._unit==="group"||unit._queued)&&!queuedHeaderShown?(queuedHeaderShown=true,<div className="task-section-head" key="queued-head"><b>{queuedLabel}</b><span>{queuedCount} 集 · 按剧折叠</span>{group==="download"&&<><span className="task-sec-spacer"/><button type="button" className="task-sec-act" disabled={busy} onClick={()=>{const ids=rows.flatMap(u=>u._unit==="group"?(u.items||[]).map((x:Row)=>String(x.gopeed_task_id||x.task_id||x.id)):[String(u.gopeed_task_id||u.task_id||u.id)]).filter(Boolean);if(window.confirm(`清空排队的 ${queuedCount} 集及关联的本地下载文件？`))void onAction("delete",ids,true);}}>清空排队</button></>}</div>):null;
-      if(unit._unit!=="group") return <>{header}<TaskCenterRow key={unit.id||unit.task_id||unit.gopeed_task_id} item={unit} busy={busy} onAction={onAction} /></>;
-      const key=String(unit.key||unit.id); const open=expanded===key;
+      if(unit._unit!=="group") return <Fragment key={rowKey}>{header}<TaskCenterRow item={unit} busy={busy} onAction={onAction} /></Fragment>;
+      const key=rowKey; const open=expanded===key;
       const items:Row[]=Array.isArray(unit.items)?unit.items:[];
       const ids=items.map(x=>String(x.gopeed_task_id||x.task_id||x.id)).filter(Boolean);
       const epCode=(x:Row)=>Number(x.season||0)>0?`S${String(x.season).padStart(2,"0")}E${String(x.episode).padStart(2,"0")}`:`E${Number(x.episode||0)||"?"}`;
@@ -1082,7 +1083,7 @@ function renderTaskRows(rows:Row[], expanded:string, setExpanded:(x:string)=>voi
       const epRange=seItems.length?(seItems.length===1?epCode(seItems[0]):`${epCode(seItems[0])}–${epCode(seItems[seItems.length-1])}`):"";
       const seasons=[...new Set(items.map(x=>Number(x.season||0)).filter(s=>s>0))].sort((a,b)=>a-b);
       const seasonLabel=seasons.length?(seasons.length===1?`S${String(seasons[0]).padStart(2,"0")}`:`S${String(seasons[0]).padStart(2,"0")}–S${String(seasons[seasons.length-1]).padStart(2,"0")}`):"";
-      return <>{header}<div className={`task-fold${open?" open":""}`} key={key}>
+      return <Fragment key={rowKey}>{header}<div className={`task-fold${open?" open":""}`}>
         <button type="button" className="task-fold-head" aria-expanded={open} onClick={()=>setExpanded(open?"":key)}>
           <span className="task-center-poster group-poster">{unit.poster_url?<img onError={e=>{(e.currentTarget as HTMLImageElement).style.display="none";}} src={unit.poster_url} alt="" loading="lazy"/>:<Film/>}</span>
           <span className="task-fold-copy"><b>{unit.title||"未命名任务"}{unit.year?<em>{unit.year}</em>:null}{seasonLabel?<em className="task-fold-season">{seasonLabel}</em>:null}</b><small>{epRange?<strong>{epRange}</strong>:null}{epRange?" · ":""}{unit.count} 集{Number(unit.total_size)>0?` · 约 ${size(unit.total_size).replace(".0 "," ")}`:""}</small></span>
@@ -1095,7 +1096,7 @@ function renderTaskRows(rows:Row[], expanded:string, setExpanded:(x:string)=>voi
             <button type="button" disabled={busy} onClick={()=>{if(window.confirm(`删除《${unit.title||"整组"}》排队的 ${unit.count} 集及关联的本地下载文件？`)) void onAction("delete",ids,true);}}>删除整组</button>
           </div>
         </div>}
-      </div></>;
+      </div></Fragment>;
     })}
   </>;
 }
