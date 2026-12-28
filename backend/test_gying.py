@@ -18,3 +18,13 @@ class GyingTests(unittest.TestCase):
     def test_profile_account_from_header(self):
         with patch.object(gying, "fetch_page", return_value=("https://x", SEARCH_PAGE)):
             self.assertEqual(gying.profile("cookie")["account"], "tester")
+
+class SupportedShareTests(unittest.TestCase):
+    def test_only_quark_and_115(self):
+        from backend.main import supported_share_url
+        self.assertEqual(supported_share_url("https://pan.quark.cn/s/abc"), "夸克")
+        self.assertEqual(supported_share_url("https://115.com/s/abc"), "115")
+        self.assertEqual(supported_share_url("https://anxia.com/s/abc"), "115")
+        self.assertEqual(supported_share_url("https://pan.baidu.com/s/abc"), "")
+        self.assertEqual(supported_share_url("magnet:?xt=urn:btih:abc"), "")
+        self.assertEqual(supported_share_url("https://t.me/abc"), "")

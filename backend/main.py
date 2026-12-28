@@ -3376,7 +3376,7 @@ def normalize_re0_resource(item: dict[str, Any]) -> dict[str, Any]:
         **item,
         "id": str(item.get("candidate_item_id") or item.get("id") or item.get("item_id") or item.get("item_key") or item.get("slug") or item.get("share_url") or title),
         "source": "re0",
-        "provider": str(item.get("provider") or "115"),
+        "provider": "115",
         "title": title,
         "episode_range": episode_range,
         "size": size,
@@ -3646,6 +3646,16 @@ async def re0_resource_transfer(request: Request):
 SITE_NAMES = {"dian115", "hdhaven", "gying"}
 
 
+def supported_share_url(url: str) -> str:
+    """只保留夸克/115 分享，返回网盘名；其它网盘/磁力/外链返回空。"""
+    url = str(url or "")
+    if "pan.quark.cn/s/" in url:
+        return "夸克"
+    if "115.com/s/" in url or "115cdn.com/s/" in url or "anxia.com/s/" in url:
+        return "115"
+    return ""
+
+
 def normalize_site_resource(item: dict[str, Any], site: str) -> dict[str, Any]:
     remark = str(item.get("remark") or item.get("message_text") or "")
     points_match = re.search(r"需(\d+)积分", remark)
@@ -3654,15 +3664,16 @@ def normalize_site_resource(item: dict[str, Any], site: str) -> dict[str, Any]:
     ref = ref_match.group(1) if ref_match else ""
     unlocked = "已解锁" in remark or points == 0
     share_url = str(item.get("share_url") or item.get("url") or "")
-    is_115 = "115.com/s/" in share_url or "115cdn.com/s/" in share_url
-    is_quark = "pan.quark.cn/s/" in share_url
+    provider = supported_share_url(share_url)
+    is_115 = provider == "115"
+    is_quark = provider == "夸克"
     episode = item.get("episode") if isinstance(item.get("episode"), dict) else {}
     normalized = normalize_re0_resource(item)
     normalized.update({
         "title": str(item.get("title") or item.get("name") or "未命名资源"),
         "id": f"{site}:{ref}" if ref else str(item.get("item_key") or share_url),
         "source": site,
-        "provider": str(item.get("provider") or "115"),
+        "provider": provider or str(item.get("provider") or "115"),
         "points": points,
         "unlocked": unlocked and (is_115 or is_quark),
         "ref": ref,
@@ -3710,8 +3721,11 @@ async def site_resource_search(request: Request):
     except (RuntimeError, HTTPException) as exc:
         detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
         return {"items": [], "error": detail, "upstream_unavailable": True}
+    items = [normalize_site_resource(row, site) for row in rows]
+    # 只保留夸克/115；未解锁的积分资源没有链接，解锁后是 115，保留
+    items = [item for item in items if supported_share_url(item.get("share_url") or "") or item.get("ref")]
     return {
-        "items": [normalize_site_resource(row, site) for row in rows],
+        "items": items,
         "error": None,
         "upstream_unavailable": False,
     }
@@ -4467,7 +4481,7 @@ async def search_media_resources(request: Request, q: str = "", tmdb_id: int | N
     phase_state = await asyncio.to_thread(read_phase1_state)
     ignored = set(str(x) for x in phase_state.get("ignored", []))
     for group in groups:
-        group["items"] = [item for item in group["items"] if f"{item.get('channel_id')}:{item.get('message_id')}" not in ignored]
+        group["items"] = [item for item in group["items"] if f"{item.get('channel_id')}:{item.get('message_id')}" not in ignored and (item.get("link_type") == "quark" or supported_share_url(item.get("link") or ""))]
         group["share_count"] = len(group["items"])
     groups = [group for group in groups if group["share_count"]]
     return {"items": groups}
@@ -5993,9 +6007,12 @@ async def media_resources(request: Request, media_id: int, title: str = "", medi
         key = f"{message.get('channel_id')}:{message.get('message_id')}"
         if key in ignored:
             continue
+        provider = "夸克" if message.get("link_type") == "quark" else supported_share_url(message.get("link") or "")
+        if not provider:
+            continue
         resource = {**message, **(overrides.get(key) or {})}
         channel = channels_data.get(str(message.get("channel_id"))) or {}
-        resources.append({**resource, "channel_title": channel.get("title") or resource.get("channel_title") or message.get("channel_id"), "publisher": channel.get("username") or channel.get("title") or message.get("channel_id"), "clouds": (["夸克"] if message.get("link_type") == "quark" else []), "price_label": "未标注", "unlocked_count": None, "episode_range": "未识别", "size": message.get("size")})
+        resources.append({**resource, "channel_title": channel.get("title") or resource.get("channel_title") or message.get("channel_id"), "publisher": channel.get("username") or channel.get("title") or message.get("channel_id"), "clouds": [provider], "provider": provider, "price_label": "未标注", "unlocked_count": None, "episode_range": "未识别", "size": message.get("size")})
     return {"items": resources}
 
 

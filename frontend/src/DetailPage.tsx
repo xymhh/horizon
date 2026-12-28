@@ -373,7 +373,7 @@ export default function DetailPage(props: DetailPageProps) {
                   : <b>{resource.title || resource.matched_title || "未命名资源"}</b>}
                 {!isRe0 && <span>{meta}</span>}
                 <span className="d-res-tags">
-                  {!isRe0 && <em className="d-badge gold">{channel === "Telegram" ? "TG 频道 · 夸克" : `${channel === "gying" ? "观影" : channel} · ${resource.provider || "115"}`}</em>}
+                  {!isRe0 && <em className="d-badge gold">{channel === "Telegram" ? `TG 频道 · ${resource.provider || "夸克"}` : `${channel === "gying" ? "观影" : channel} · ${resource.provider || "115"}`}</em>}
                   {points !== null && points > 0 && !resource.unlocked
                     ? <em className="d-badge gold">{points} 积分</em>
                     : <em className="d-badge green">{resource.unlocked && points ? "已解锁" : "免费"}</em>}
