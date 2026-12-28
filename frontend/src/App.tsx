@@ -259,6 +259,8 @@ function App() {
   const [channelOverview, setChannelOverview] = useState<Row>({});
   const [channelQuery, setChannelQuery] = useState("");
   const [channelLoading, setChannelLoading] = useState(false);
+  const channelCache = useRef(new Map<string, Row>());
+  const channelRequestSeq = useRef(0);
   const [identificationJob, setIdentificationJob] = useState<Row>({ status: "idle", total: 0, completed: 0 });
   const [identificationError, setIdentificationError] = useState("");
   const [bindTmdbId, setBindTmdbId] = useState("");
@@ -361,16 +363,28 @@ function App() {
   }, []);
   const loadChannelMessages = useCallback(async (page: number, append = false) => {
     if (!channelId) return;
-    setChannelLoading(true);
-    try {
-      const data = await api(`/channel-messages?channel_id=${encodeURIComponent(channelId)}&tab=${channelTab}&page=${page}&page_size=20&q=${encodeURIComponent(channelQuery.trim())}${channelTab === "unmatched" && unmatchedStatus !== "all" ? `&status=${unmatchedStatus}` : ""}`);
+    const seq = ++channelRequestSeq.current;
+    const cacheKey = `${channelId}|${channelTab}|${unmatchedStatus}|${channelQuery.trim()}`;
+    const apply = (data: Row) => {
       setMatchedMessages(current => append ? [...current, ...(data.items || [])] : (data.items || []));
       setChannelPage(page);
       setChannelPages(Number(data.pages || 0)); setChannelTotal(Number(data.total || 0));
       setChannelSync(data.sync || {}); setChannelCounts(data.counts || {}); setChannelOverview(data.overview || {});
+    };
+    // 切回看过的页签先用缓存秒开,再后台刷新;旧列表保留不闪空。
+    if (page === 1 && !append) { const cached = channelCache.current.get(cacheKey); if (cached) apply(cached); }
+    setChannelLoading(true);
+    try {
+      const data = await api(`/channel-messages?channel_id=${encodeURIComponent(channelId)}&tab=${channelTab}&page=${page}&page_size=20&q=${encodeURIComponent(channelQuery.trim())}${channelTab === "unmatched" && unmatchedStatus !== "all" ? `&status=${unmatchedStatus}` : ""}`);
+      if (seq !== channelRequestSeq.current) return; // 快速连切时丢弃过期响应
+      apply(data);
+      if (page === 1 && !append) {
+        channelCache.current.set(cacheKey, data);
+        if (channelCache.current.size > 24) channelCache.current.delete(channelCache.current.keys().next().value as string);
+      }
       setChannelError("");
-    } catch (e) { setChannelError((e as Error).message); }
-    finally { setChannelLoading(false); }
+    } catch (e) { if (seq === channelRequestSeq.current) setChannelError((e as Error).message); }
+    finally { if (seq === channelRequestSeq.current) setChannelLoading(false); }
   }, [channelId, channelTab, channelQuery, unmatchedStatus]);
   const startIdentification = useCallback(async (payload: Row = {}) => {
     try {
@@ -827,7 +841,7 @@ function App() {
         </div>}
         {channelError && <InlineMessage text={channelError} retry={()=>void loadChannelMessages(1)} />}
         {channelSync.last_error && <div className="channel-progress">{channelSync.last_error}</div>}
-        {visibleMessages.length ? <div className="message-list">{visibleMessages.map((item:Row)=>{const key=`${item.channel_id}:${item.message_id||item.id}`;const subscribed=!!item.subscribed||isSubscribed(item);const badge=channelProcessBadge(item,subscribed,transferStates[key]);const open=()=>{setMessage(item);setMessageSearch("");setRematchResults([]);setBindTmdbId("");};return <div className={`message-row ${item.match_status === "needs_confirmation" ? "needs-confirmation" : ""}`} key={key} role="button" tabIndex={0} onClick={open} onKeyDown={e=>{if(e.key==="Enter")open();}}>
+        {visibleMessages.length ? <div className={`message-list${channelLoading ? " loading" : ""}`} aria-busy={channelLoading}>{visibleMessages.map((item:Row)=>{const key=`${item.channel_id}:${item.message_id||item.id}`;const subscribed=!!item.subscribed||isSubscribed(item);const badge=channelProcessBadge(item,subscribed,transferStates[key]);const open=()=>{setMessage(item);setMessageSearch("");setRematchResults([]);setBindTmdbId("");};return <div className={`message-row ${item.match_status === "needs_confirmation" ? "needs-confirmation" : ""}`} key={key} role="button" tabIndex={0} onClick={open} onKeyDown={e=>{if(e.key==="Enter")open();}}>
           <div className="message-poster">{item.poster_url ? <img onError={e=>{(e.currentTarget as HTMLImageElement).style.display="none";}} src={item.poster_url} alt="" loading="lazy" /> : <Film />}</div>
           <div className="message-copy">
             <div className="message-title-line"><b>{item.tmdb_id ? formatMatchedLabel(item) : item.title || item.name || "频道消息"}</b>{item.tmdb_id && subscribed ? <span className="message-sub on"><Heart fill="currentColor" />已订阅</span> : null}</div>

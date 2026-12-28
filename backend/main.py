@@ -2372,6 +2372,7 @@ _channel_cache: dict[str, Any] = {"key": None, "at": 0.0, "ttl": 0, "data": {}}
 _channel_lock = asyncio.Lock()
 
 _channel_db_task: asyncio.Task | None = None
+_channel_db_last_started = 0.0
 _channel_db_lock = asyncio.Lock()
 _unmatched_tmdb_task: asyncio.Task | None = None
 _tmdb_name_task: asyncio.Task | None = None
@@ -2553,8 +2554,12 @@ async def sync_channel_database(channel_ids: list[str]) -> None:
 
 
 def ensure_channel_db_sync(channel_ids: list[str]) -> None:
-    global _channel_db_task
-    if _channel_db_task is None or _channel_db_task.done():
+    # 节流:原来每次打开/切页签都新起一轮 TG 同步(连 TG+逐条入库匹配),
+    # 与列表查询抢 DB 锁。定时监控每 5 分钟一轮,手动"立即检查"走独立入口。
+    global _channel_db_task, _channel_db_last_started
+    now = time.monotonic()
+    if (_channel_db_task is None or _channel_db_task.done()) and now - _channel_db_last_started >= 240:
+        _channel_db_last_started = now
         _channel_db_task = asyncio.create_task(sync_channel_database(channel_ids))
 
 
@@ -4102,10 +4107,15 @@ async def load_canonical_subscriptions(current: dict[str, Any] | None = None) ->
     """订阅只按 TMDB ID 存取，不再有黑白名单关键字。"""
     state = await asyncio.to_thread(read_phase1_state)
     entries = canonical_subscription_entries(state)
+    # 只读路径(频道列表每次请求都走这里)不要每次都回写状态文件。
+    changed = state.get("subscriptions") != entries
     state["subscriptions"] = entries
     if isinstance(state.get("settings"), dict):
-        state["settings"] = {key: value for key, value in state["settings"].items() if key not in LEGACY_SETTING_KEYS}
-    await asyncio.to_thread(write_phase1_state, state)
+        cleaned = {key: value for key, value in state["settings"].items() if key not in LEGACY_SETTING_KEYS}
+        changed = changed or cleaned != state["settings"]
+        state["settings"] = cleaned
+    if changed:
+        await asyncio.to_thread(write_phase1_state, state)
     return state, entries
 
 

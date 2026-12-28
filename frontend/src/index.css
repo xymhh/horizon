@@ -593,3 +593,5 @@ button.ident-stat:hover{border-color:#343c49}
   .main-content{width:min(100%,1240px);padding:28px 40px 40px}
   .channel-screen .channel-tabs{top:12px}
 }
+
+.message-list.loading{opacity:.5;transition:opacity .15s}

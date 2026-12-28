@@ -39,6 +39,12 @@ class ChannelDatabaseTests(unittest.TestCase):
             self.assertEqual(matched["counts"], {"matched": 3, "transferable": 1, "processed": 0, "unmatched": 1,
                                                  "unmatched_needs_confirmation": 0, "unmatched_failed": 0, "unmatched_other": 1})
             self.assertEqual(matched["today"]["unmatched"], 1)
+            self.assertEqual(matched["today"]["matched"], 3)
+            self.assertEqual(matched["today"]["transferable"], 1)
+            with db.connect() as conn:
+                indexes = {row[0] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='media_transfer_tasks'")}
+            self.assertIn("idx_media_transfer_channel_msg", indexes)
             self.assertEqual(db.list_channel_page(["a", "b"], "transferable", subscribed_ids={106449})["total"], 1)
             self.assertEqual(db.list_channel_page(["a", "b"], "unmatched")["total"], 1)
 

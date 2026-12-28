@@ -167,6 +167,7 @@ class ChannelDatabase:
                 CREATE INDEX IF NOT EXISTS idx_media_transfer_dedupe ON media_transfer_tasks(dedupe_key,status);
                 CREATE INDEX IF NOT EXISTS idx_media_transfer_episode ON media_transfer_tasks(tmdb_id,status,updated_at);
                 CREATE INDEX IF NOT EXISTS idx_media_transfer_scheduler ON media_transfer_tasks(stage,status,created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_media_transfer_channel_msg ON media_transfer_tasks(channel_id,message_id,status);
                 CREATE INDEX IF NOT EXISTS idx_channel_transfer_created ON channel_transfer_requests(created_at DESC);
                 CREATE TABLE IF NOT EXISTS channel_sync_state (
                     channel_id TEXT PRIMARY KEY,
@@ -396,33 +397,46 @@ class ChannelDatabase:
         if status not in unmatched_status_sql:
             status = ""
         with self._lock, self.connect() as db:
-            counts: dict[str, int] = {}
-            for name, condition in tab_sql.items():
-                extra = sub_args if name == "transferable" else []
-                counts[name] = int(db.execute(
-                    f"SELECT COUNT(*) FROM channel_messages m WHERE {base} AND ({condition})",
-                    [*args, *extra],
-                ).fetchone()[0])
-            for name, condition in unmatched_status_sql.items():
-                counts[f"unmatched_{name}"] = int(db.execute(
-                    f"SELECT COUNT(*) FROM channel_messages m WHERE {base} AND ({condition})",
-                    args,
-                ).fetchone()[0])
+            # 一次扫描算全部页签计数与今日数:原来 11 条 COUNT 各扫一遍全表,
+            # processed/transferable 还带无索引 EXISTS,切页签要等数秒。
+            transferable_sql = f"{matched_sql} AND NOT ({subscribed_sql}) AND NOT {processed_sql}"
+            agg_args: list[Any] = [*sub_args]
+            today_cases = ""
+            if today_start:
+                today_cases = (
+                    f", SUM(CASE WHEN COALESCE(m.date,'') >= ? AND ({matched_sql}) THEN 1 ELSE 0 END)"
+                    f", SUM(CASE WHEN COALESCE(m.date,'') >= ? AND ({transferable_sql}) THEN 1 ELSE 0 END)"
+                    f", SUM(CASE WHEN COALESCE(m.date,'') >= ? AND m.tmdb_id IS NULL THEN 1 ELSE 0 END)"
+                )
+                agg_args.extend([today_start, today_start, *sub_args, today_start])
+            row = db.execute(
+                "SELECT "
+                f"SUM(CASE WHEN {matched_sql} THEN 1 ELSE 0 END), "
+                f"SUM(CASE WHEN {transferable_sql} THEN 1 ELSE 0 END), "
+                f"SUM(CASE WHEN {processed_sql} THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN m.tmdb_id IS NULL THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN m.tmdb_id IS NULL AND m.match_status='needs_confirmation' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN m.tmdb_id IS NULL AND m.match_status='failed' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN m.tmdb_id IS NULL AND COALESCE(m.match_status,'') NOT IN ('needs_confirmation','failed') THEN 1 ELSE 0 END)"
+                f"{today_cases} "
+                f"FROM channel_messages m WHERE {base}",
+                [*agg_args, *args],
+            ).fetchone()
+            values = [int(v or 0) for v in row]
+            counts = {
+                "matched": values[0], "transferable": values[1], "processed": values[2],
+                "unmatched": values[3], "unmatched_needs_confirmation": values[4],
+                "unmatched_failed": values[5], "unmatched_other": values[6],
+            }
             today: dict[str, int] = {}
             if today_start:
-                today_base = f"{base} AND COALESCE(m.date,'') >= ?"
-                today_args = [*args, today_start]
-                today["matched"] = int(db.execute(
-                    f"SELECT COUNT(*) FROM channel_messages m WHERE {today_base} AND ({matched_sql})", today_args).fetchone()[0])
-                today["transferable"] = int(db.execute(
-                    f"SELECT COUNT(*) FROM channel_messages m WHERE {today_base} AND ({tab_sql['transferable']})",
-                    [*today_args, *sub_args]).fetchone()[0])
-                today["unmatched"] = int(db.execute(
-                    f"SELECT COUNT(*) FROM channel_messages m WHERE {today_base} AND m.tmdb_id IS NULL", today_args).fetchone()[0])
+                today = {"matched": values[7], "transferable": values[8], "unmatched": values[9]}
                 today["auto_queued"] = int(db.execute(
                     f"SELECT COUNT(DISTINCT m.channel_id || ':' || m.message_id) FROM channel_messages m "
                     f"JOIN media_transfer_tasks t ON t.channel_id=m.channel_id AND t.message_id=m.message_id "
-                    f"WHERE {today_base} AND t.source='auto'", today_args).fetchone()[0])
+                    f"WHERE {base} AND COALESCE(m.date,'') >= ? AND t.source='auto'",
+                    [*args, today_start],
+                ).fetchone()[0])
             extra = sub_args if tab == "transferable" else []
             # 同剧不合并:每条频道消息一行,严格按消息发布时间倒序分页。
             # 处理状态按该消息关联任务聚合:有进行中 > 已完成 > 失败。
