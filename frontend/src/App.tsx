@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { Toaster } from "./components/ui/sonner";
 import { AppShell, Logo, type Screen } from "./layout/AppShell";
 import DetailPage from "./DetailPage";
+import { mockApi } from "./mock";
 
 type Row = Record<string, any>;
 type ExploreTab = "movie" | "tv" | "calendar" | "rankings" | "subscribed";
@@ -125,7 +126,9 @@ function percent(item: Row) {
   const done = item._source === "CD2" || item.status === "uploading" || item.status === "pending_upload" ? Number(item.transferred || 0) : Number(item.downloaded || item.transferred || 0);
   return Math.min(100, Math.round(done / Math.max(1, Number(item.total_size || item.size || 1)) * 100));
 }
+const MOCK_MODE = import.meta.env.VITE_MOCK === "1";
 async function api(path: string, init?: RequestInit) {
+  if (MOCK_MODE) return mockApi(path, init);
   const res = await fetch(`/api${path}`, { credentials: "same-origin", ...init, headers: { "Content-Type": "application/json", ...(init?.headers || {}) } });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || `请求失败（${res.status}）`);
@@ -721,6 +724,7 @@ function App() {
 
   return <>
     <Toaster />
+    {MOCK_MODE && <div style={{ position: "fixed", right: 10, bottom: 76, zIndex: 60, padding: "4px 10px", borderRadius: 999, background: "rgba(212,160,32,.92)", color: "#1a1405", fontSize: 12, fontWeight: 700, pointerEvents: "none" }}>预览 · 模拟数据</div>}
     <AppShell screen={screen} detailOpen={!!detail}
       sub={{ exploreTab, channelTab, taskGroup, settingsGroup,
         onExploreTab: id => { setExploreTab(id as ExploreTab); setSearch(""); },
