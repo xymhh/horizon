@@ -65,6 +65,15 @@ function transferStateKey(resource: Row) {
   return `${resource.channel_id}:${resource.message_id || resource.id}`;
 }
 
+function resourceLink(resource: Row): { href: string; label: string } {
+  const share = String(resource.share_url || resource.link || "").trim();
+  const supported = /pan\.quark\.cn\/s\/|115\.com\/s\/|115cdn\.com\/s\/|anxia\.com\/s\//.test(share);
+  const locked = pointsOf(resource) !== null && Number(pointsOf(resource)) > 0 && !resource.unlocked;
+  if (supported && !locked) return { href: share, label: `打开${providerOf(resource)}分享，确认里面的文件` };
+  const page = String(resource.page_url || "").trim();
+  if (/^https?:\/\//.test(page)) return { href: page, label: "打开资源站页面解锁" };
+  return { href: "", label: "" };
+}
 function quarkShareUrl(resource: Row): string {
   const raw = String(resource.link || resource.share_url || "").trim();
   if (!/^https:\/\/pan\.quark\.cn\/s\//.test(raw)) return "";
@@ -384,9 +393,9 @@ export default function DetailPage(props: DetailPageProps) {
                     {(resource.published_at || resource.date) &&
                       <i><Clock />发布于 {dateText(resource.published_at || resource.date)}</i>}
                   </span>}
-                {channel === "Telegram" && quarkShareUrl(resource)
-                  ? <a className="d-res-title-link" href={quarkShareUrl(resource)} target="_blank" rel="noreferrer"
-                      title="打开夸克分享，确认里面的文件">
+                {resourceLink(resource).href
+                  ? <a className="d-res-title-link" href={resourceLink(resource).href} target="_blank" rel="noreferrer"
+                      title={resourceLink(resource).label}>
                       <b>{resource.title || resource.matched_title || "未命名资源"}</b><ExternalLink />
                     </a>
                   : <b>{resource.title || resource.matched_title || "未命名资源"}</b>}

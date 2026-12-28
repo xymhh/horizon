@@ -289,6 +289,14 @@ def _dian_title(share):
     return name[:500]
 
 
+def _dian_page_url(share_id) -> str:
+    """dian115 分享解锁页 /s/{key}，key 是站点前端的 XOR+base64url 编码。"""
+    import base64
+    raw = f"1|share|other|{int(share_id)}|0".encode()
+    xored = bytes(b ^ [55, 161, 92, 233][i % 4] for i, b in enumerate(raw))
+    return DIAN_BASE + "/s/" + base64.urlsafe_b64encode(xored).decode().rstrip("=")
+
+
 def _dian_item(share, url, password, unlocked):
     cost = _dian_cost(share)
     ref = f"{share.get('id')}:{share.get('resource_id') or 0}"
@@ -301,6 +309,7 @@ def _dian_item(share, url, password, unlocked):
     item = {
         "title": _dian_title(share),
         "url": url,
+        "page_url": _dian_page_url(share.get("id") or 0),
         "remark": _remark(cost, unlocked, ref, extra),
         "size": str(share.get("total_size_human") or ""),
         "sharer": str(sharer or ""),

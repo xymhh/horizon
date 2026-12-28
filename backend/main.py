@@ -3385,6 +3385,7 @@ def normalize_re0_resource(item: dict[str, Any]) -> dict[str, Any]:
         "date": item.get("published_at") or item.get("date") or "",
         "share_url": item.get("share_url") or item.get("url") or item.get("share_link") or "",
         "slug": item.get("slug") or "",
+        "page_url": f"https://re0.me/resource/{item.get('slug')}" if item.get("slug") else "",
         "candidate_item_id": item.get("candidate_item_id") or item.get("item_id") or item.get("id"),
     }
 
@@ -3688,7 +3689,7 @@ def normalize_site_resource(item: dict[str, Any], site: str) -> dict[str, Any]:
         "unlocked": unlocked and (is_115 or is_quark),
         "ref": ref,
         "share_url": share_url if (is_115 or is_quark) else "",
-        "page_url": "" if (is_115 or is_quark) else share_url,
+        "page_url": str(item.get("page_url") or ("" if (is_115 or is_quark) else share_url)),
         "password": str(item.get("password") or ""),
         "episode_range": episode.get("source_text") or normalized.get("episode_range") or "",
         "remark": remark,
