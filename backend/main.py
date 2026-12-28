@@ -828,6 +828,27 @@ def parse_media_episode(title: str) -> tuple[int, int]:
     return 0, 0
 
 
+def parse_title_episode_max(title: str) -> tuple[int, int]:
+    """Highest (season, episode) a channel title claims to contain.
+
+    Range packs (S02E01-E08 / 全08集 / 更至8集) must report the last
+    episode: judging coverage by the first episode marks a pack that
+    carries a brand-new final episode as already covered.
+    """
+    text = unicodedata.normalize("NFKC", str(title or ""))
+    season, episode = parse_media_episode(text)
+    season = season or parse_title_season(text)
+    best = episode
+    for match in re.finditer(r"(?i)e(?:p)?\s*\d{1,4}\s*[-~至到]\s*(?:e(?:p)?\s*)?(\d{1,4})", text):
+        best = max(best, int(match.group(1)))
+    for pattern in (r"全\s*(\d{1,4})\s*集", r"(\d{1,4})\s*集全",
+                    r"(?:更新至|更至|更)\s*(?:第\s*)?(\d{1,4})\s*集"):
+        match = re.search(pattern, text)
+        if match:
+            best = max(best, int(match.group(1)))
+    return season, best
+
+
 def parse_resolved_episode_file(file: dict[str, Any], title_season_hint: int = 0) -> tuple[int, int]:
     """Parse a season and episode from a resolved share file's name or path.
 
@@ -1237,12 +1258,37 @@ async def require_emby_missing(tmdb_id: int) -> set[tuple[int, int]] | None:
     }
 
 
+async def require_emby_present(tmdb_id: int) -> set[tuple[int, int]] | None:
+    """Episodes actually in Emby, or None when the series is absent.
+
+    TMDB's episode_count lags behind channel shares (a finale pack can
+    appear before TMDB adds the episode), so "not in the missing set"
+    must not be treated as "already have it" — only presence counts.
+    """
+    try:
+        emby = await get_emby_missing_data("tv", tmdb_id)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载") from exc
+    if not emby.get("configured") or emby.get("error"):
+        raise HTTPException(status_code=503, detail="Emby 缺集状态不可用，安全起见未创建下载")
+    if not emby.get("matched"):
+        return None
+    return {
+        (int(item.get("season") or 0), int(item.get("episode") or 0))
+        for item in emby.get("present", []) if isinstance(item, dict)
+    }
+
+
 async def enqueue_episode_share(
     *, source_url: str, title: str, tmdb_id: int, year: str, channel_id: str,
     message_id: int | None, source: str, resolved_files: list[dict[str, Any]],
     emby_missing: set[tuple[int, int]] | None | object = _FETCH_EMBY_MISSING,
     season_hint: int = 0,
+    emby_present: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
+    # emby_present=None means "unknown" (direct callers/tests): fall back to
+    # the missing-set filter. create_media_transfer_task passes the real
+    # presence set so TMDB-lagging episodes are not skipped.
     if emby_missing is _FETCH_EMBY_MISSING:
         emby_missing = await require_emby_missing(tmdb_id)
     rows = await asyncio.to_thread(CHANNEL_DB.episode_candidates, {tmdb_id}, source_url, source == "auto")
@@ -1262,7 +1308,13 @@ async def enqueue_episode_share(
     created: list[dict[str, int]] = []
     skipped: list[dict[str, int]] = []
     for (season, episode), file in sorted(largest.items()):
-        if emby_missing is not None and (season, episode) not in emby_missing:
+        if emby_present is not None:
+            # Skip only what Emby actually has. An episode TMDB has not
+            # counted yet is absent from both sets and must still transfer.
+            if (season, episode) in emby_present:
+                skipped.append({"season": season, "episode": episode})
+                continue
+        elif emby_missing is not None and (season, episode) not in emby_missing:
             skipped.append({"season": season, "episode": episode})
             continue
         existing = active_by_episode.get((season, episode))
@@ -1343,18 +1395,17 @@ async def create_media_transfer_task(
             return {**existing, "duplicate": True}
         if media_type == "tv" and tmdb_id > 0:
             emby_missing = await require_emby_missing(tmdb_id)
-            if emby_missing is not None and not emby_missing:
-                # 库里已齐：不解析分享（解析要几十秒），直接报已齐。
-                return {"task_id": "", "source_url": source_url, "title": title, "tmdb_id": tmdb_id,
-                        "media_type": "tv", "status": "queued", "duplicate": False,
-                        "created_count": 0, "skipped_count": 0, "created_episodes": [],
-                        "skipped_episodes": [], "all_present": True}
+            emby_present = await require_emby_present(tmdb_id)
+            # No all-present shortcut here: TMDB's episode_count can lag a
+            # finale pack, so an empty missing set does not prove the share
+            # holds nothing new. enqueue filters by actual Emby presence;
+            # the auto pre-check keeps duplicate packs from reaching here.
             resolved_id, files = await resolve_gopeed_quark_share(source_url)
             try:
                 result = await enqueue_episode_share(
                     source_url=source_url, title=title, tmdb_id=tmdb_id, year=year, channel_id=channel_id,
                     message_id=message_id, source=source, resolved_files=files, emby_missing=emby_missing,
-                    season_hint=season_hint,
+                    season_hint=season_hint, emby_present=emby_present,
                 )
                 return {"task_id": "", "source_url": source_url, "title": title, "tmdb_id": tmdb_id,
                         "media_type": "tv", "status": "queued", "duplicate": False, **result}
@@ -1986,7 +2037,7 @@ async def auto_transfer_channel_rows(rows: list[dict[str, Any]]) -> list[dict[st
             tmdb_id = 0
         if tmdb_id <= 0 or tmdb_id not in subscribed_ids:
             continue
-        _s, _e = parse_media_episode(str(row.get("title") or ""))
+        _s, _e = parse_title_episode_max(str(row.get("title") or ""))
         _covered = tmdb_id in covered_tmdb and not (_e and (_s or 1, _e) > covered_tmdb[tmdb_id])
         if _covered or (tmdb_id in submitted_tmdb and (attempts.get(tmdb_id, 0) >= 3 or not uncovered_by_tmdb.get(tmdb_id))):
             await asyncio.to_thread(CHANNEL_DB.mark_auto_processed, str(row.get("channel_id") or ""), int(row.get("message_id") or 0))
