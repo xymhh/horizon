@@ -150,7 +150,10 @@ export default function DetailPage(props: DetailPageProps) {
     (channelFilter === "全部" || resourceChannel(r) === channelFilter) &&
     (panFilter === "全部网盘" || providerOf(r) === panFilter) &&
     (costFilter === "全部" || (costFilter === "免费" ? isFree(r) : !isFree(r))));
-  const pan115Total = resources.filter(r => providerOf(r) === "115").length;
+  const channelScoped = resources.filter(r => channelFilter === "全部" || resourceChannel(r) === channelFilter);
+  const pan115Total = channelScoped.filter(r => providerOf(r) === "115").length;
+  const costScoped = channelScoped.filter(r => panFilter === "全部网盘" || providerOf(r) === panFilter);
+  const freeScoped = costScoped.filter(isFree).length;
   const freeTotal = resources.filter(isFree).length;
 
   const cast: Row[] = Array.isArray(detail.cast) ? detail.cast : [];
@@ -324,7 +327,7 @@ export default function DetailPage(props: DetailPageProps) {
       </div>}
 
       <div className="d-res">
-        <div className="d-sec-head"><h3>渠道资源</h3><span>TG 频道点标题打开夸克分享确认文件</span></div>
+        <div className="d-sec-head"><h3>渠道资源</h3><span>点标题打开网盘分享或资源站页面</span></div>
         <div className="d-chips" role="tablist" aria-label="资源渠道">
           {(["全部", ...CHANNELS] as const).map(name => {
             const stat = channelStats.find(s => s.name === name);
@@ -340,16 +343,16 @@ export default function DetailPage(props: DetailPageProps) {
           })}
         </div>
         <div className="d-chips d-chips-cost" role="tablist" aria-label="网盘类型">
-          {([["全部网盘", resources.length], ["115", pan115Total], ["夸克", resources.length - pan115Total]] as const).map(([name, count]) =>
+          {([["全部网盘", channelScoped.length], ["115", pan115Total], ["夸克", channelScoped.length - pan115Total]] as const).map(([name, count]) =>
             <button type="button" role="tab" key={name} aria-selected={panFilter === name}
               className={panFilter === name ? "on" : ""}
               onClick={() => { setPanFilter(name); setVisibleCount(10); }}>{name} {count}</button>)}
         </div>
         <div className="d-chips d-chips-cost" role="tablist" aria-label="资源成本">
-          {(["全部", "免费", "需积分"] as const).map(name =>
+          {([["全部", costScoped.length], ["免费", freeScoped], ["需积分", costScoped.length - freeScoped]] as const).map(([name, count]) =>
             <button type="button" role="tab" key={name} aria-selected={costFilter === name}
               className={costFilter === name ? "on" : ""}
-              onClick={() => { setCostFilter(name); setVisibleCount(10); }}>{name}</button>)}
+              onClick={() => { setCostFilter(name); setVisibleCount(10); }}>{name} {count}</button>)}
         </div>
         <p className="d-res-sum">
           {props.resourcesLoading ? "正在搜渠道资源…"
