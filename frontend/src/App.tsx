@@ -882,9 +882,9 @@ function App() {
         const cd2Label = cd2State === "connected" ? "已连接" : cd2State === "saved" ? "待测试" : "待填令牌";
         const ttdOn = !!ttd.connected;
         const groups = [
-          { id: "ttd", label: "TTD", icon: Globe, title: "连接 TTD（可选）", status: ttdOn ? "已连接 · 自动同步" : "未连接 · 可选", ok: true, keywords: "ttd 连接 同步 自动 配置", fields: [] as string[] },
+          { id: "ttd", label: "TTD", icon: Globe, title: "连接 TTD（可选）", status: ttdOn ? "已连接 · 自动同步" : "未连接 · 可选", ok: ttdOn, neutral: !ttdOn, keywords: "ttd 连接 同步 自动 配置", fields: [] as string[] },
           { id: "channel", label: "频道", icon: Send, title: "频道登录与监控", status: tgLogged ? (settings.enable_channel_monitor ? "已登录 · 监控中" : "已登录 · 监控已暂停") : "未登录 · 监控暂停", ok: tgLogged && !!settings.enable_channel_monitor, keywords: "频道 telegram tg 登录 监控 自动转存 订阅", fields: ["enable_channel_monitor","auto_transfer_enabled","monitor_channels"] },
-          { id: "sites", label: "渠道", icon: Globe, title: "渠道登录与积分解锁", status: `${sitesLogged}/${enabledSites.length} 已登录${enabledSites.length < 4 ? ` · ${4 - enabledSites.length} 个已停用` : ""}`, ok: sitesLogged === enabledSites.length, keywords: "re0 dian115 hdhaven gying 观影 渠道 登录 积分 解锁", fields: [] as string[] },
+          { id: "sites", label: "渠道", icon: Globe, title: "渠道登录与积分解锁", status: `${sitesLogged} 个已登录${enabledSites.length < 4 ? ` · ${4 - enabledSites.length} 个已停用` : ""}`, ok: sitesLogged === enabledSites.length, keywords: "re0 dian115 hdhaven gying 观影 渠道 登录 积分 解锁", fields: [] as string[] },
           { id: "emby", label: "Emby", icon: MonitorPlay, title: "Emby 连接", status: ttdOn ? "来自 TTD · 自动同步" : integrations.emby_configured ? "已配置 · 缺集检测" : "未配置", ok: !!integrations.emby_configured, keywords: "emby 缺集 媒体库 入库 地址 密钥 用户", fields: [] as string[] },
           { id: "tmdb", label: "TMDB", icon: Film, title: "TMDB 连接", status: ttdOn ? "来自 TTD · 自动同步" : integrations.tmdb_configured ? "已配置 · 探索/匹配" : "未配置", ok: !!integrations.tmdb_configured, keywords: "tmdb 密钥 api 地址 图片 语言 地区 自动匹配", fields: ["tmdb_auto_match_enabled"] },
           { id: "pan115", label: "115 网盘", icon: HardDrive, title: "115 网盘", status: !pan115Logged ? "未登录 · 同盘转存停用" : cd2State === "connected" ? "同盘转存 + 本地上传" : `115 已登录 · CD2 ${cd2Label}`, ok: pan115Logged && cd2State === "connected", keywords: "115 网盘 cookie 扫码 同盘转存 cd2 令牌 上传 目录", fields: ["cd2_upload_dir"] },
@@ -898,28 +898,28 @@ function App() {
         const q = settingsQuery.trim().toLowerCase();
         const visible = q ? groups.filter(g => (g.label + g.title + g.keywords).toLowerCase().includes(q)) : groups;
         const active = visible.find(g => g.id === settingsGroup) || visible[0];
-        const pending = groups.filter(g => !g.ok); const reminder = (!pan115Logged && pending.find(g=>g.id==="pan115")) || pending[0];
+        const pending = groups.filter(g => !g.ok && !(g as {neutral?: boolean}).neutral); const counted = groups.filter(g => !(g as {neutral?: boolean}).neutral); const reminder = (!pan115Logged && pending.find(g=>g.id==="pan115")) || pending[0];
         return <form className="settings-screen" onSubmit={saveSettings}>
         {settingsError && <InlineMessage text={settingsError} retry={()=>void loadSettings()} />}
         <div className="settings-overview">
-          <div><b>{groups.length - pending.length} 正常</b><span>{pending.length ? `${pending.length} 待处理` : "全部正常"}</span></div>
+          <div><b>{counted.length - pending.length} 正常</b><span>{pending.length ? `${pending.length} 待处理` : "全部正常"}</span></div>
           <label className="settings-search"><Search /><Input value={settingsQuery} onChange={e=>setSettingsQuery(e.target.value)} placeholder="搜设置：缺集、令牌、磁盘…" aria-label="搜索设置" /></label>
         </div>
-        {pending.length > 0 && <button type="button" className="settings-reminder" onClick={()=>setSettingsGroup(reminder.id)}><TriangleAlert /><span>{reminder.id === "pan115" && !pan115Logged ? "115 还没登录，115 分享没法同盘转存，只能先下载再经 CD2 上传" : `${reminder.title}：${reminder.status}`}</span><ChevronRight /></button>}
+        {pending.length > 0 && <button type="button" className="settings-reminder" onClick={()=>setSettingsGroup(reminder.id)}><TriangleAlert /><span>{reminder.id === "pan115" && !pan115Logged ? "115 还没登录，115 分享没法同盘转存，只能先下载再经 CD2 上传，点这里处理" : reminder.id === "pan115" ? "115 已登录，但 CD2 还没测过连接，本地上传可能用不了，点这里进 115 网盘组测一下" : `${reminder.title}：${reminder.status}，点这里处理`}</span><ChevronRight /></button>}
         <div className="settings-layout">
           <nav className="settings-nav" aria-label="设置分组">
-            {visible.map(g => { const Icon = g.icon; return <button type="button" key={g.id} className={active?.id === g.id ? "active" : ""} aria-current={active?.id === g.id ? "true" : undefined} onClick={()=>setSettingsGroup(g.id)}><Icon /><span className="settings-nav-text"><b>{g.label}</b><small>{g.status}</small></span><i className={g.ok ? "dot ok" : "dot warn"} />{dirty(g) && <i className="dot dirty" title="未保存" />}</button>; })}
+            {visible.map(g => { const Icon = g.icon; return <button type="button" key={g.id} className={active?.id === g.id ? "active" : ""} aria-current={active?.id === g.id ? "true" : undefined} onClick={()=>setSettingsGroup(g.id)}><Icon /><span className="settings-nav-text"><b>{g.label}</b><small>{g.status}</small></span><i className={(g as {neutral?: boolean}).neutral ? "dot neutral" : g.ok ? "dot ok" : "dot warn"} />{dirty(g) && <i className="dot dirty" title="未保存" />}</button>; })}
             {!visible.length && <p className="settings-help">没有匹配的设置分组。</p>}
           </nav>
           <div className="settings-panel">
-          {active?.id === "ttd" && <SettingsSection n="01" title="连接 TTD（可选）" note="连上后 TMDB、Emby、115 Cookie、TG API 自动同步到视界；不连照常本地填，视界独立运行。三渠道、CD2、Gopeed 不同步。TG 登录态不能同步，频道登录仍在视界完成一次。">
+          {active?.id === "ttd" && <SettingsSection n="01" title="连接 TTD（可选）" note="可选。不连也能独立运行，各组在本地填；连上后自动同步 TMDB、Emby、115 Cookie、TG API。">
             {ttdOn && <div className="route-badges"><span className="route-badge on">已连接 TTD</span>{(ttd.synced || []).map((x: string) => <span key={x} className="route-badge on">{x} 已同步</span>)}</div>}
             {ttdOn && <p className="settings-help">上次同步：{ttd.last_sync_at ? new Date(ttd.last_sync_at).toLocaleString("zh-CN") : "—"}{ttd.last_error ? ` · 上次自动同步失败：${ttd.last_error}` : ""}。每 6 小时自动同步一次。</p>}
-            <label className="setting-label">TTD 地址<Input value={ttdDraft.base_url || ""} onChange={e=>setTtdDraft({...ttdDraft,base_url:e.target.value})} placeholder="http://ttd:12366" disabled={ttdOn} /></label>
+            <label className="setting-label">TTD 地址<small>默认内网地址，可改</small><Input value={ttdDraft.base_url || ""} onChange={e=>setTtdDraft({...ttdDraft,base_url:e.target.value})} placeholder="http://ttd:12366" disabled={ttdOn} /></label>
             <div className="setting-grid"><label className="setting-label">用户名<Input autoComplete="username" value={ttdDraft.username || ""} onChange={e=>setTtdDraft({...ttdDraft,username:e.target.value})} disabled={ttdOn} /></label>
             <label className="setting-label">密码<Input type={"pass"+"word"} autoComplete={"current-"+"pass"+"word"} value={ttdDraft.password || ""} onChange={e=>setTtdDraft({...ttdDraft,password:e.target.value})} placeholder={ttdOn ? "已保存 · 不回显" : ""} disabled={ttdOn} /></label></div>
             <div className="inline-actions">{!ttdOn && <Button type="button" disabled={ttdBusy || !ttdDraft.base_url || !ttdDraft.username || !ttdDraft.password} onClick={()=>void connectTtd()}>{ttdBusy&&<LoaderCircle className="animate-spin" />}连接并同步</Button>}{ttdOn && <><Button type="button" disabled={ttdBusy} onClick={()=>void resyncTtd()}>{ttdBusy&&<LoaderCircle className="animate-spin" />}立即重新同步</Button><Button type="button" variant="outline" disabled={ttdBusy} onClick={()=>void disconnectTtd()}>断开连接</Button></>}</div>
-            <p className="settings-help">断开后保留已同步的本地副本，各组字段恢复可改。</p>
+            <p className="settings-help">不同步：渠道登录、CD2、Gopeed。TG 登录态不能同步，频道登录仍要在视界完成一次。</p><p className="settings-help">断开后保留已同步的本地副本，各组字段恢复可改。</p>
           </SettingsSection>}
           {active?.id === "channel" && <SettingsSection n="02" title="频道登录与监控" note="Telegram 账号登录后同步频道消息；只转已订阅的 TMDB 编号。">
             <button type="button" className="channel-login-row" onClick={()=>{setTgModal(true); if(tgStep===0) setTgStep(3);}}><span><b>Telegram 账号</b><small>{tgLogged ? "已登录，点这里管理登录" : "未登录，点这里登录（手机号 → 验证码）"}</small></span><span className={tgLogged?"login-state on":"login-state"}>{tgLogged?"已登录":"去登录"}</span></button>
@@ -972,7 +972,7 @@ function App() {
             <div className="setting-grid"><label className="setting-label">当前密码<Input type={"pass"+"word"} autoComplete={"current-"+"pass"+"word"} value={authDraft.current_password || ""} onChange={e=>setAuthDraft({...authDraft,current_password:e.target.value})} placeholder="改账号密码需验证当前密码" /></label><label className="setting-label">新密码（不改留空）<Input type={"pass"+"word"} autoComplete={"new-"+"pass"+"word"} value={authDraft.new_password || ""} onChange={e=>setAuthDraft({...authDraft,new_password:e.target.value})} placeholder="至少 6 位" /></label></div>
             <Button type="button" variant="outline" disabled={!authDraft.username || !authDraft.current_password} onClick={()=>void saveAdminAuth()}>保存视界账号</Button>
           </SettingsSection>}
-          <div className="settings-save"><Button disabled={busy||!settingsLoaded||!!aiError}>{busy&&<LoaderCircle className="animate-spin" />}保存设置</Button></div>
+          <div className="settings-save"><span className="settings-help">保存各组本地设置；连接、登录类操作在各组内单独完成</span><Button disabled={busy||!settingsLoaded||!!aiError}>{busy&&<LoaderCircle className="animate-spin" />}保存设置</Button></div>
           </div>
         </div>
       </form>;
