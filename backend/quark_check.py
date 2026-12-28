@@ -14,6 +14,7 @@ import urllib.request
 
 _CACHE: dict[str, tuple[float, bool]] = {}
 _LOCK = threading.Lock()
+_PAUSED_UNTIL = 0.0
 _SEMAPHORE = asyncio.Semaphore(8)
 
 
@@ -28,6 +29,8 @@ def check_quark_link(url: str, password: str = "") -> bool | None:
         return None
     now = time.time()
     with _LOCK:
+        if now < _PAUSED_UNTIL:
+            return None
         cached = _CACHE.get(pwd_id)
         if cached and cached[0] > now:
             return cached[1]
@@ -45,6 +48,12 @@ def check_quark_link(url: str, password: str = "") -> bool | None:
         if not valid and "提取码" in str(payload.get("message") or ""):
             valid = True
     except urllib.error.HTTPError as exc:
+        if exc.code in (403, 429):
+            # 被限流就停 10 分钟，不跟夸克硬刚
+            global _PAUSED_UNTIL
+            with _LOCK:
+                _PAUSED_UNTIL = time.time() + 600
+            return None
         if exc.code != 404:
             return None
         valid = False
