@@ -336,6 +336,7 @@ function App() {
     return () => window.clearInterval(timer);
   }, [logged, screen, taskGroup, taskPage, loadQueues]);
   useEffect(() => { if (!logged || (exploreTab !== "movie" && exploreTab !== "tv")) return; const timer = window.setTimeout(() => void loadExplore(), search ? 300 : 0); return () => window.clearTimeout(timer); }, [logged, loadExplore, exploreTab, search]);
+  useEffect(() => { if (!logged) return; let active = true; void api("/channel-messages?channel_id=all&tab=matched&page=1&page_size=1").then(data => { if (active) { setChannelSync(data.sync || {}); setChannelOverview(data.overview || {}); } }).catch(() => {}); return () => { active = false; }; }, [logged]);
   useEffect(() => { if (!logged) return; if (exploreTab === "movie" || exploreTab === "tv") api(`/discover/genres?media_type=${exploreTab}`).then(x => setGenres(x.items || [])).catch(() => setGenres([])); else if (exploreTab === "calendar") void loadCalendar(); else void loadRankings(); }, [logged, exploreTab, loadCalendar, loadRankings]);
   const previousWaiting = useRef(0);
   const loadIdentification = useCallback(async () => {
@@ -722,10 +723,22 @@ function App() {
         onOpenRelated={item => void openDetail(item)}
         onGoTasks={() => { setDetail(null); setScreen("tasks"); }} />}
       {!detail && screen === "explore" && <section className="explore-screen">
-        <div className="search-wrap"><Search /><Input aria-label="搜索电影或剧集" placeholder="搜索电影、剧集…" value={search} onChange={e => setSearch(e.target.value)} /><button aria-label="清除搜索" onClick={() => setSearch("")}><X /></button></div>
+        <header className="explore-heading">
+          <div><p className="eyebrow">HORIZON DISCOVERY</p><h1>发现好内容</h1><p>从热门影视到频道新鲜分享，找到下一部想看的作品。</p></div>
+          <div className="search-wrap explore-search"><Search /><Input aria-label="搜索电影或剧集" placeholder="搜索电影、剧集…" value={search} onChange={e => setSearch(e.target.value)} /><button aria-label="清除搜索" onClick={() => setSearch("")}><X /></button></div>
+        </header>
         <div className="explore-tabs" role="tablist" aria-label="探索分类">{([['movie','电影'],['tv','剧集'],['calendar','追剧日历'],['rankings','榜单'],['subscribed','已订阅']] as [ExploreTab,string][]).map(([id,label]) => <button role="tab" aria-selected={exploreTab===id} className={exploreTab===id?'active':''} key={id} onClick={() => { setExploreTab(id); setSearch(""); }}>{label}</button>)}</div>
         {(exploreTab === "movie" || exploreTab === "tv") && <>
-          <div className="filter-strip"><ChipRow label="类型" values={["全部", ...genres.map(x => x.name)]} value={genre} onChange={setGenre} /><ChipRow label="地区" values={FILTERS["地区"]} value={region} onChange={setRegion} /><ChipRow label="年份" values={FILTERS["年份"]} value={year} onChange={setYear} /><div className="sort-control"><SlidersHorizontal /><CustomSelect label="排序" value={sort} onChange={setSort} options={[{value:"popularity.desc",label:"最热门"},{value:"vote_average.desc",label:"评分最高"},{value:"release_date.desc",label:"最新上映"},{value:"first_air_date.desc",label:"最新开播"}]} /></div></div>
+          {!search.trim() && items[0] && <section className="discovery-feature" aria-label="本期精选">
+            <button type="button" className="feature-art" onClick={() => void openDetail(items[0])} aria-label={`查看精选 ${items[0].title}`}>
+              {items[0].poster_url ? <img src={items[0].poster_url} alt="" /> : <Film aria-hidden="true" />}
+            </button>
+            <div className="feature-copy"><span className="feature-kicker"><Star /> 本期精选</span><h2>{items[0].title}</h2><p className="feature-meta">{items[0].year || "近期热门"}{items[0].media_label ? ` · ${items[0].media_label}` : ""}{Number(items[0].rating) > 0 ? ` · ★ ${Number(items[0].rating).toFixed(1)}` : ""}</p><p className="feature-note">热度与口碑精选，打开详情查看可用频道资源和转存选项。</p><Button className="feature-action" onClick={() => void openDetail(items[0])}>查看详情 <ChevronRight /></Button></div>
+            <aside className="channel-sync-card" aria-label="频道同步摘要"><div className="sync-card-top"><span className="sync-live-dot" />频道同步</div><strong>{Number(channelSync.stored_count || channelOverview.stored_count || 0).toLocaleString()}</strong><span className="sync-card-caption">已收录消息</span><div className="sync-card-foot"><span>{channelOverview.monitoring === false ? "监控已暂停" : "频道监控运行中"}</span><span>{channelSync.backfill_complete ? "回填完成" : channelSync.stored_count ? "回填进行中" : "持续同步"}</span></div><button type="button" onClick={() => setScreen("channels")}>查看频道动态 <ChevronRight /></button></aside>
+          </section>}
+          <section className="filter-panel" aria-label="影视筛选"><div className="filter-panel-heading"><div><span className="eyebrow">BROWSE</span><h2>筛选与排序</h2></div><span>{total ? `${total.toLocaleString()} 个结果` : "发现影视"}</span></div><div className="filter-strip"><ChipRow label="类型" values={["全部", ...genres.map(x => x.name)]} value={genre} onChange={setGenre} /><ChipRow label="地区" values={FILTERS["地区"]} value={region} onChange={setRegion} /><ChipRow label="年份" values={FILTERS["年份"]} value={year} onChange={setYear} /><div className="sort-control"><SlidersHorizontal /><CustomSelect label="排序" value={sort} onChange={setSort} options={[{value:"popularity.desc",label:"最热门"},{value:"vote_average.desc",label:"评分最高"},{value:"release_date.desc",label:"最新上映"},{value:"first_air_date.desc",label:"最新开播"}]} /></div></div>
+          </section>
+          <div className="poster-wall-heading"><div><span className="eyebrow">COLLECTION</span><h2>{search.trim() ? "搜索结果" : exploreTab === "tv" ? "热门剧集" : "热门电影"}</h2></div><span>{total ? `共 ${total.toLocaleString()} 条` : "持续更新"}</span></div>
           {error && <InlineMessage text={error} retry={() => void loadExplore()} />}
           {loading ? <div className="poster-grid">{Array.from({length:12},(_,i)=><div className="poster-skeleton" key={i}/>)}</div> : items.length ? <div className="poster-grid">{items.map((item,i) => <Poster key={`${item.tmdb_id}-${i}`} item={item} subscribed={isSubscribed(item)} missing={missingById[String(item.tmdb_id)]} shareCount={channelResults.find(group => Number(group.tmdb_id) === Number(item.tmdb_id))?.share_count} onClick={() => void openDetail(item)} />)}</div> : !error && <EmptyState title="没有匹配的影视" detail="更换筛选条件或搜索其他片名。" />}
           {search.trim() && channelResults.length > 0 && <section className="channel-search-results"><h2>频道资源 <span>{channelResults.reduce((sum, group) => sum + Number(group.share_count || 0), 0)} 条分享</span></h2><div className="channel-result-list">{(showAllChannelGroups ? channelResults : channelResults.slice(0, 5)).map(group => { const key = String(group.tmdb_id || group.title); const expanded = expandedChannelGroup === key; return <article className="channel-result-group" key={key}><button type="button" className="channel-result-card" aria-expanded={expanded} onClick={() => { setExpandedChannelGroup(expanded ? "" : key); }}><div className="channel-result-poster">{group.poster_url ? <img onError={e=>{(e.currentTarget as HTMLImageElement).style.display="none";}} src={group.poster_url} alt="" /> : <Film aria-hidden="true" />}</div><div className="channel-result-copy"><b>{group.title}{group.year ? `（${group.year}）` : ""}</b><span>{group.share_count} 条分享 · 最近 {formatMessageTime(group.latest_time)}</span><small>{group.channels.map((id: string) => channels[id]?.title || id).join("、")}</small></div><ChevronDown className={expanded ? "rotated" : ""} /></button>{expanded && <ResourceList resources={group.items || []} transferStates={transferStates} onTransfer={transferResource} />}</article>; })}</div>{channelResults.length > 5 && <Button className="channel-show-all" variant="outline" size="sm" onClick={() => setShowAllChannelGroups(value => !value)}>{showAllChannelGroups ? "收起频道资源" : `查看全部 ${channelResults.length} 个分组`}</Button>}</section>}
@@ -744,6 +757,7 @@ function App() {
         </> : <EmptyState title="还没有已订阅" detail="在电影、剧集或榜单详情里点订阅，按 TMDB 编号加入。" />}</>}
       </section>}
       {!detail && screen === "channels" && <section className="channel-screen">
+        <header className="section-page-heading"><div><p className="eyebrow">CHANNEL ACTIVITY</p><h1>频道动态</h1><p>查看匹配内容、可转存资源与待识别消息。</p></div></header>
         {(()=>{const monitoring=channelOverview.monitoring ?? settings.enable_channel_monitor;return <div className="channel-monitor-line" aria-label="监控状态">
           <span className={`channel-ov-dot${monitoring?" on":""}`}/><b>{monitoring?"监控中":"已暂停"}</b>
           <span className="channel-ov-meta">每 {Math.round(Number(channelOverview.interval_seconds||300)/60)} 分钟检查{channelOverview.last_check_at?` · 上次 ${formatMessageTime(channelOverview.last_check_at)}`:""}{channelSync.stored_count>0?` · 已存 ${channelSync.stored_count} 条${channelSync.backfill_complete?"":" · 回填中"}`:""}</span>
@@ -851,6 +865,7 @@ function App() {
         {channelPage < channelPages && <Button className="channel-load-more" variant="outline" disabled={channelLoading} onClick={()=>void loadChannelMessages(channelPage+1,true)}>{channelLoading?"读取中…":`加载更多（共 ${channelTotal} 条）`}</Button>}
       </section>}
       {!detail && screen === "tasks" && <section className="tasks-screen">
+        <header className="section-page-heading"><div><p className="eyebrow">TRANSFER CENTER</p><h1>任务中心</h1><p>跟踪下载、上传进度与需要处理的失败任务。</p></div></header>
         {taskError && <InlineMessage text={taskError} retry={()=>void loadQueues()} />}
         {(()=>{const sum=taskData.summary||{};const free=Number(sum.disk_free||0);const total=Number(sum.disk_total||0);const reserve=Number(settings.disk_reserve_gb||20);const low=free>0&&free<reserve*1024**3;const [dv,du]=sizeParts(sum.download_speed||0);const [uv,uu]=sizeParts(sum.upload_speed||0);const [fv,fu]=sizeParts(free);return <section className="task-overview" aria-label="总览"><div className="task-ov-row">
           <div className="task-ov"><div className="task-ov-lab"><span className="down">↓</span>下载中 {Number(sum.downloading||0)}</div><div className="task-ov-val">{dv} <small>{du}/s</small></div></div>
@@ -889,7 +904,8 @@ function App() {
         const visible = q ? groups.filter(g => (g.label + g.title + g.keywords).toLowerCase().includes(q)) : groups;
         const active = visible.find(g => g.id === settingsGroup) || visible[0];
         const pending = groups.filter(g => !g.ok && !(g as {neutral?: boolean}).neutral); const counted = groups.filter(g => !(g as {neutral?: boolean}).neutral); const reminder = (!pan115Logged && pending.find(g=>g.id==="pan115")) || pending[0];
-        return <form className="mx-auto w-full max-w-6xl space-y-3" onSubmit={saveSettings}>
+        return <form className="mx-auto w-full max-w-6xl space-y-3 settings-screen" onSubmit={saveSettings}>
+        <header className="section-page-heading"><div><p className="eyebrow">PREFERENCES</p><h1>设置</h1><p>连接服务、管理频道行为并调整任务运行规则。</p></div></header>
         {settingsError && <InlineMessage text={settingsError} retry={()=>void loadSettings()} />}
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-3">
           <div>{pending.length ? <><b>{counted.length - pending.length} 正常</b><span>{pending.length} 待处理</span></> : <b>全部正常</b>}</div>
