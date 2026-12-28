@@ -347,6 +347,7 @@ class ChannelDatabase:
         subscribed_ids: set[int] | None = None,
         ignored_keys: set[str] | None = None,
         today_start: str = "",
+        status: str = "",
     ) -> dict[str, Any]:
         """频道页:页签过滤 + 每条消息一行按发布时间倒序 + 总览计数。
 
@@ -386,6 +387,14 @@ class ChannelDatabase:
             "processed": processed_sql,
             "unmatched": "m.tmdb_id IS NULL",
         }
+        # 未匹配页签内的状态筛选:待确认 / 失败 / 其余未识别(含已过滤)。
+        unmatched_status_sql = {
+            "needs_confirmation": "m.tmdb_id IS NULL AND m.match_status='needs_confirmation'",
+            "failed": "m.tmdb_id IS NULL AND m.match_status='failed'",
+            "other": "m.tmdb_id IS NULL AND COALESCE(m.match_status,'') NOT IN ('needs_confirmation','failed')",
+        }
+        if status not in unmatched_status_sql:
+            status = ""
         with self._lock, self.connect() as db:
             counts: dict[str, int] = {}
             for name, condition in tab_sql.items():
@@ -393,6 +402,11 @@ class ChannelDatabase:
                 counts[name] = int(db.execute(
                     f"SELECT COUNT(*) FROM channel_messages m WHERE {base} AND ({condition})",
                     [*args, *extra],
+                ).fetchone()[0])
+            for name, condition in unmatched_status_sql.items():
+                counts[f"unmatched_{name}"] = int(db.execute(
+                    f"SELECT COUNT(*) FROM channel_messages m WHERE {base} AND ({condition})",
+                    args,
                 ).fetchone()[0])
             today: dict[str, int] = {}
             if today_start:
@@ -420,12 +434,13 @@ class ChannelDatabase:
                 "WHEN EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id "
                 "AND t.message_id=m.message_id AND t.status='failed') THEN 'failed' ELSE '' END"
             )
+            condition = unmatched_status_sql[status] if tab == "unmatched" and status else tab_sql[tab]
             rows = db.execute(
                 f"SELECT m.*, s.title AS channel_title, {processed_sql} AS processed, "
                 f"{task_state_sql} AS task_state, EXISTS(SELECT 1 FROM ai_refs a WHERE a.channel_id=m.channel_id "
                 "AND a.message_id=m.message_id AND a.outcome='') AS ai_waiting "
                 f"FROM channel_messages m LEFT JOIN channel_sync_state s ON s.channel_id=m.channel_id "
-                f"WHERE {base} AND ({tab_sql[tab]}) "
+                f"WHERE {base} AND ({condition}) "
                 f"ORDER BY COALESCE(m.date,'') DESC, m.message_id DESC LIMIT ? OFFSET ?",
                 [*args, *extra, page_size * 3, (page - 1) * page_size],
             ).fetchall()
@@ -447,7 +462,8 @@ class ChannelDatabase:
             items.append(item)
             if len(items) >= page_size:
                 break
-        return {"items": items, "total": counts.get(tab, len(items)), "counts": counts, "today": today}
+        total = counts.get(f"unmatched_{status}", len(items)) if tab == "unmatched" and status else counts.get(tab, len(items))
+        return {"items": items, "total": total, "counts": counts, "today": today}
 
     def get_identification_cache(self, cache_key: str, now: float, rules_version: str) -> dict[str, Any] | None:
         with self._lock, self.connect() as db:
@@ -591,6 +607,9 @@ class ChannelDatabase:
                     job['stage'] = 'AI' if job['failed'] else 'complete'
                 if counts.get('failed') and not job.get('last_error'):
                     job['last_error'] = 'AI 识别或 TMDB 验证失败，请查看消息详情'
+            # 规则段与 AI 段分开计数,合并后可能比总数多出个位数;显示层封顶,不报假进度。
+            if int(job.get('total') or 0) > 0:
+                job['completed'] = min(int(job.get('completed') or 0), int(job['total']))
             return job
 
     def save_identification_job(self, job: dict[str, Any]) -> None:

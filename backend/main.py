@@ -5582,7 +5582,7 @@ async def channel_identification_submit(request: Request):
 
 
 @app.get("/api/channel-messages")
-async def channel_messages(request: Request, channel_id: str = "all", page: int = 1, page_size: int = 20, q: str = "", tab: str = "matched"):
+async def channel_messages(request: Request, channel_id: str = "all", page: int = 1, page_size: int = 20, q: str = "", tab: str = "matched", status: str = ""):
     require_auth(request)
     channels_data = await get_channels_data()
     if not channel_id:
@@ -5601,7 +5601,7 @@ async def channel_messages(request: Request, channel_id: str = "all", page: int 
     today_start = now_shanghai.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
     result = await asyncio.to_thread(
         CHANNEL_DB.list_channel_page, channel_ids, tab, page, page_size, q,
-        subscribed_ids, ignored_keys, today_start,
+        subscribed_ids, ignored_keys, today_start, status,
     )
     syncs = [await asyncio.to_thread(CHANNEL_DB.get_sync, cid) for cid in channel_ids]
     last_check = max((str(s.get("last_sync_at") or "") for s in syncs), default="")

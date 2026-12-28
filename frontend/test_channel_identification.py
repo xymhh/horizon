@@ -74,8 +74,12 @@ class Channels:
         if path == "/api/channel-messages":
             query = parse_qs(url.query)
             items = self.messages if query.get("tab") == ["unmatched"] else []
+            if query.get("status") and query.get("status") != ["needs_confirmation"]:
+                items = []
             return route.fulfill(json={"items": items, "total": len(items), "pages": len(items), "page": 1,
-                                       "counts": {"unmatched": len(self.messages), "matched": 1-len(self.messages)}})
+                                       "counts": {"unmatched": len(self.messages), "matched": 1-len(self.messages),
+                                                  "unmatched_needs_confirmation": len(self.messages),
+                                                  "unmatched_failed": 0, "unmatched_other": 0}})
         return route.fulfill(json={"/api/session": {"authenticated": True},
                                    "/api/channels": {"a": {"title": "样本频道"}}}.get(path, {}))
 
@@ -110,7 +114,7 @@ def test_36_progress_refresh(ui):
     ui.open()
     for _ in range(2):
         ui.visible(r"38\s*/\s*100")
-        for pattern in [r"(?:成功|已匹配)\D{0,4}25", r"待确认\D{0,4}10", r"失败\D{0,4}3", r"AI 等待\D{0,4}2", "TMDB 查询超时", "运行中|识别中|进行中"]:
+        for pattern in [r"自动匹配\D{0,4}25", r"待确认\D{0,4}10", r"失败\D{0,4}3", r"AI 等待\D{0,4}2", "TMDB 查询超时", "正在识别"]:
             ui.visible(pattern)
         if _ == 0:
             ui.page.reload()
@@ -124,14 +128,14 @@ def test_37_completion_and_retry(ui, outcome):
     ui.report = DONE if outcome == "completed" else {**RUNNING, "status": "failed", "queued": 0, "running": 0}
     ui.open()
     if outcome == "completed":
-        ui.visible("识别已完成（部分失败）")
-        for pattern in [r"(?:成功|已匹配)\D{0,4}87", r"待确认\D{0,4}10", r"失败\D{0,4}3"]:
+        ui.visible("本轮识别完成，3 条失败")
+        for pattern in [r"自动匹配\D{0,4}87", r"待确认\D{0,4}10", r"失败\D{0,4}3"]:
             ui.visible(pattern)
     else:
         ui.visible("TMDB 查询超时")
         assert "已完成" not in ui.page.locator("body").inner_text()
     ui.button("^重试失败项$").click()
-    ui.visible(r"识别已完成\s*·\s*3\s*/\s*3.*失败\s*0")
+    ui.visible(r"本轮识别完成.*失败\D{0,4}0")
     expect(ui.page.get_by_role("button", name="重试失败项")).to_have_count(0)
     assert ui.posts == [(JOB, {"retry_failed": True})]
 
@@ -181,7 +185,7 @@ def test_49_network_retry(ui, failure):
         ui.visible(r"38\s*/\s*100")
         ui.report = DONE
         ui.button("重试|刷新进度").click()
-        ui.visible(r"100\s*/\s*100")
+        ui.visible("本轮识别完成，3 条失败")
         assert not ui.posts
     else:
         ui.button("重试|识别未匹配").click()
@@ -194,10 +198,14 @@ def test_ai_cooldown_refreshes_without_resubmitting(ui):
                  'ai_usage': {'batch_size': 5, 'requests': 29, 'pending_titles': 12, 'remaining': 271,
                               'paused_reason': 'HTTP 429 限流暂停', 'retry_seconds': 58}}
     ui.open()
-    for pattern in ['识别等待中', 'AI 等待 62', '失败 0', '每批目标 5', '待处理标题 12', '29 / 300', '等待重试', '429', '58 秒']:
+    for pattern in ['识别等待中', 'AI 等待 62', '失败 0', '等待重试', '429', '58 秒']:
+        ui.visible(pattern)
+    # 调试指标默认折叠在详情里,展开后才可见。
+    ui.page.get_by_text("详情", exact=True).click()
+    for pattern in ['每批目标 5', '待处理标题 12', '29 / 300']:
         ui.visible(pattern)
     ui.report = {**DONE, 'ai_waiting': 0}
-    ui.visible('100 / 100', timeout=4000)
+    ui.visible('本轮识别完成，3 条失败', timeout=4000)
     assert not ui.posts
 
 

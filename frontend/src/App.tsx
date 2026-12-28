@@ -254,6 +254,7 @@ function App() {
   const [channelTotal, setChannelTotal] = useState(0);
   const [channelSync, setChannelSync] = useState<Row>({});
   const [channelTab, setChannelTab] = useState<ChannelTab>(INITIAL_ROUTE.channelTab);
+  const [unmatchedStatus, setUnmatchedStatus] = useState("all");
   const [channelCounts, setChannelCounts] = useState<Row>({});
   const [channelOverview, setChannelOverview] = useState<Row>({});
   const [channelQuery, setChannelQuery] = useState("");
@@ -362,7 +363,7 @@ function App() {
     if (!channelId) return;
     setChannelLoading(true);
     try {
-      const data = await api(`/channel-messages?channel_id=${encodeURIComponent(channelId)}&tab=${channelTab}&page=${page}&page_size=20&q=${encodeURIComponent(channelQuery.trim())}`);
+      const data = await api(`/channel-messages?channel_id=${encodeURIComponent(channelId)}&tab=${channelTab}&page=${page}&page_size=20&q=${encodeURIComponent(channelQuery.trim())}${channelTab === "unmatched" && unmatchedStatus !== "all" ? `&status=${unmatchedStatus}` : ""}`);
       setMatchedMessages(current => append ? [...current, ...(data.items || [])] : (data.items || []));
       setChannelPage(page);
       setChannelPages(Number(data.pages || 0)); setChannelTotal(Number(data.total || 0));
@@ -370,7 +371,7 @@ function App() {
       setChannelError("");
     } catch (e) { setChannelError((e as Error).message); }
     finally { setChannelLoading(false); }
-  }, [channelId, channelTab, channelQuery]);
+  }, [channelId, channelTab, channelQuery, unmatchedStatus]);
   const startIdentification = useCallback(async (payload: Row = {}) => {
     try {
       const result = await api("/channel-identification", { method: "POST", body: JSON.stringify(payload) });
@@ -739,17 +740,91 @@ function App() {
         <div className="channel-toolbar">
           <div className="channel-select-wrap"><button className="channel-select" aria-expanded={channelMenu} onClick={()=>setChannelMenu(x=>!x)}><Radio /><span>{channelId==="all"?"全部频道":channel ? channel.title || channelId : "选择频道"}</span><ChevronDown /></button>{channelMenu && <div className="channel-menu" role="listbox"><button role="option" aria-selected={channelId==="all"} onClick={()=>{setChannelId("all");setChannelMenu(false);}}><span className="channel-status" />全部频道<small>{countText(Object.values(channels).reduce((sum:number,info:Row)=>sum+Number(info.messages_total||0),0))} 条</small></button>{Object.entries(channels).map(([id,info])=><button key={id} role="option" aria-selected={id===channelId} onClick={()=>{setChannelId(id);setChannelMenu(false);}}><span className="channel-status" />{info.title || id}<small>{info.username ? `@${info.username} · ` : ""}{countText(info.messages_total)} 条</small></button>)}</div>}</div>
           <div className="search-wrap channel-search"><Search /><Input aria-label="搜索频道剧名" placeholder="搜索剧名或原标题…" value={channelQuery} onChange={e=>setChannelQuery(e.target.value)} /><button aria-label="清除搜索" onClick={()=>setChannelQuery("")}><X /></button></div>
-          {channelTab === "unmatched" && <Button disabled={["queued","running","waiting"].includes(String(identificationJob.status))} onClick={()=>void startIdentification({})}>识别未匹配</Button>}
         </div>
-        {channelTab === "unmatched" && <div className="channel-progress" aria-live="polite">
-          {identificationError ? <><span>{identificationError}</span><Button variant="outline" onClick={()=>void loadIdentification()}>重试</Button></> : <><span>{identificationJob.status === "waiting" ? "识别等待中" : identificationJob.status === "completed" ? (Number(identificationJob.failed||0)>0 ? "识别已完成（部分失败）" : "识别已完成") : identificationJob.status === "failed" ? "识别失败" : identificationJob.status === "paused" ? "识别已暂停" : ["queued","running"].includes(String(identificationJob.status)) ? "识别进行中" : "未匹配识别"} · {Number(identificationJob.completed||0)} / {Number(identificationJob.total||0)}　成功 {Number(identificationJob.matched||0)}　待确认 {Number(identificationJob.needs_confirmation||0)}　失败 {Number(identificationJob.failed||0)} · AI 等待 {Number(identificationJob.ai_waiting||0)}{identificationJob.last_error ? ` · ${identificationJob.last_error}` : ""}</span>
-          {(identificationJob.status === "failed" || (identificationJob.status === "completed" && Number(identificationJob.failed||0)>0)) && <Button variant="outline" onClick={()=>void startIdentification({retry_failed:true})}>重试失败项</Button>}
-          {identificationJob.status === "running" && <Button variant="outline" onClick={()=>void loadIdentification()}>刷新进度</Button>}</>}
-          {identificationJob.ai_usage && <div>每批目标 {Number(identificationJob.ai_usage.batch_size ?? 10)} · 上批 {Number(identificationJob.ai_usage.last_batch || 0)} · 请求中 {Number(identificationJob.ai_usage.active || 0)} · 待处理标题 {Number(identificationJob.ai_usage.pending_titles || 0)}</div>}
-          {identificationJob.ai_usage && <div>AI 今日请求 {Number(identificationJob.ai_usage.requests||0)} / {Number(identificationJob.ai_usage.budget??300)} · 识别剧数 {Number(identificationJob.ai_usage.identified_titles||0)} · 缓存命中 {Number(identificationJob.ai_usage.cache_hits||0)} · 预算剩余 {Number(identificationJob.ai_usage.remaining||0)}</div>}
-          {identificationJob.ai_usage?.paused_reason && <div>{identificationJob.ai_waiting > 0 && "等待重试 · "}{identificationJob.ai_usage.paused_reason}{identificationJob.ai_waiting > 0 && identificationJob.ai_usage.retry_seconds > 0 && ` · ${identificationJob.ai_usage.retry_seconds} 秒后重新检查`}</div>}
-        </div>}
+        {channelTab === "unmatched" && (() => {
+          const job = identificationJob;
+          const status = String(job.status || "idle");
+          const total = Number(job.total || 0);
+          const completed = Math.min(Number(job.completed || 0), total || Number(job.completed || 0));
+          const matched = Number(job.matched || 0);
+          const needs = Number(job.needs_confirmation || 0);
+          const failed = Number(job.failed || 0);
+          const filtered = Number(job.filtered || 0);
+          const other = Math.max(0, completed - matched - needs - failed - filtered);
+          const aiWaiting = Number(job.ai_waiting || 0);
+          const usage = job.ai_usage || {};
+          const active = ["queued", "running", "waiting"].includes(status);
+          const percent = total > 0 ? Math.min(100, Math.round(completed / total * 100)) : 0;
+          const stageText = status === "waiting" || aiWaiting > 0 ? "AI 抽取标题并核对候选" : String(job.stage || "").toLowerCase() === "ai" ? "AI 抽取标题并核对候选" : "规则清洗标题并向 TMDB 核对";
+          const lastError = String(job.last_error || "");
+          const failureHint = /TMDB/.test(lastError) && /HTTP|超时|失败/.test(lastError)
+            ? "TMDB 暂时连不上，不是剧名的问题，失败项可稍后重试。"
+            : lastError;
+          const title = identificationError ? "识别进度读取失败"
+            : status === "waiting" ? "识别等待中"
+            : active ? "正在识别未匹配消息"
+            : status === "completed" && failed > 0 ? `本轮识别完成，${failed.toLocaleString()} 条失败`
+            : status === "completed" ? "本轮识别完成"
+            : status === "failed" ? "本轮识别失败"
+            : status === "paused" ? "识别已暂停"
+            : "未匹配识别";
+          const subtitle = identificationError ? identificationError
+            : active ? `当前阶段：${stageText}${aiWaiting > 0 ? ` · AI 等待 ${aiWaiting.toLocaleString()} 条` : ""}${usage.paused_reason ? ` · 等待重试 · ${usage.paused_reason}${Number(usage.retry_seconds || 0) > 0 ? `，${Number(usage.retry_seconds)} 秒后重新检查` : ""}` : lastError ? ` · 最近错误：${lastError}` : ""}`
+            : status === "completed" && failed > 0 ? `${failureHint}${needs > 0 ? ` 待确认的 ${needs.toLocaleString()} 条需要选版本。` : ""}`
+            : status === "completed" ? (needs > 0 ? `待确认的 ${needs.toLocaleString()} 条需要选版本，其余已处理完。` : "这一轮没有留下需要你处理的消息。")
+            : status === "failed" ? (failureHint || "识别没有跑完，可以重试失败项，或重新识别。")
+            : status === "paused" ? (lastError || "TMDB 自动匹配已暂停，在设置里开启后可继续。")
+            : "把频道里没对上 TMDB 的消息逐条识别，结果分自动匹配、待确认和失败三类。";
+          const budget = Number(usage.budget ?? 300);
+          const remaining = Number(usage.remaining ?? budget);
+          const lowBudget = job.ai_usage && budget > 0 && remaining <= budget * 0.2;
+          const stats: [string, number, string, (() => void) | null][] = [
+            ["自动匹配", matched, "本轮 · 点此查看", () => setChannelTab("matched")],
+            ["待确认", needs, "本轮 · 点此筛选", () => setUnmatchedStatus("needs_confirmation")],
+            ["失败", failed, "本轮 · 点此筛选", () => setUnmatchedStatus("failed")],
+          ];
+          if (filtered > 0) stats.push(["已过滤", filtered, "非影视内容", null]);
+          if (other > 0) stats.push(["未识别", other, "没找到候选", () => setUnmatchedStatus("other")]);
+          return <section className="ident-card" aria-live="polite" aria-label="未匹配识别状态">
+            <div className="ident-head">
+              <div className="ident-copy">
+                <div className="ident-title"><span className={`ident-dot${active ? " run" : failed > 0 && !active ? " warn" : ""}`} />{title}</div>
+                <p className="ident-sub">{subtitle}{lowBudget ? ` AI 今日额度剩余 ${remaining.toLocaleString()} 次。` : ""}</p>
+              </div>
+              <div className="ident-actions">
+                {identificationError ? <>
+                  <Button variant="outline" onClick={() => void loadIdentification()}>刷新进度</Button>
+                  <Button onClick={() => void startIdentification({})}>识别未匹配</Button>
+                </> : active ? <Button variant="outline" onClick={() => void loadIdentification()}>刷新进度</Button> : <>
+                  {needs > 0 && <Button onClick={() => setUnmatchedStatus("needs_confirmation")}>查看待确认</Button>}
+                  {failed > 0 && <Button variant="outline" onClick={() => void startIdentification({ retry_failed: true })}>重试失败项</Button>}
+                  <Button variant={needs > 0 || failed > 0 ? "outline" : "default"} onClick={() => void startIdentification({})}>{total > 0 ? "再次识别" : "识别未匹配"}</Button>
+                </>}
+              </div>
+            </div>
+            {active && total > 0 && <>
+              <div className="ident-bar" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${percent}%` }} /></div>
+              <div className="ident-meta"><span>已处理 {completed.toLocaleString()} / {total.toLocaleString()} 条（{percent}%）</span><span>自动匹配 {matched.toLocaleString()} · 待确认 {needs.toLocaleString()} · 失败 {failed.toLocaleString()}</span></div>
+            </>}
+            {!active && total > 0 && <div className="ident-stats">
+              {stats.map(([label, value, hint, onClick]) => onClick
+                ? <button type="button" className="ident-stat" key={label} onClick={onClick}><span>{label}</span><b>{value.toLocaleString()}</b><small>{hint}</small></button>
+                : <div className="ident-stat" key={label}><span>{label}</span><b>{value.toLocaleString()}</b><small>{hint}</small></div>)}
+            </div>}
+            <details className="ident-details">
+              <summary>详情</summary>
+              <div>本轮共 {total.toLocaleString()} 条 · 已处理 {completed.toLocaleString()} 条 · AI 等待 {aiWaiting.toLocaleString()} 条</div>
+              {job.ai_usage && <div>每批目标 {Number(usage.batch_size ?? 10)} · 上批 {Number(usage.last_batch || 0)} · 请求中 {Number(usage.active || 0)} · 待处理标题 {Number(usage.pending_titles || 0)}</div>}
+              {job.ai_usage && <div>AI 今日请求 {Number(usage.requests || 0)} / {budget} · 识别剧数 {Number(usage.identified_titles || 0)} · 缓存命中 {Number(usage.cache_hits || 0).toLocaleString()} · 预算剩余 {remaining.toLocaleString()}</div>}
+              {lastError && <div>最近错误：{lastError}</div>}
+              {usage.paused_reason && <div>{aiWaiting > 0 ? "等待重试 · " : ""}{usage.paused_reason}{aiWaiting > 0 && Number(usage.retry_seconds || 0) > 0 ? ` · ${Number(usage.retry_seconds)} 秒后重新检查` : ""}</div>}
+            </details>
+          </section>;
+        })()}
         <div className="channel-tabs" role="tablist" aria-label="频道消息筛选">{([["matched","已匹配"],["transferable","可转存"],["processed","已处理"],["unmatched","未匹配"]] as [typeof channelTab,string][]).map(([id,label])=><button type="button" role="tab" aria-selected={channelTab===id} className={channelTab===id?"active":""} key={id} onClick={()=>setChannelTab(id)}>{label}<b>{countText(channelCounts[id])}</b></button>)}</div>
+        {channelTab === "unmatched" && <div className="unmatched-filter" role="group" aria-label="未匹配状态筛选">
+          {([["all", "全部", channelCounts.unmatched], ["needs_confirmation", "待确认", channelCounts.unmatched_needs_confirmation], ["failed", "失败", channelCounts.unmatched_failed], ["other", "未识别", channelCounts.unmatched_other]] as [string, string, unknown][]).map(([id, label, count]) => <button type="button" key={id} aria-pressed={unmatchedStatus === id} className={unmatchedStatus === id ? "active" : ""} onClick={() => setUnmatchedStatus(id)}>{label}<b>{countText(count)}</b></button>)}
+        </div>}
         {channelError && <InlineMessage text={channelError} retry={()=>void loadChannelMessages(1)} />}
         {channelSync.last_error && <div className="channel-progress">{channelSync.last_error}</div>}
         {visibleMessages.length ? <div className="message-list">{visibleMessages.map((item:Row)=>{const key=`${item.channel_id}:${item.message_id||item.id}`;const subscribed=!!item.subscribed||isSubscribed(item);const badge=channelProcessBadge(item,subscribed,transferStates[key]);const open=()=>{setMessage(item);setMessageSearch("");setRematchResults([]);setBindTmdbId("");};return <div className={`message-row ${item.match_status === "needs_confirmation" ? "needs-confirmation" : ""}`} key={key} role="button" tabIndex={0} onClick={open} onKeyDown={e=>{if(e.key==="Enter")open();}}>

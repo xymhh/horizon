@@ -36,10 +36,27 @@ class ChannelDatabaseTests(unittest.TestCase):
             fanren = [i for i in matched["items"] if i["tmdb_id"] == 106449]
             self.assertEqual(len(fanren), 2)
             self.assertTrue(all(i["subscribed"] and i["task_state"] == "" for i in fanren))
-            self.assertEqual(matched["counts"], {"matched": 3, "transferable": 1, "processed": 0, "unmatched": 1})
+            self.assertEqual(matched["counts"], {"matched": 3, "transferable": 1, "processed": 0, "unmatched": 1,
+                                                 "unmatched_needs_confirmation": 0, "unmatched_failed": 0, "unmatched_other": 1})
             self.assertEqual(matched["today"]["unmatched"], 1)
             self.assertEqual(db.list_channel_page(["a", "b"], "transferable", subscribed_ids={106449})["total"], 1)
             self.assertEqual(db.list_channel_page(["a", "b"], "unmatched")["total"], 1)
+
+    def test_unmatched_status_filter_and_job_completed_cap(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = ChannelDatabase(Path(folder) / "messages.db")
+            base = {"date": "2026-12-25T00:00:00+00:00", "text": "", "link_type": "quark"}
+            db.upsert_message("a", {**base, "id": 1, "title": "待确认剧", "link": "https://pan.quark.cn/s/1", "match_status": "needs_confirmation"})
+            db.upsert_message("a", {**base, "id": 2, "title": "失败剧", "link": "https://pan.quark.cn/s/2", "match_status": "failed"})
+            db.upsert_message("a", {**base, "id": 3, "title": "没候选剧", "link": "https://pan.quark.cn/s/3", "match_status": "unmatched"})
+            page = db.list_channel_page(["a"], "unmatched", status="needs_confirmation")
+            self.assertEqual(page["total"], 1)
+            self.assertEqual([item["message_id"] for item in page["items"]], [1])
+            self.assertEqual(page["counts"]["unmatched_failed"], 1)
+            self.assertEqual(page["counts"]["unmatched_other"], 1)
+            self.assertEqual(db.list_channel_page(["a"], "unmatched", status="bogus")["total"], 3)
+            db.save_identification_job({"job_id": "j", "status": "completed", "total": 10, "completed": 11})
+            self.assertEqual(db.get_identification_job()["completed"], 10)
 
     def test_invalid_link_is_not_listed_after_delete(self):
         with tempfile.TemporaryDirectory() as folder:

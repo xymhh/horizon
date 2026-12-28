@@ -30,5 +30,5 @@ def test_completed_mixed_result_exposes_retry_failed_items(ui):
     ui.visible(r"失败\D{0,4}1")
     retry = ui.button("重试失败项")
     retry.click()
-    expect(ui.page.locator("body")).to_contain_text(re.compile("识别已完成（部分失败）"))
+    expect(ui.page.locator("body")).to_contain_text(re.compile("本轮识别完成，1 条失败"))
     assert ui.posts == [(JOB, {"retry_failed": True})]
