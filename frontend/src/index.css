@@ -609,3 +609,23 @@ button.ident-stat:hover{border-color:#343c49}
 .ai-advanced .setting-grid{margin-top:12px}
 .channel-row-chevron{width:16px;height:16px;color:var(--muted);flex:none}
 .channel-login-main:hover .channel-row-chevron{color:var(--gold)}
+
+/* 设置页统一布局：八组同规格 */
+.settings-overview,.settings-nav,.settings-panel .settings-section{border-radius:14px}
+.settings-panel .settings-section{height:auto}
+.settings-section>header{padding:18px 20px 0;align-items:baseline}
+.settings-section>header>span{font-size:11px;min-width:18px}
+.settings-section h2{font-size:15px}
+.settings-section header p{font-size:12px;line-height:1.5}
+.settings-panel .settings-body{padding:16px 20px 20px;gap:16px}
+.setting-label{gap:7px;font-size:13px}
+.setting-label input,.setting-label textarea{min-height:44px;border-radius:10px}
+.setting-grid{gap:12px}
+.setting-line,.status-line{min-height:44px}
+.channel-login-row{padding:13px 14px;border-radius:12px}
+.inline-actions button{min-height:40px}
+.settings-save{position:static;box-shadow:none}
+@media(max-width:760px){
+  .settings-section>header{padding:15px 15px 0}
+  .settings-panel .settings-body{padding:14px 15px 16px}
+}
