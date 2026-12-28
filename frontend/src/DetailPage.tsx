@@ -31,6 +31,16 @@ function pointsOf(resource: Row): number | null {
   const n = Number(raw);
   return Number.isFinite(n) ? Math.max(0, n) : null;
 }
+function providerOf(resource: Row): "115" | "夸克" {
+  const provider = String(resource.provider || "").trim();
+  if (provider === "夸克" || provider === "115") return provider;
+  const pan = String(resource.pan_type || "").trim();
+  if (["quark", "夸克", "夸克网盘"].includes(pan)) return "夸克";
+  const url = String(resource.share_url || resource.link || "");
+  if (url.includes("pan.quark.cn/s/")) return "夸克";
+  if (resourceChannel(resource) === "Telegram" && resource.link_type === "quark") return "夸克";
+  return "115";
+}
 function isFree(resource: Row) {
   const points = pointsOf(resource);
   return points === null || points === 0 || !!resource.unlocked;
@@ -97,6 +107,7 @@ export default function DetailPage(props: DetailPageProps) {
   const { detail, missing, resources, subscribed } = props;
   const [channelFilter, setChannelFilter] = useState<"全部" | Channel>("全部");
   const [costFilter, setCostFilter] = useState<"全部" | "免费" | "需积分">("全部");
+  const [panFilter, setPanFilter] = useState<"全部网盘" | "115" | "夸克">("全部网盘");
   const [visibleCount, setVisibleCount] = useState(10);
 
   const isTv = detail.media_type === "tv";
@@ -128,7 +139,9 @@ export default function DetailPage(props: DetailPageProps) {
   }), [resources]);
   const visibleResources = resources.filter(r =>
     (channelFilter === "全部" || resourceChannel(r) === channelFilter) &&
+    (panFilter === "全部网盘" || providerOf(r) === panFilter) &&
     (costFilter === "全部" || (costFilter === "免费" ? isFree(r) : !isFree(r))));
+  const pan115Total = resources.filter(r => providerOf(r) === "115").length;
   const freeTotal = resources.filter(isFree).length;
 
   const cast: Row[] = Array.isArray(detail.cast) ? detail.cast : [];
@@ -317,6 +330,12 @@ export default function DetailPage(props: DetailPageProps) {
             </button>;
           })}
         </div>
+        <div className="d-chips d-chips-cost" role="tablist" aria-label="网盘类型">
+          {([["全部网盘", resources.length], ["115", pan115Total], ["夸克", resources.length - pan115Total]] as const).map(([name, count]) =>
+            <button type="button" role="tab" key={name} aria-selected={panFilter === name}
+              className={panFilter === name ? "on" : ""}
+              onClick={() => { setPanFilter(name); setVisibleCount(10); }}>{name} {count}</button>)}
+        </div>
         <div className="d-chips d-chips-cost" role="tablist" aria-label="资源成本">
           {(["全部", "免费", "需积分"] as const).map(name =>
             <button type="button" role="tab" key={name} aria-selected={costFilter === name}
@@ -354,7 +373,7 @@ export default function DetailPage(props: DetailPageProps) {
               ...(subtitle ? [[subtitle, Globe] as [string, any]] : []),
               ...tagList(resource.source_tags).map(t => [t, CircleDot] as [string, any]),
               ...(sizeText(resource.size) ? [[sizeText(resource.size), HardDrive] as [string, any]] : []),
-              ["115 分享", Layers],
+              [`${providerOf(resource)} 分享`, Layers],
               ...(resource.episode_range && resource.episode_range !== "未识别" ? [[String(resource.episode_range), FileVideo] as [string, any]] : []),
             ] : [];
             return <article className="d-res-row" key={`${channel}-${resource.channel_id || ""}-${resource.message_id || resource.id || index}`}>
