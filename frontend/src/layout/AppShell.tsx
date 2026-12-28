@@ -49,7 +49,7 @@ export function AppShell({ screen, detailOpen, sub, onNavigate, onRefresh, onLog
   return (
     <div className="horizon-shell">
       <SidebarProvider>
-        <AppSidebar screen={screen} detailOpen={detailOpen} sub={sub}
+        <AppSidebar screen={screen} detailOpen={detailOpen}
           onNavigate={onNavigate} onRefresh={onRefresh} onLogout={onLogout} />
         <SidebarInset>
           <header className="flex h-16 shrink-0 items-center gap-2 border-b border-border/60 px-4">
