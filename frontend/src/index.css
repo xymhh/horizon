@@ -511,6 +511,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .channel-toolbar .channel-select>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .channel-toolbar .channel-search{margin-bottom:12px}
 .channel-screen .channel-tabs{position:sticky;top:78px;z-index:15}
+/* 频道切换下拉必须压过吸顶选项卡（z15），否则移动端展开时被选项卡遮挡 */
+.channel-screen .channel-select-wrap{position:relative;z-index:30}
 .message-list{border-top:1px solid var(--line)}
 .message-row{display:flex;align-items:stretch;gap:12px;min-height:0;padding:10px 2px}
 .message-poster{width:62px;height:93px;aspect-ratio:2/3;flex:none;border-radius:7px}
