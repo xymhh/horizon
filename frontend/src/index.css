@@ -590,7 +590,8 @@ button.ident-stat:hover{border-color:#343c49}
   .bottom-nav button svg{width:19px;height:19px}
   .bottom-nav button span{font-size:14px}
   .bottom-nav button.active{background:#2a2312;color:var(--gold)}
-  .main-content{width:min(100%,1240px);padding:28px 40px 40px}
+  .main-content{width:min(100%,1440px);padding:28px 40px 40px}
+  .channel-screen,.settings-screen{max-width:none;margin:0}
   .channel-screen .channel-tabs{top:12px}
 }
 
