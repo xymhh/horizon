@@ -119,6 +119,7 @@ export default function DetailPage(props: DetailPageProps) {
   const [panFilter, setPanFilter] = useState<"全部网盘" | "115" | "夸克">("全部网盘");
   const [visibleCount, setVisibleCount] = useState(10);
   const [seasonTab, setSeasonTab] = useState<number | null>(null);
+  const [epsExpanded, setEpsExpanded] = useState(false);
 
   const isTv = detail.media_type === "tv";
   const genres: string[] = (Array.isArray(detail.genres) ? detail.genres : [])
@@ -418,24 +419,29 @@ export default function DetailPage(props: DetailPageProps) {
                   return <button type="button" role="tab" key={season}
                     aria-selected={season === active.season}
                     className={season === active.season ? "on" : ""}
-                    onClick={() => setSeasonTab(season)}>
+                    onClick={() => { setSeasonTab(season); setEpsExpanded(false); }}>
                     第 {season} 季{missCount > 0 && <span>缺{missCount}</span>}
                   </button>;
                 })}
               </div>}
               <div className="d-ep-grid">
-                {Array.from({ length: active.count }, (_, i) => i + 1).map(ep =>
+                {Array.from({ length: active.count }, (_, i) => active.count - i)
+                  .slice(0, epsExpanded ? active.count : 12).map(ep =>
                   <span key={ep} className={`d-ep${present.has(ep) ? " have" : miss.has(ep) ? " miss" : ""}`}>
                     {epLabel(active.season, ep, multiSeason)}
                   </span>)}
               </div>
+              {active.count > 12 && <button type="button" className="d-ep-more"
+                aria-expanded={epsExpanded} onClick={() => setEpsExpanded(v => !v)}>
+                {epsExpanded ? "收起" : `展开全部 ${active.count} 集`}
+              </button>}
             </>;
           })()}
         </> : <>
           <p className="d-note">集数多，下面只列待补的 {missingCount} 集。</p>
           {missingCount > 0
             ? <div className="d-ep-grid">
-                {missingList.slice(0, 48).map(m =>
+                {[...missingList].sort((a, b) => b.season - a.season || b.episode - a.episode).slice(0, 48).map(m =>
                   <span className="d-ep miss" key={`${m.season}-${m.episode}`}>{epLabel(m.season, m.episode, multiSeason)}</span>)}
                 {missingCount > 48 && <span className="d-ep">余 {missingCount - 48} 集</span>}
               </div>
