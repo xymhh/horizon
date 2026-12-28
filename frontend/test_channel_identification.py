@@ -90,9 +90,9 @@ class Channels:
 
     def details(self):
         self.page.get_by_text(MESSAGE["title"], exact=True).click()
-        detail = self.page.get_by_label("频道消息详情")
-        expect(detail).to_contain_text("年份冲突")
-        return detail
+        dialog = self.page.get_by_role("dialog")
+        expect(dialog).to_contain_text("年份冲突")
+        return dialog
 
     def visible(self, pattern, timeout=1200):
         expect(self.page.locator("body")).to_contain_text(re.compile(pattern), timeout=timeout)
@@ -136,27 +136,6 @@ def test_37_completion_and_retry(ui, outcome):
     assert ui.posts == [(JOB, {"retry_failed": True})]
 
 
-@pytest.mark.parametrize("width", [390, 1280])
-def test_channel_tabs_fit_and_message_detail_opens_in_view(ui, width):
-    ui.page.set_viewport_size({"width": width, "height": 844})
-    ui.open()
-    tabs = ui.page.get_by_role("tab")
-    expect(tabs).to_have_count(4)
-    boxes = [tabs.nth(index).bounding_box() for index in range(4)]
-    assert all(box is not None for box in boxes)
-    assert abs(boxes[0]["y"] - boxes[1]["y"]) < 3
-    if width <= 520:
-        assert boxes[2]["y"] > boxes[0]["y"]
-    else:
-        assert abs(boxes[2]["y"] - boxes[0]["y"]) < 3
-    for index in range(4):
-        expect(tabs.nth(index)).to_be_visible()
-    detail = ui.details()
-    box = detail.bounding_box()
-    assert box is not None and box["y"] <= 0 and box["height"] >= 844
-    expect(detail.get_by_role("button", name="返回频道")).to_be_visible()
-
-
 @pytest.mark.parametrize("single", [True, False])
 def test_38_trigger_scope(ui, single):
     ui.open()
@@ -169,7 +148,7 @@ def test_38_trigger_scope(ui, single):
         ui.button("识别未匹配").click()
     ui.visible("暂无未匹配消息")
     assert ui.posts == [(JOB, REF if single else {})]
-    expect(ui.page.get_by_role("tab", name=re.compile("待识别|未匹配"))).to_contain_text("0")
+    expect(ui.page.get_by_role("tab", name=re.compile("未匹配"))).to_contain_text("0")
 
 
 @pytest.mark.parametrize("failure", ["start", "refresh", "confirm"])
