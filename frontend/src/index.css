@@ -726,10 +726,12 @@ button.ident-stat:hover{border-color:#343c49}
   .message-row{grid-template-columns:minmax(0,1fr) 86px;gap:8px;padding:10px}.message-card-main{grid-template-columns:46px minmax(0,1fr);gap:8px}
   .message-poster{width:46px;height:64px}.message-side{gap:5px}.message-open-action{min-height:32px;padding-inline:4px;font-size:10px}
   .d-detail-layout{grid-template-columns:minmax(0,1fr);gap:10px}
-  .d-detail-sidebar{order:1;display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
-  .d-primary-column{order:2;gap:10px}
-  .d-detail-sidebar .d-status{position:static}
-  .d-detail-sidebar .d-status{padding:13px}
-  .d-detail-sidebar .d-ep-grid{max-height:118px;overflow:auto}
+  /* 移动端顺序：入库/缺集状态最先，其次简介与渠道资源，更多信息最后。
+     sidebar 用 display:contents 让状态卡与信息卡能分别排序。 */
+  .d-detail-sidebar{display:contents}
+  .d-detail-sidebar .d-status{order:1;grid-area:auto;grid-column:1/-1;position:static;padding:13px}
+  .d-primary-column{order:2;grid-column:1/-1;gap:10px}
+  .d-detail-sidebar .d-info-card{order:3;grid-area:auto;grid-column:1/-1}
+  .d-detail-sidebar .d-ep-grid{max-height:none;overflow:visible}
 }
 @media(max-width:390px){.message-row{grid-template-columns:minmax(0,1fr) 78px;gap:7px;padding:9px}.message-card-main{grid-template-columns:40px minmax(0,1fr);gap:7px}.message-poster{width:40px;height:58px}.message-side .process-badge{font-size:9px;padding-inline:5px}.message-open-action{font-size:9px}.d-detail-layout{gap:8px}}
