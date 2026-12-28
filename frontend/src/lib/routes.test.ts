@@ -21,6 +21,9 @@ describe("route parsing", () => {
   it("accepts only valid movie and TV detail routes", () => {
     expect(parseRoute("#/detail/tv/800123").detail).toEqual({ mediaType: "tv", tmdbId: 800123 });
     expect(parseRoute("#/detail/movie/0").detail).toBeNull();
+    expect(parseRoute("#/detail/movie/1.5")).toEqual(base);
+    expect(parseRoute("#/detail/movie/1e309")).toEqual(base);
+    expect(parseRoute("#/detail/movie/not-a-number")).toEqual(base);
     expect(parseRoute("#/detail/person/20").detail).toBeNull();
   });
 

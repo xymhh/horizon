@@ -18,8 +18,9 @@ const CHANNEL_TABS: ChannelTab[] = ["matched", "transferable", "processed", "unm
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   const route: Route = { screen: "explore", exploreTab: "movie", taskGroup: "download", channelTab: "matched", detail: null };
-  if (parts[0] === "detail" && (parts[1] === "movie" || parts[1] === "tv") && Number(parts[2]) > 0) {
-    route.detail = { mediaType: parts[1], tmdbId: Number(parts[2]) };
+  const tmdbId = Number(parts[2]);
+  if (parts[0] === "detail" && (parts[1] === "movie" || parts[1] === "tv") && Number.isInteger(tmdbId) && tmdbId > 0) {
+    route.detail = { mediaType: parts[1], tmdbId };
     return route;
   }
   if (SCREENS.includes(parts[0] as Screen)) route.screen = parts[0] as Screen;
