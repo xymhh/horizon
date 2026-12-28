@@ -1299,6 +1299,11 @@ async def enqueue_episode_share(
     # waiting in the five-minute comparison window for the same tmdb/season/episode.
     largest: dict[tuple[int, int], dict[str, Any]] = {}
     for file in resolved_files:
+        # .zip packs are filtered out entirely (Howard 2026-12-29): they
+        # pile up gigabytes and fail at naming when the video inside is
+        # disguised; a share with only zips creates no tasks.
+        if str(file.get("name") or "").lower().endswith(".zip"):
+            continue
         season, episode = parse_resolved_episode_file(file, season_hint)
         if episode <= 0:
             continue

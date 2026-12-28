@@ -992,6 +992,29 @@ class TransferPolicyTests(unittest.TestCase):
             finally:
                 main.CHANNEL_DB=old_db
 
+    def test_zip_files_are_filtered_out(self):
+        import asyncio
+        import backend.main as main
+        from backend.channel_db import ChannelDatabase
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            old_db=main.CHANNEL_DB
+            main.CHANNEL_DB=ChannelDatabase(Path(folder)/"tasks.sqlite")
+            files=[{"name":"S01E01.zip","size":100,"req":{"url":"https://file/zip"}},
+                   {"name":"S01E02.mkv","size":100,"req":{"url":"https://file/2"}}]
+            try:
+                with patch.object(main,"get_emby_missing_data",AsyncMock(return_value={
+                        "configured":True,"matched":True,
+                        "missing":[{"season":1,"episode":1},{"season":1,"episode":2}],
+                        "present":[]})), \
+                     patch.object(main,"get_settings_data",AsyncMock(return_value={"max_downloads":5})), \
+                     patch.object(main,"submit_gopeed_resolved_file",AsyncMock(return_value="gopeed-2")), \
+                     patch.object(main.shutil,"disk_usage",return_value=type("Usage",(),{"free":100*1024**3})()):
+                    result=asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share",title="剧集",tmdb_id=77,year="2024",channel_id="-1",message_id=1,source="auto",resolved_files=files,emby_present=set()))
+                self.assertEqual(result["created_episodes"],[{"season":1,"episode":2}])
+            finally:
+                main.CHANNEL_DB=old_db
+
     def test_manual_transfer_skips_compare_window_and_starts_now(self):
         import asyncio
         import backend.main as main
