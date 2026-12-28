@@ -742,3 +742,23 @@ button.ident-stat:hover{border-color:#343c49}
   .d-detail-sidebar .d-ep-grid{max-height:none;overflow:visible}
 }
 @media(max-width:390px){.message-row{grid-template-columns:minmax(0,1fr) 78px;gap:7px;padding:9px}.message-card-main{grid-template-columns:40px minmax(0,1fr);gap:7px}.message-poster{width:40px;height:58px}.message-side .process-badge{font-size:9px;padding-inline:5px}.message-open-action{font-size:9px}.d-detail-layout{gap:8px}}
+
+/* 频道消息详情页（原弹窗改整页） */
+.channel-detail-page{max-width:860px;margin:0 auto}
+.channel-detail-back{position:static;margin-bottom:12px}
+.channel-detail-hero{display:flex;gap:16px;padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--panel)}
+.channel-detail-art{flex:none;width:104px;aspect-ratio:2/3;border-radius:11px;overflow:hidden;background:var(--panel-raised);display:grid;place-items:center;color:var(--muted)}
+.channel-detail-art img{width:100%;height:100%;object-fit:cover}
+.channel-detail-copy{min-width:0;display:flex;flex-direction:column;justify-content:center}
+.channel-detail-copy h2{margin:0;font-size:22px;line-height:1.3;overflow-wrap:anywhere}
+.channel-detail-raw{margin:6px 0 0;color:var(--muted);font-size:12.5px;line-height:1.6;overflow-wrap:anywhere}
+.channel-detail-copy .message-time{margin:8px 0 0;font-size:12px;line-height:1.6}
+.channel-detail-body{margin-top:14px;padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--panel)}
+.channel-detail-body .message-body{margin:0 0 16px;color:#c6cdd8;font-size:13px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:760px){
+  .channel-detail-hero{gap:12px;padding:13px}
+  .channel-detail-art{width:82px}
+  .channel-detail-copy h2{font-size:18px}
+  .channel-detail-body{padding:13px}
+}
+.channel-detail-body .share-link{display:inline-flex;margin-top:14px}
