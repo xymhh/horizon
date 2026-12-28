@@ -57,7 +57,7 @@ PHASE1_STATE_FILE = Path(os.getenv("PHASE1_STATE_FILE", "/secrets/phase1_state.j
 CHANNEL_DB_FILE = Path(os.getenv("CHANNEL_DB_FILE", "/secrets/channel_messages.db"))
 CHANNEL_DB = ChannelDatabase(CHANNEL_DB_FILE)
 APP_REVISION = os.getenv("HORIZON_GIT_SHA", "unknown")
-WORKERS = {key: Operation() for key in ("media", "channels", "ttd")}
+WORKERS = {key: Operation() for key in ("media", "download_scheduler", "channels", "ttd")}
 DEPENDENCIES = {key: Operation() for key in ("gopeed_tasks", "cd2_uploads", "115_uploads")}
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -768,6 +768,7 @@ _EPISODE_START_LOCK = asyncio.Lock()
 # auto worker) for the same share must not start a competing Gopeed resolve.
 _TRANSFER_INFLIGHT: set[str] = set()
 _TASK_WORKER: asyncio.Task | None = None
+_DOWNLOAD_SCHEDULER_WORKER: asyncio.Task | None = None
 EPISODE_COMPARE_WINDOW_SECONDS = 300
 _CN_NUMERALS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 _SEASON_TOKEN = r"(?:\d{1,2}|[一二两三四五六七八九十]{1,3})"
@@ -2066,9 +2067,36 @@ async def media_task_worker() -> None:
         await asyncio.sleep(5)
 
 
+async def download_scheduler_cycle() -> int:
+    """Release due downloads independently of upload progress sync.
+
+    sync_media_transfer_tasks() gathers upload steps that copy whole files
+    into the CloudNAS mount; that copy can legitimately take minutes. When
+    download release lived only inside that loop, a long copy also froze
+    the five-minute compare pool and every queued download behind it, with
+    no error anywhere. This cycle only reconciles Gopeed submissions and
+    starts due downloads, so its longest step is a timed Gopeed request.
+    _EPISODE_START_LOCK keeps it from racing the sync loop's own call.
+    """
+    await reconcile_pending_submissions()
+    return await start_pending_episode_downloads()
+
+
+async def download_scheduler_worker() -> None:
+    while True:
+        try:
+            with WORKERS["download_scheduler"].measure():
+                await download_scheduler_cycle()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logging.exception("视界下载调度失败 (%s)", type(exc).__name__)
+        await asyncio.sleep(5)
+
+
 @app.on_event("startup")
 async def start_media_task_worker() -> None:
-    global _TASK_WORKER, _CHANNEL_AUTO_WORKER, _TTD_SYNC_WORKER
+    global _TASK_WORKER, _DOWNLOAD_SCHEDULER_WORKER, _CHANNEL_AUTO_WORKER, _TTD_SYNC_WORKER
     if _TTD_SYNC_WORKER is None or _TTD_SYNC_WORKER.done():
         _TTD_SYNC_WORKER = asyncio.create_task(ttd_sync_worker())
     wake_ai_queue()
@@ -2086,6 +2114,8 @@ async def start_media_task_worker() -> None:
             logging.warning("复制视界 Telegram session 失败: %s", type(exc).__name__)
     if _TASK_WORKER is None or _TASK_WORKER.done():
         _TASK_WORKER = asyncio.create_task(media_task_worker())
+    if _DOWNLOAD_SCHEDULER_WORKER is None or _DOWNLOAD_SCHEDULER_WORKER.done():
+        _DOWNLOAD_SCHEDULER_WORKER = asyncio.create_task(download_scheduler_worker())
     if _CHANNEL_AUTO_WORKER is None or _CHANNEL_AUTO_WORKER.done():
         _CHANNEL_AUTO_WORKER = asyncio.create_task(channel_auto_transfer_worker())
     # hdhaven 浏览器不预热：免费版只有 1 个并发会话，常驻预热会堵死登录；
@@ -2094,8 +2124,8 @@ async def start_media_task_worker() -> None:
 
 @app.on_event("shutdown")
 async def stop_media_task_worker() -> None:
-    global _TASK_WORKER, _CHANNEL_AUTO_WORKER, _TTD_SYNC_WORKER
-    workers = [task for task in (_TASK_WORKER, _CHANNEL_AUTO_WORKER, _TTD_SYNC_WORKER) if task]
+    global _TASK_WORKER, _DOWNLOAD_SCHEDULER_WORKER, _CHANNEL_AUTO_WORKER, _TTD_SYNC_WORKER
+    workers = [task for task in (_TASK_WORKER, _DOWNLOAD_SCHEDULER_WORKER, _CHANNEL_AUTO_WORKER, _TTD_SYNC_WORKER) if task]
     if _recognizer and _recognizer.worker and not _recognizer.worker.done():
         workers.append(_recognizer.worker)
     if _unmatched_tmdb_task and not _unmatched_tmdb_task.done():
@@ -2103,7 +2133,7 @@ async def stop_media_task_worker() -> None:
     for task in workers:
         task.cancel()
     await asyncio.gather(*workers, return_exceptions=True)
-    _TASK_WORKER = _CHANNEL_AUTO_WORKER = _TTD_SYNC_WORKER = None
+    _TASK_WORKER = _DOWNLOAD_SCHEDULER_WORKER = _CHANNEL_AUTO_WORKER = _TTD_SYNC_WORKER = None
 
 
 @app.get("/api/media-tasks")
@@ -2644,7 +2674,35 @@ async def get_channels_data() -> dict[str, dict[str, Any]]:
 TASK_CENTER_STATUS_LABELS = {
     "downloading": "下载中", "pending_download": "排队中", "ready": "排队下载", "wait": "排队下载", "pause": "已暂停",
     "uploading": "上传中", "pending_upload": "排队上传", "failed": "失败", "error": "失败",
+    "pending_reconciliation": "提交对账中",
 }
+
+
+def task_wait_info(item: dict[str, Any]) -> dict[str, str]:
+    """Why a queued task has not started, in words the task page can show.
+
+    An auto transfer first sits in the compare pool for five minutes so a
+    better version of the same episode can still win. That wait used to be
+    indistinguishable from a stuck scheduler: same 排队中 label, same
+    等待下载槽位 caption, no start time. Name the stage and the moment it
+    becomes due so a normal wait never reads as a hang again.
+    """
+    status = str(item.get("status") or "")
+    stage = str(item.get("stage") or "")
+    if status == "pending_download" and stage == "compare":
+        created = parse_task_time(item.get("created_at"))
+        wait_until = ""
+        if created:
+            try:
+                wait_until = (datetime.fromisoformat(created) + timedelta(seconds=EPISODE_COMPARE_WINDOW_SECONDS)).isoformat()
+            except (TypeError, ValueError, OverflowError):
+                wait_until = ""
+        return {"status_label": "待比较", "wait_reason": "同集多版本比较中", "wait_until": wait_until}
+    if status == "pending_reconciliation":
+        return {"status_label": "提交对账中", "wait_reason": "已提交 Gopeed，等待对账确认", "wait_until": ""}
+    if status == "pending_download":
+        return {"status_label": "排队中", "wait_reason": "等待下载槽位", "wait_until": ""}
+    return {"status_label": TASK_CENTER_STATUS_LABELS.get(status, status), "wait_reason": "", "wait_until": ""}
 
 
 def task_center_group(item: dict[str, Any]) -> str:
@@ -2653,7 +2711,7 @@ def task_center_group(item: dict[str, Any]) -> str:
         return "failed"
     if status in {"uploading", "pending_upload"} or item.get("_kind") == "upload":
         return "upload"
-    if status in {"downloading", "pending_download", "ready", "wait", "pause", "paused", "running"}:
+    if status in {"downloading", "pending_download", "pending_reconciliation", "ready", "wait", "pause", "paused", "running"}:
         return "download"
     return ""
 
@@ -2909,11 +2967,11 @@ async def task_center(request: Request, group: str = "download", page: int = 1, 
         missing_count = missing_cache.get(cache_key)
         if missing_count is not None:
             item["missing_count"] = missing_count
-        item["status_label"] = TASK_CENTER_STATUS_LABELS.get(item["status"], item["status"])
+        item.update(task_wait_info(item))
         item.pop("_task_group", None)
         return item
 
-    compact_fields = ("id", "task_id", "gopeed_task_id", "title", "season", "episode", "size", "total_size", "status", "_source", "error")
+    compact_fields = ("id", "task_id", "gopeed_task_id", "title", "season", "episode", "size", "total_size", "status", "stage", "source", "created_at", "_source", "error")
     result: list[dict[str, Any]] = []
     for unit in visible_units:
         if unit["_unit"] == "row":
@@ -2928,13 +2986,13 @@ async def task_center(request: Request, group: str = "download", page: int = 1, 
             "_unit": "group", "key": unit["key"], "id": f"group:{unit['key']}",
             "title": head["title"], "year": head.get("year") or "", "poster_url": head.get("poster_url") or "",
             "tmdb_id": head.get("tmdb_id"), "media_type": head.get("media_type"),
-            "status": items[0].get("status"), "status_label": TASK_CENTER_STATUS_LABELS.get(str(items[0].get("status")), str(items[0].get("status"))),
+            "status": items[0].get("status"), **task_wait_info(items[0]),
             "count": len(items),
             "episode_min": min(episodes) if episodes else None,
             "episode_max": max(episodes) if episodes else None,
             "total_size": sum(int(x.get("total_size") or x.get("size") or 0) for x in items),
             "items": [{**{field: x.get(field) for field in compact_fields},
-                       "status_label": TASK_CENTER_STATUS_LABELS.get(str(x.get("status")), str(x.get("status")))} for x in items],
+                       **task_wait_info(x)} for x in items],
         })
     summary = {
         "download_speed": sum(int(x.get("speed") or 0) for x in active_items if str(x.get("status")) == "downloading"),
@@ -5904,7 +5962,7 @@ async def rankings(request: Request):
 @app.get("/api/diagnostics")
 async def diagnostics(request: Request):
     require_auth(request)
-    handles = {"media": _TASK_WORKER, "channels": _CHANNEL_AUTO_WORKER, "ttd": _TTD_SYNC_WORKER}
+    handles = {"media": _TASK_WORKER, "download_scheduler": _DOWNLOAD_SCHEDULER_WORKER, "channels": _CHANNEL_AUTO_WORKER, "ttd": _TTD_SYNC_WORKER}
     return {
         "revision": APP_REVISION,
         "sampled_at": datetime.now(timezone.utc).isoformat(),

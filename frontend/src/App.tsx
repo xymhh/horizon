@@ -1032,7 +1032,7 @@ const TaskCenterRow = memo(function TaskCenterRow({item,busy,onAction}:{item:Row
         <div className={`task-bar${uploading ? " green" : ""}`}><i style={{width:`${progress}%`}}/></div>
         <div className="task-bar-meta"><span>{gbText(done)} / {gbText(item.total_size || item.size)} GB</span><span className={`task-speed${uploading ? " green" : ""}`}>{paused ? "已暂停" : `${uploading ? "↑" : "↓"} ${speedText(item.speed)}`}</span></div>
       </>}
-      {status === "pending_download" && <div className="task-bar-meta"><span>{size(item.total_size || item.size)}</span><span>等待下载槽位</span></div>}
+      {(status === "pending_download" || status === "pending_reconciliation") && <div className="task-bar-meta"><span>{size(item.total_size || item.size)}</span><span>{String(item.wait_reason || (item.stage === "compare" ? "同集多版本比较中" : "等待下载槽位"))}{item.wait_until ? ` · 约 ${new Date(String(item.wait_until)).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"})} 开始` : ""}</span></div>}
       {status === "pending_upload" && <div className="task-bar-meta"><span>{size(item.total_size || item.size)}</span><span>{item.stage==="cd2_copy" ? "上传对账中" : "等待上传槽位"}</span></div>}
       {failed && <>
         <div className="task-fail-reason"><CircleAlert/><div>{item.error || "任务失败"}</div></div>

@@ -181,3 +181,27 @@ def test_channel_precheck_finds_old_active_episode(monkeypatch, submit):
            'title': 'show S01E01', 'link': 'https://pan.quark.cn/s/other'}
     asyncio.run(main.auto_transfer_channel_rows([row]))
     create.assert_not_awaited()
+
+
+def test_compare_wait_is_named_with_due_time():
+    info = main.task_wait_info({
+        'status': 'pending_download', 'stage': 'compare',
+        'created_at': '2026-12-28T04:50:13+00:00',
+    })
+    assert info == {
+        'status_label': '待比较',
+        'wait_reason': '同集多版本比较中',
+        'wait_until': '2026-12-28T04:55:13+00:00',
+    }
+    assert main.task_wait_info({'status': 'pending_download', 'stage': 'download'})['wait_reason'] == '等待下载槽位'
+    assert main.task_center_group({'status': 'pending_reconciliation', 'stage': 'submit'}) == 'download'
+
+
+def test_download_scheduler_cycle_releases_without_upload_sync(monkeypatch):
+    reconcile = AsyncMock()
+    start = AsyncMock(return_value=1)
+    monkeypatch.setattr(main, 'reconcile_pending_submissions', reconcile)
+    monkeypatch.setattr(main, 'start_pending_episode_downloads', start)
+    assert asyncio.run(main.download_scheduler_cycle()) == 1
+    reconcile.assert_awaited_once_with()
+    start.assert_awaited_once_with()
