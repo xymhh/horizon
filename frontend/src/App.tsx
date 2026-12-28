@@ -1071,6 +1071,7 @@ function renderTaskRows(rows:Row[], expanded:string, setExpanded:(x:string)=>voi
   let queuedHeaderShown=false;
   return <>
     {runningCount>0 && <div className="task-section-head"><b>{runningLabel}</b>{group!=="failed"&&<span>{runningCount} / {slots} 槽位{group==="upload"?" · 到 115":""}</span>}{group==="failed"&&<><span>{runningCount} 条 · 不自动重试</span><span className="task-sec-spacer"/><button type="button" className="task-sec-act" disabled={busy} onClick={()=>void onAction("retry",rows.filter(u=>u._unit!=="group").map(u=>String(u.task_id||u.gopeed_task_id||u.id)).filter(Boolean))}>全部重试</button></>}</div>}
+    {/* Keep the mapped Fragment keyed so the section header and task row move as one list item. */}
     {rows.map((unit, index)=>{
       const rowKey=String(unit.key||unit.task_id||unit.gopeed_task_id||unit.id||`task-${index}`);
       const header=(unit._unit==="group"||unit._queued)&&!queuedHeaderShown?(queuedHeaderShown=true,<div className="task-section-head" key="queued-head"><b>{queuedLabel}</b><span>{queuedCount} 集 · 按剧折叠</span>{group==="download"&&<><span className="task-sec-spacer"/><button type="button" className="task-sec-act" disabled={busy} onClick={()=>{const ids=rows.flatMap(u=>u._unit==="group"?(u.items||[]).map((x:Row)=>String(x.gopeed_task_id||x.task_id||x.id)):[String(u.gopeed_task_id||u.task_id||u.id)]).filter(Boolean);if(window.confirm(`清空排队的 ${queuedCount} 集及关联的本地下载文件？`))void onAction("delete",ids,true);}}>清空排队</button></>}</div>):null;
