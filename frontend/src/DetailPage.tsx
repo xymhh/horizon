@@ -13,6 +13,7 @@ function resourceChannel(resource: Row): Channel {
   const source = String(resource.source || resource.source_name || resource.channel_type || resource.link_type || "").toLowerCase();
   if (source.includes("dian115")) return "dian115";
   if (source.includes("hdhaven")) return "hdhaven";
+  if (source.includes("gying")) return "gying";
   if (source.includes("re0") || source.includes("hdhive")) return "Re0";
   return "Telegram";
 }
@@ -327,7 +328,7 @@ export default function DetailPage(props: DetailPageProps) {
             : resources.length
               ? <>共 <b>{resources.length} 条</b> · 免费 <b>{freeTotal} 条</b> · 需积分 <b>{resources.length - freeTotal} 条</b>
                   {channelStats.filter(s => s.total > 0).map(s =>
-                    <span key={s.name}> · {s.name === "Telegram" ? "TG" : s.name} {s.total} 条（免费 {s.free} / 积分 {s.paid}）</span>)}
+                    <span key={s.name}> · {s.name === "Telegram" ? "TG" : s.name === "gying" ? "观影" : s.name} {s.total} 条（免费 {s.free} / 积分 {s.paid}）</span>)}
                   {isTv && missingCount > 0 && <> · 当前缺 {missingCount} 集</>}</>
               : "暂无资源"}
         </p>
