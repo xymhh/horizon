@@ -1183,6 +1183,11 @@ class ChannelDatabase:
             db.execute("UPDATE channel_messages SET auto_processed_at=? WHERE channel_id=? AND message_id=?",
                        (self.now(), str(channel_id), int(message_id)))
 
+    def mark_link_invalid(self, channel_id: str, message_id: int) -> None:
+        with self._lock, self.connect() as db:
+            db.execute("UPDATE channel_messages SET link_status='invalid' WHERE channel_id=? AND message_id=?",
+                       (str(channel_id), int(message_id)))
+
     def delete_message(self, channel_id: str, message_id: int) -> bool:
         with self._lock, self.connect() as db:
             if self._fts_available:

@@ -28,3 +28,15 @@ class SupportedShareTests(unittest.TestCase):
         self.assertEqual(supported_share_url("https://pan.baidu.com/s/abc"), "")
         self.assertEqual(supported_share_url("magnet:?xt=urn:btih:abc"), "")
         self.assertEqual(supported_share_url("https://t.me/abc"), "")
+
+class QuarkCheckTests(unittest.TestCase):
+    def test_dead_link_404_and_cache(self):
+        import urllib.error
+        from unittest.mock import patch as mock_patch
+        from backend import quark_check
+        quark_check._CACHE.clear()
+        with mock_patch.object(quark_check.urllib.request, "urlopen",
+                               side_effect=urllib.error.HTTPError("u", 404, "nf", None, None)) as opener:
+            self.assertFalse(quark_check.check_quark_link("https://pan.quark.cn/s/dead123"))
+            self.assertFalse(quark_check.check_quark_link("https://pan.quark.cn/s/dead123"))
+            self.assertEqual(opener.call_count, 1)

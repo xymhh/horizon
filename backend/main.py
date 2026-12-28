@@ -31,6 +31,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from . import cd2_client, channel_ai
 from . import channels as site_channels
+from .quark_check import check_quark_links
 from . import hdhaven_login
 from . import re0_login
 from .channel_db import ChannelDatabase
@@ -3604,6 +3605,11 @@ async def re0_resource_search(request: Request):
         return {"items": [], "error": str(exc), "upstream_unavailable": True}
     items = [normalize_re0_resource(row) for row in rows]
     items = [item for item in items if str(item.get("pan_type") or "115") in {"115", "115网盘", "quark", "夸克", "夸克网盘", ""}]
+    quark_items = [item for item in items if "pan.quark.cn/s/" in str(item.get("share_url") or "")]
+    if quark_items:
+        results = await check_quark_links([(str(i.get("share_url") or ""), str(i.get("password") or "")) for i in quark_items])
+        dead = {id(item) for item, valid in zip(quark_items, results) if valid is False}
+        items = [item for item in items if id(item) not in dead]
     return {"items": items, "error": None, "upstream_unavailable": False}
 
 
@@ -3735,6 +3741,11 @@ async def site_resource_search(request: Request):
     items = [normalize_site_resource(row, site) for row in rows]
     # 只保留夸克/115；未解锁的积分资源没有链接，解锁后是 115，保留
     items = [item for item in items if supported_share_url(item.get("share_url") or "") or item.get("ref")]
+    quark_items = [item for item in items if "pan.quark.cn/s/" in str(item.get("share_url") or "")]
+    if quark_items:
+        results = await check_quark_links([(str(i.get("share_url") or ""), str(i.get("password") or "")) for i in quark_items])
+        dead = {id(item) for item, valid in zip(quark_items, results) if valid is False}
+        items = [item for item in items if id(item) not in dead]
     return {
         "items": items,
         "error": None,
@@ -6023,8 +6034,18 @@ async def media_resources(request: Request, media_id: int, title: str = "", medi
     phase_state = await asyncio.to_thread(read_phase1_state)
     overrides = phase_state.get("matches", {})
     ignored = set(str(x) for x in phase_state.get("ignored", []))
+    quark_rows = [m for m in rows if m.get("link_type") == "quark"]
+    validity = {}
+    if quark_rows:
+        results = await check_quark_links([(str(m.get("link") or ""), str(m.get("extract_code") or "")) for m in quark_rows])
+        for message, valid in zip(quark_rows, results):
+            validity[f"{message.get('channel_id')}:{message.get('message_id')}"] = valid
+            if valid is False:
+                await asyncio.to_thread(CHANNEL_DB.mark_link_invalid, str(message.get("channel_id")), int(message.get("message_id")))
     resources = []
     for message in rows:
+        if validity.get(f"{message.get('channel_id')}:{message.get('message_id')}") is False:
+            continue
         key = f"{message.get('channel_id')}:{message.get('message_id')}"
         if key in ignored:
             continue
