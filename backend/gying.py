@@ -167,14 +167,15 @@ def search_resources(cookie: str, title: str, year: str, media_type: str) -> lis
         raise RuntimeError("观影登录已失效，请在设置里重新登录")
     cols = _obj(page, "search").get("l") or {}
     titles = cols.get("title") or []
-    want_dir = "mv" if media_type == "movie" else "tv"
+    want_dirs = {"mv"} if media_type == "movie" else {"tv", "ac"}
     try:
         want_year = int(str(year)[:4])
     except ValueError:
         want_year = 0
     scored = []
     for idx, entry_title in enumerate(titles):
-        if (cols.get("d") or [None] * len(titles))[idx] != want_dir:
+        entry_dir = (cols.get("d") or [None] * len(titles))[idx]
+        if entry_dir not in want_dirs:
             continue
         norm_title, norm_want = _norm(entry_title), _norm(title)
         if norm_title != norm_want and norm_want not in norm_title and norm_title not in norm_want:
@@ -183,13 +184,13 @@ def search_resources(cookie: str, title: str, year: str, media_type: str) -> lis
         year_diff = abs(entry_year - want_year) if want_year and entry_year else 99
         if want_year and year_diff > (0 if media_type == "movie" else 2):
             continue
-        scored.append((0 if norm_title == norm_want else 1, year_diff, idx))
+        scored.append((0 if norm_title == norm_want else 1, year_diff, idx, entry_dir))
     scored.sort()
     items: list[dict] = []
     seen: set[str] = set()
-    for _, _, idx in scored[:3]:
+    for _, _, idx, entry_dir in scored[:3]:
         entry_id = (cols.get("i") or [])[idx]
-        _, raw = fetch_page(cookie, f"/res/downurl/{want_dir}/{entry_id}?tab=pan")
+        _, raw = fetch_page(cookie, f"/res/downurl/{entry_dir}/{entry_id}?tab=pan")
         pan = json.loads(raw).get("panlist") or {}
         tnames = pan.get("tname") or []
         for pos, url in enumerate(pan.get("url") or []):
