@@ -6,8 +6,12 @@
 
 1. UI 改动开分支、提 PR，不直接改 `main`。
 2. GitHub Actions（`.github/workflows/preview.yml`）自动用模拟数据构建前端，
-   部署到 Cloudflare Pages 项目 `horizon-preview`，并把预览链接评论到 PR。
-3. Howard 打开预览链接（手机电脑都行）确认。预览右下角有「预览 · 模拟数据」标记。
+   部署到预览站并把链接评论到 PR。主入口是自定义域名
+   <https://preview.xymhh.us.ci>（Workers 静态资产，配置 `wrangler.preview.jsonc`）；
+   `pages.dev` 在 Howard 的网络下打不开（TLS 被干扰），只作分支历史留档。
+   自定义域名每次部署覆盖为最新 PR 的版本。
+3. Howard 打开预览链接（手机电脑都行）确认。预览右下角有「预览 · 模拟数据 · 提交号」
+   标记，提交号对上 PR 最新提交才算看到新版。
 4. 确认后合并 PR，合并后才由 Muse 从 `main` 部署生产。
 5. 不满意就继续在分支上改，每次推送都会更新同一个分支的预览链接。
 
@@ -25,7 +29,8 @@
 预览部署需要两个 GitHub Actions secret（仓库 Settings → Secrets and variables → Actions）：
 
 - `CLOUDFLARE_API_TOKEN`：在 Cloudflare 控制台创建，只给
-  Account → Cloudflare Pages → Edit 权限。不要把令牌发到聊天或写进仓库。
+  Account → Workers Scripts → Edit 和 Account → Cloudflare Pages → Edit 权限。
+  不要把令牌发到聊天或写进仓库。
 - `CLOUDFLARE_ACCOUNT_ID`：管 Workers/Pages 的那个 Cloudflare 账号 ID
   （不是管隧道/DNS 的主账号）。
 

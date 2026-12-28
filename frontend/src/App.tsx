@@ -724,7 +724,7 @@ function App() {
 
   return <>
     <Toaster />
-    {MOCK_MODE && <div style={{ position: "fixed", right: 10, bottom: 76, zIndex: 60, padding: "4px 10px", borderRadius: 999, background: "rgba(212,160,32,.92)", color: "#1a1405", fontSize: 12, fontWeight: 700, pointerEvents: "none" }}>预览 · 模拟数据</div>}
+    {MOCK_MODE && <div style={{ position: "fixed", right: 10, bottom: 76, zIndex: 60, padding: "4px 10px", borderRadius: 999, background: "rgba(212,160,32,.92)", color: "#1a1405", fontSize: 12, fontWeight: 700, pointerEvents: "none" }}>预览 · 模拟数据{import.meta.env.VITE_BUILD_SHA ? ` · ${String(import.meta.env.VITE_BUILD_SHA).slice(0, 7)}` : ""}</div>}
     <AppShell screen={screen} detailOpen={!!detail}
       sub={{ exploreTab, channelTab, taskGroup, settingsGroup,
         onExploreTab: id => { setExploreTab(id as ExploreTab); setSearch(""); },
