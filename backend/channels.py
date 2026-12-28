@@ -764,11 +764,11 @@ def _tag_list(value) -> list:
     return []
 
 
-def _re0_web_row(row: dict) -> dict:
+def _re0_web_row(row: dict, pan_type: str = "115") -> dict:
     user = row.get("user") if isinstance(row.get("user"), dict) else {}
     return {
         **row,
-        "pan_type": "115",
+        "pan_type": pan_type,
         "size": row.get("share_size") or "",
         "published_at": row.get("submitted_at") or row.get("created_at") or "",
         "sharer": str(user.get("username") or user.get("name") or user.get("nickname") or ""),
@@ -780,7 +780,7 @@ def _re0_web_row(row: dict) -> dict:
 
 
 def _re0_web_search(params: dict, media_type: str, tmdb_id: int) -> list[dict]:
-    """账号登录只有网页 Cookie 时走详情页内嵌 groupData（只取 115 组）。
+    """账号登录只有网页 Cookie 时走详情页内嵌 groupData（只取 115/夸克组）。
 
     /api/open/* 需要 API Key，网页 Cookie 调它必然报 API Key is required。
     """
@@ -797,8 +797,10 @@ def _re0_web_search(params: dict, media_type: str, tmdb_id: int) -> list[dict]:
         if "<title>登录" in detail:
             raise RuntimeError("Re0 登录已失效，请在视界设置里重新登录")
         group = _re0_group_data(detail)
-    rows = (group or {}).get("115") or []
-    return [_re0_web_row(row) for row in rows if isinstance(row, dict)]
+    rows = []
+    for key, pan_type in (("115", "115"), ("quark", "quark")):
+        rows.extend(_re0_web_row(row, pan_type) for row in (group or {}).get(key) or [] if isinstance(row, dict))
+    return rows
 
 
 def re0_search(params: dict, media_type: str, tmdb_id: int) -> list[dict]:

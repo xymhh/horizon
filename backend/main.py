@@ -3376,7 +3376,7 @@ def normalize_re0_resource(item: dict[str, Any]) -> dict[str, Any]:
         **item,
         "id": str(item.get("candidate_item_id") or item.get("id") or item.get("item_id") or item.get("item_key") or item.get("slug") or item.get("share_url") or title),
         "source": "re0",
-        "provider": "115",
+        "provider": "夸克" if str(item.get("pan_type") or "").strip() in {"quark", "夸克", "夸克网盘"} else "115",
         "title": title,
         "episode_range": episode_range,
         "size": size,
@@ -3602,7 +3602,7 @@ async def re0_resource_search(request: Request):
     except RuntimeError as exc:
         return {"items": [], "error": str(exc), "upstream_unavailable": True}
     items = [normalize_re0_resource(row) for row in rows]
-    items = [item for item in items if str(item.get("pan_type") or "115") in {"115", "115网盘", ""}]
+    items = [item for item in items if str(item.get("pan_type") or "115") in {"115", "115网盘", "quark", "夸克", "夸克网盘", ""}]
     return {"items": items, "error": None, "upstream_unavailable": False}
 
 
@@ -3635,6 +3635,16 @@ async def re0_resource_transfer(request: Request):
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         share_url = unlocked["share_url"]
         password = unlocked["password"] or password
+    if "pan.quark.cn/s/" in share_url:
+        task = await create_media_transfer_task(
+            source_url=share_url,
+            title=str(body.get("title") or resource.get("title") or ""),
+            tmdb_id=int(body.get("tmdb_id") or 0),
+            media_type=str(body.get("media_type") or ""),
+            year=str(body.get("year") or ""),
+            source="manual", share_pw=password,
+        )
+        return {"ok": True, "result": {"message": "夸克资源已加入下载队列", "task": task}}
     try:
         result = await receive_to_115(share_url, password)
     except RuntimeError as exc:

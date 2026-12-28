@@ -141,8 +141,9 @@ class ChannelIsolationTests(unittest.TestCase):
         with patch.object(channels, "_re0_fetch_page", side_effect=lambda c, p: pages[p]), \
              patch.object(channels, "_re0_call", side_effect=AssertionError("不应调 OpenAPI")):
             rows = channels.re0_search({"re0_cookie": "token=x"}, "tv", 106449)
-        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(rows), 2)
         self.assertEqual((rows[0]["slug"], rows[0]["sharer"], rows[0]["resolution_tags"]), ("abc", "花满楼", ["4K"]))
+        self.assertEqual((rows[1]["slug"], rows[1]["pan_type"]), ("q1", "quark"))
 
 class Receive115ShareTests(unittest.TestCase):
     def test_receive_uses_real_top_level_file_ids(self):

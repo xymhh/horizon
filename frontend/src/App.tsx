@@ -647,7 +647,7 @@ function App() {
     setTransferStates(current => ({ ...current, [key]: "processing" }));
     try {
       const result = channel === "Re0"
-        ? await api("/re0/resources/transfer", { method: "POST", body: JSON.stringify({ resource, confirm_paid: paid }) })
+        ? await api("/re0/resources/transfer", { method: "POST", body: JSON.stringify({ resource, confirm_paid: paid, tmdb_id: detail?.tmdb_id, media_type: detail?.media_type, title: detail?.title, year: detail?.year }) })
         : await api("/sites/resources/transfer", { method: "POST", body: JSON.stringify({ site: channel, resource, confirm_paid: paid, tmdb_id: detail?.tmdb_id, media_type: detail?.media_type, title: detail?.title, year: detail?.year }) });
       setTransferStates(current => ({ ...current, [key]: "queued" }));
       notify(result.result?.message || `${channel === "gying" ? "观影" : channel} 资源已提交转存`);
