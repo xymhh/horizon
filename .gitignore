@@ -9,3 +9,5 @@ frontend/dist/
 
 BRIEF*.md
 ttd-openapi-routes.json
+
+.wrangler/

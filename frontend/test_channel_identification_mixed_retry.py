@@ -26,6 +26,9 @@ def test_completed_mixed_result_exposes_retry_failed_items(ui):
         "matched": 4, "needs_confirmation": 0, "failed": 1, "status": "completed",
         "stage": "complete", "last_error": "TMDB 查询超时",
     }
+    # A retry can still leave the same single failed item. The UI should use
+    # the job payload returned by the API rather than stale or fabricated counts.
+    ui.post_report = dict(ui.report)
     ui.open()
     ui.visible(r"失败\D{0,4}1")
     retry = ui.button("重试失败项")

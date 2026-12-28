@@ -37,7 +37,14 @@ export function NavMain({
     <SidebarGroup>
       <SidebarGroupLabel>主导航</SidebarGroupLabel>
       <SidebarMenu>
-        {items.map((item) => (
+        {items.map((item) => !item.items?.length ? (
+          <SidebarMenuItem key={item.title}>
+            <SidebarMenuButton tooltip={item.title} isActive={item.isActive} onClick={item.onSelect}>
+              {item.icon && <item.icon />}
+              <span>{item.title}</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        ) : (
           <Collapsible
             key={item.title}
             asChild

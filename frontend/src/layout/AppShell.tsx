@@ -8,7 +8,8 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { AppSidebar, type SubNav } from "./app-sidebar";
 
-export type Screen = "explore" | "channels" | "tasks" | "settings";
+import type { Screen } from "../lib/routes";
+export type { Screen } from "../lib/routes";
 export type { SubNav };
 
 export const NAV: { id: Screen; label: string; icon: typeof Search }[] = [
@@ -49,7 +50,7 @@ export function AppShell({ screen, detailOpen, sub, onNavigate, onRefresh, onLog
   return (
     <div className="horizon-shell">
       <SidebarProvider>
-        <AppSidebar screen={screen} detailOpen={detailOpen} sub={sub}
+        <AppSidebar screen={screen} detailOpen={detailOpen}
           onNavigate={onNavigate} onRefresh={onRefresh} onLogout={onLogout} />
         <SidebarInset>
           <header className="flex h-16 shrink-0 items-center gap-2 border-b border-border/60 px-4">

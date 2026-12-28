@@ -1,0 +1,14 @@
+{
+  // UI 预览站：模拟数据版静态文件挂在自定义域名上。
+  // pages.dev 在 Howard 的网络下打不开（TLS 被干扰），所以预览主入口走
+  // preview.xymhh.us.ci（Workers 静态资产 + 自定义域名），Pages 分支预览作历史留档。
+  "name": "horizon-preview",
+  "compatibility_date": "2026-06-05",
+  "assets": {
+    "directory": "./frontend/dist",
+    "not_found_handling": "single-page-application"
+  },
+  "routes": [
+    { "pattern": "preview.xymhh.us.ci", "custom_domain": true }
+  ]
+}

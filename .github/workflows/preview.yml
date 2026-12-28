@@ -1,0 +1,77 @@
+name: UI preview
+# UI 改动走 PR：构建模拟数据版（VITE_MOCK=1）部署到预览站，
+# Howard 在预览链接上确认后再合并，合并后才部署生产。见 docs/ui-preview.md。
+# 主入口是自定义域名 preview.xymhh.us.ci（pages.dev 在他的网络下打不开），
+# 每次部署覆盖为最新 PR 的版本，标记里带提交号；Pages 分支预览作历史留档。
+on:
+  pull_request:
+    paths:
+      - "frontend/**"
+      - "wrangler.preview.jsonc"
+      - ".github/workflows/preview.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ui-preview-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    # 只处理本仓库分支的 PR，fork PR 拿不到 secret 也不该部署。
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build mock preview
+        working-directory: frontend
+        env:
+          VITE_MOCK: "1"
+          VITE_BUILD_SHA: ${{ github.sha }}
+        run: |
+          npm ci
+          npm run build
+      - name: Deploy preview site (custom domain)
+        id: deploy
+        if: env.CF_TOKEN != ''
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy --config wrangler.preview.jsonc
+      - name: Deploy branch preview (Pages, archive)
+        if: env.CF_TOKEN != ''
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy frontend/dist --project-name=horizon-preview --branch=${{ github.head_ref || github.ref_name }} --commit-dirty=true
+      - name: Comment preview URL
+        if: steps.deploy.outcome == 'success' && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.sha }}
+        run: |
+          gh pr comment "$PR_NUMBER" --body "UI 预览（模拟数据，不连生产）：https://preview.xymhh.us.ci
+
+          手机电脑都能直接打开操作，右下角标记应显示提交 ${SHA:0:7}。确认满意后回复合并，合并后才部署生产。"
+      - name: Notice when secret missing
+        if: env.CF_TOKEN == ''
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          echo "::warning::未配置 CLOUDFLARE_API_TOKEN secret，只构建未部署预览。配置方法见 docs/ui-preview.md"
+          echo "未配置 CLOUDFLARE_API_TOKEN secret，本次只验证了模拟版能构建，没有部署预览链接。配置方法见 docs/ui-preview.md。" >> "$GITHUB_STEP_SUMMARY"

@@ -20,35 +20,19 @@ export type SubNav = {
 type Props = React.ComponentProps<typeof Sidebar> & {
   screen: Screen;
   detailOpen: boolean;
-  sub: SubNav;
   onNavigate: (screen: Screen) => void;
   onRefresh: () => void;
   onLogout: () => void;
 }
 
-export function AppSidebar({ screen, detailOpen, sub, onNavigate, onRefresh, onLogout, ...props }: Props) {
-  const go = (s: Screen, fn?: () => void) => () => { fn?.(); onNavigate(s); };
+export function AppSidebar({ screen, detailOpen, onNavigate, onRefresh, onLogout, ...props }: Props) {
+  // 暂时不用子菜单：侧边栏只留四个主入口，页内页签照常切换。
+  // SubNav 状态仍由 AppShell 维护（面包屑在用），以后恢复子菜单把 items 加回即可。
   const navMain = [
-    {
-      title: "探索", icon: Search, isActive: screen === "explore" && !detailOpen, onSelect: go("explore"),
-      items: [["movie", "电影"], ["tv", "剧集"], ["calendar", "追剧日历"], ["rankings", "榜单"], ["subscribed", "已订阅"]]
-        .map(([id, title]) => ({ title, isActive: screen === "explore" && sub.exploreTab === id, onSelect: go("explore", () => sub.onExploreTab(id)) })),
-    },
-    {
-      title: "频道", icon: Radio, isActive: screen === "channels" && !detailOpen, onSelect: go("channels"),
-      items: [["matched", "已匹配"], ["transferable", "可转存"], ["processed", "已处理"], ["unmatched", "未匹配"]]
-        .map(([id, title]) => ({ title, isActive: screen === "channels" && sub.channelTab === id, onSelect: go("channels", () => sub.onChannelTab(id)) })),
-    },
-    {
-      title: "任务", icon: Activity, isActive: screen === "tasks" && !detailOpen, onSelect: go("tasks"),
-      items: [["download", "下载"], ["upload", "上传"], ["failed", "失败"]]
-        .map(([id, title]) => ({ title, isActive: screen === "tasks" && sub.taskGroup === id, onSelect: go("tasks", () => sub.onTaskGroup(id)) })),
-    },
-    {
-      title: "设置", icon: Settings2, isActive: screen === "settings" && !detailOpen, onSelect: go("settings"),
-      items: [["ttd", "TTD"], ["channel", "频道"], ["sites", "渠道"], ["emby", "Emby"], ["tmdb", "TMDB"], ["pan115", "115 网盘"], ["gopeed", "Gopeed"], ["general", "通用"]]
-        .map(([id, title]) => ({ title, isActive: screen === "settings" && sub.settingsGroup === id, onSelect: go("settings", () => sub.onSettingsGroup(id)) })),
-    },
+    { title: "探索", icon: Search, isActive: screen === "explore" && !detailOpen, onSelect: () => onNavigate("explore") },
+    { title: "频道", icon: Radio, isActive: screen === "channels" && !detailOpen, onSelect: () => onNavigate("channels") },
+    { title: "任务", icon: Activity, isActive: screen === "tasks" && !detailOpen, onSelect: () => onNavigate("tasks") },
+    { title: "设置", icon: Settings2, isActive: screen === "settings" && !detailOpen, onSelect: () => onNavigate("settings") },
   ];
   return (
     <Sidebar collapsible="icon" {...props}>
