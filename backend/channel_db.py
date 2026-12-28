@@ -1126,13 +1126,22 @@ class ChannelDatabase:
               AND (COALESCE(m.auto_processed_at,'')='' OR EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id AND t.source='auto' AND t.status='failed'))
               AND NOT EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id
                 AND t.status NOT IN ('failed','done'))
-              AND NOT EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id
-                AND t.status='done')
               AND (NOT EXISTS (SELECT 1 FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id)
-                OR ((SELECT COUNT(*) FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id
-                    AND t.source='auto' AND t.status='failed') < 3
-                  AND (SELECT MAX(t.updated_at) FROM media_transfer_tasks t WHERE t.channel_id=m.channel_id AND t.message_id=m.message_id
-                       AND t.source='auto' AND t.status='failed') <= datetime('now','-10 minutes')))
+                OR EXISTS (SELECT 1 FROM media_transfer_tasks failed
+                    WHERE failed.channel_id=m.channel_id AND failed.message_id=m.message_id
+                      AND failed.source='auto' AND failed.status='failed'
+                      AND NOT EXISTS (SELECT 1 FROM media_transfer_tasks done
+                          WHERE done.channel_id=failed.channel_id AND done.message_id=failed.message_id
+                            AND done.tmdb_id=failed.tmdb_id AND done.season=failed.season AND done.episode=failed.episode
+                            AND done.status='done')
+                      AND (SELECT COUNT(*) FROM media_transfer_tasks attempts
+                          WHERE attempts.channel_id=failed.channel_id AND attempts.message_id=failed.message_id
+                            AND attempts.tmdb_id=failed.tmdb_id AND attempts.season=failed.season AND attempts.episode=failed.episode
+                            AND attempts.source='auto' AND attempts.status='failed') < 3
+                      AND (SELECT MAX(datetime(attempts.updated_at)) FROM media_transfer_tasks attempts
+                          WHERE attempts.channel_id=failed.channel_id AND attempts.message_id=failed.message_id
+                            AND attempts.tmdb_id=failed.tmdb_id AND attempts.season=failed.season AND attempts.episode=failed.episode
+                            AND attempts.source='auto' AND attempts.status='failed') <= datetime('now','-10 minutes')))
               ORDER BY m.date DESC, m.message_id DESC LIMIT ?""", [*ids, f"-{max(1,int(days))} days", max(1,min(limit,500))]).fetchall()
         return [dict(r) for r in rows]
 

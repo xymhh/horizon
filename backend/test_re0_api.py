@@ -1075,7 +1075,7 @@ class TransferPolicyTests(unittest.TestCase):
             rows=db.list_recent_subscribed_unprocessed([77],7,3)
             self.assertEqual([r["message_id"] for r in rows],[4,3,2])
 
-    def test_auto_scan_retries_old_failed_auto_tasks_with_a_three_attempt_limit(self):
+    def test_auto_scan_retries_failed_episode_after_ten_minutes_using_iso_timestamp(self):
         from backend.channel_db import ChannelDatabase
         from datetime import datetime, timedelta, timezone
         with tempfile.TemporaryDirectory() as folder:
@@ -1084,19 +1084,30 @@ class TransferPolicyTests(unittest.TestCase):
             db.upsert_message("c1", {"id": 1, "date": now.isoformat(), "text": "t",
                 "link": "https://pan.quark.cn/s/x", "link_type": "quark", "title": "剧集",
                 "matched_title": "剧集", "tmdb_id": 77, "media_type": "tv"})
-            base={"dedupe_key":"share-1", "source":"auto", "source_url":"https://pan.quark.cn/s/x",
-                "channel_id":"c1", "message_id":1, "tmdb_id":77, "media_type":"tv", "title":"剧集",
-                "status":"failed", "stage":"download", "task_id":"failed-1"}
-            self.assertTrue(db.create_media_task(base))
-            self.assertEqual(db.list_recent_subscribed_unprocessed([77],7,3), [])
+            base={"source":"auto", "source_url":"https://pan.quark.cn/s/x", "channel_id":"c1", "message_id":1,
+                "tmdb_id":77, "media_type":"tv", "title":"剧集", "status":"failed", "stage":"download"}
+            db.create_media_task({**base, "task_id":"failed-e2-1", "dedupe_key":"episode-2-attempt-1", "season":1, "episode":2})
+            recent_iso=(now-timedelta(minutes=9)).isoformat()
             with db.connect() as conn:
-                conn.execute("UPDATE media_transfer_tasks SET updated_at=datetime('now','-11 minutes') WHERE task_id='failed-1'")
-            self.assertEqual([r["message_id"] for r in db.list_recent_subscribed_unprocessed([77],7,3)], [1])
-            db.create_media_task({**base, "task_id":"done-2", "dedupe_key":"share-2", "status":"done"})
+                conn.execute("UPDATE media_transfer_tasks SET updated_at=? WHERE task_id='failed-e2-1'", (recent_iso,))
             self.assertEqual(db.list_recent_subscribed_unprocessed([77],7,3), [])
-            db.delete_media_task("done-2")
+            old_iso=(now-timedelta(minutes=11)).isoformat()
+            with db.connect() as conn:
+                conn.execute("UPDATE media_transfer_tasks SET updated_at=? WHERE task_id='failed-e2-1'", (old_iso,))
+            self.assertEqual([r["message_id"] for r in db.list_recent_subscribed_unprocessed([77],7,3)], [1])
+
+            # A successful episode in the same message must not hide the failed episode.
+            db.create_media_task({**base, "task_id":"done-e1", "dedupe_key":"episode-1-done", "season":1,
+                "episode":1, "status":"done", "stage":"done"})
+            self.assertEqual([r["message_id"] for r in db.list_recent_subscribed_unprocessed([77],7,3)], [1])
+
+            # The retry ceiling is also episode-scoped. Three failures for E2
+            # prevent another attempt even though E1 has a successful task.
             for attempt in (2, 3):
-                db.create_media_task({**base, "task_id":f"failed-{attempt}", "dedupe_key":f"share-{attempt}"})
+                db.create_media_task({**base, "task_id":f"failed-e2-{attempt}", "dedupe_key":f"episode-2-attempt-{attempt}",
+                    "season":1, "episode":2})
+                with db.connect() as conn:
+                    conn.execute("UPDATE media_transfer_tasks SET updated_at=? WHERE task_id=?", (old_iso, f"failed-e2-{attempt}"))
             self.assertEqual(db.list_recent_subscribed_unprocessed([77],7,3), [])
 
 
