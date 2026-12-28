@@ -118,6 +118,7 @@ export default function DetailPage(props: DetailPageProps) {
   const [costFilter, setCostFilter] = useState<"全部" | "免费" | "需积分">("全部");
   const [panFilter, setPanFilter] = useState<"全部网盘" | "115" | "夸克">("全部网盘");
   const [visibleCount, setVisibleCount] = useState(10);
+  const [seasonTab, setSeasonTab] = useState<number | null>(null);
 
   const isTv = detail.media_type === "tv";
   const genres: string[] = (Array.isArray(detail.genres) ? detail.genres : [])
@@ -403,19 +404,33 @@ export default function DetailPage(props: DetailPageProps) {
             <span><i className="lg-miss" />缺集</span>
             <span><i className="lg-none" />未入库</span>
           </div>
-          {seasons.map(({ season, count }) => {
-            const present = new Set(presentList.filter(m => m.season === season).map(m => m.episode));
-            const miss = new Set(missingList.filter(m => m.season === season).map(m => m.episode));
-            return <div key={season}>
-              {multiSeason && <div className="d-season-label">第 {season} 季</div>}
+          {(() => {
+            const active = seasons.find(s => s.season === seasonTab)
+              || seasons.find(s => missingList.some(m => m.season === s.season))
+              || seasons[seasons.length - 1];
+            if (!active) return null;
+            const present = new Set(presentList.filter(m => m.season === active.season).map(m => m.episode));
+            const miss = new Set(missingList.filter(m => m.season === active.season).map(m => m.episode));
+            return <>
+              {multiSeason && <div className="d-season-tabs" role="tablist" aria-label="选择季">
+                {seasons.map(({ season }) => {
+                  const missCount = missingList.filter(m => m.season === season).length;
+                  return <button type="button" role="tab" key={season}
+                    aria-selected={season === active.season}
+                    className={season === active.season ? "on" : ""}
+                    onClick={() => setSeasonTab(season)}>
+                    第 {season} 季{missCount > 0 && <span>缺{missCount}</span>}
+                  </button>;
+                })}
+              </div>}
               <div className="d-ep-grid">
-                {Array.from({ length: count }, (_, i) => i + 1).map(ep =>
+                {Array.from({ length: active.count }, (_, i) => i + 1).map(ep =>
                   <span key={ep} className={`d-ep${present.has(ep) ? " have" : miss.has(ep) ? " miss" : ""}`}>
-                    {epLabel(season, ep, multiSeason)}
+                    {epLabel(active.season, ep, multiSeason)}
                   </span>)}
               </div>
-            </div>;
-          })}
+            </>;
+          })()}
         </> : <>
           <p className="d-note">集数多，下面只列待补的 {missingCount} 集。</p>
           {missingCount > 0

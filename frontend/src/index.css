@@ -363,6 +363,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px so
 .d-ep-legend .lg-miss{background:transparent;border:1px solid rgba(242,109,109,.7)}
 .d-ep-legend .lg-none{background:var(--panel-raised);border:1px solid var(--line)}
 .d-season-label{color:var(--muted);font-size:12px;font-weight:650;margin-top:12px}
+.d-season-tabs{display:flex;gap:6px;margin-top:12px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
+.d-season-tabs::-webkit-scrollbar{display:none}
+.d-season-tabs button{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:0 13px;border:1px solid var(--line);border-radius:99px;background:transparent;color:var(--muted);font-size:12.5px;font-weight:650;cursor:pointer}
+.d-season-tabs button span{padding:1px 6px;border-radius:99px;background:rgba(90,20,28,.85);color:#ffb4b4;font-size:10.5px;font-weight:700}
+.d-season-tabs button.on{border-color:var(--gold);background:rgba(232,181,76,.14);color:var(--gold)}
 .d-ep-grid{display:flex;flex-wrap:wrap;gap:6px;margin-top:11px}
 .d-ep{min-width:44px;min-height:36px;padding:0 6px;border-radius:9px;display:grid;place-items:center;font-size:12.5px;font-variant-numeric:tabular-nums;border:1px solid var(--line);color:var(--muted);background:rgba(238,241,246,.03)}
 .d-ep.have{color:#7fe3b6;background:rgba(62,207,142,.1);border-color:rgba(62,207,142,.35);font-weight:650}
