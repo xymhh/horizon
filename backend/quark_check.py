@@ -24,6 +24,7 @@ def _pwd_id(url: str) -> str:
 
 
 def check_quark_link(url: str, password: str = "") -> bool | None:
+    global _PAUSED_UNTIL
     pwd_id = _pwd_id(url)
     if not pwd_id:
         return None
@@ -50,7 +51,6 @@ def check_quark_link(url: str, password: str = "") -> bool | None:
     except urllib.error.HTTPError as exc:
         if exc.code in (403, 429):
             # 被限流就停 10 分钟，不跟夸克硬刚
-            global _PAUSED_UNTIL
             with _LOCK:
                 _PAUSED_UNTIL = time.time() + 600
             return None
