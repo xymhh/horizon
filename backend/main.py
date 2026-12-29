@@ -29,13 +29,19 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import cd2_client, channel_ai
-from . import channels as site_channels
-from .quark_check import check_quark_link, peek_quark_link, validate_quark_links_background
-from . import hdhaven_login
-from . import re0_login
-from .channel_db import ChannelDatabase
-from .runtime_stats import Operation
+from core.transfer import cd2_client
+from core.channel_monitor import ai as channel_ai
+from core.channels import sites as site_channels
+from core.transfer.quark_check import check_quark_link, peek_quark_link, validate_quark_links_background
+from core.channels import hdhaven_login
+from core.channels import re0_login
+from core.channel_monitor.db import ChannelDatabase
+from core.runtime_stats import Operation
+
+# 核心库不直读环境变量，独立版适配器在此注入（默认值与抽取前一致）。
+site_channels.RE0_BASE = os.environ.get("RE0_BASE_URL", "https://re0.me").rstrip("/")
+hdhaven_login._PROXY = os.environ.get("HDHAVEN_PROXY", "").strip() or None
+cd2_client.CD2_GRPC_TARGET = os.getenv("CD2_GRPC_TARGET", "clouddrive2:19798")
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.getenv("HORIZON_DATA_DIR", "/data"))
@@ -3471,7 +3477,7 @@ async def channel_params(site: str = "", force_hdhaven: bool = False) -> dict[st
         username = str(params.get("gying_username") or "").strip()
         password = str(params.get("gying_password") or "")
         if username and password:
-            from . import gying as gying_mod
+            from core.channels import gying as gying_mod
             cookie = await asyncio.to_thread(gying_mod.login, username, password)
             params["gying_cookie"] = cookie
             await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"gying_cookie": cookie})
@@ -3570,7 +3576,7 @@ async def channel_login(site: str, request: Request):
             raise HTTPException(status_code=422, detail="hdhaven 没有可用会话")
         await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"hdhaven_cookie": params["hdhaven_cookie"]})
     if site == "gying" and str(body.get("gying_password") or "").strip():
-        from . import gying as gying_mod
+        from core.channels import gying as gying_mod
         try:
             cookie = await asyncio.to_thread(
                 gying_mod.login,
