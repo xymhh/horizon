@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-uTt-gqh9.js';
-import Config, { _ as _export_sfc } from './__federation_expose_Config-Cakb8plB.js';
+import Config, { _ as _export_sfc } from './__federation_expose_Config-DCQ_uyvR.js';
 
 const {createElementVNode:_createElementVNode,openBlock:_openBlock,createElementBlock:_createElementBlock,normalizeClass:_normalizeClass,toDisplayString:_toDisplayString,renderList:_renderList,Fragment:_Fragment,createTextVNode:_createTextVNode,resolveComponent:_resolveComponent,withCtx:_withCtx,createVNode:_createVNode,createCommentVNode:_createCommentVNode,createBlock:_createBlock,createStaticVNode:_createStaticVNode} = await importShared('vue');
 
