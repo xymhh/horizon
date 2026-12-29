@@ -11,3 +11,6 @@ BRIEF*.md
 ttd-openapi-routes.json
 
 .wrangler/
+
+# MP 插件 core 打包生成物
+mp-plugin/plugins.v3/horizon/horizon_core/
