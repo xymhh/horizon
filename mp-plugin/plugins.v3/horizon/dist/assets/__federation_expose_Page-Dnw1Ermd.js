@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-uTt-gqh9.js';
-import Config, { _ as _export_sfc } from './__federation_expose_Config-cE_ysouc.js';
+import Config, { _ as _export_sfc } from './__federation_expose_Config-C5V1M4Qu.js';
 
 const {createElementVNode:_createElementVNode,openBlock:_openBlock,createElementBlock:_createElementBlock,normalizeClass:_normalizeClass,toDisplayString:_toDisplayString,renderList:_renderList,Fragment:_Fragment,createTextVNode:_createTextVNode,resolveComponent:_resolveComponent,withCtx:_withCtx,createVNode:_createVNode,createCommentVNode:_createCommentVNode,createBlock:_createBlock,createStaticVNode:_createStaticVNode} = await importShared('vue');
 
@@ -142,7 +142,7 @@ return (_ctx, _cache) => {
 
   return (_openBlock(), _createElementBlock("div", _hoisted_1, [
     _createElementVNode("aside", _hoisted_2, [
-      _cache[0] || (_cache[0] = _createStaticVNode("<div class=\"hz-brand\" data-v-fd4d33d2><span class=\"hz-brand-mark\" data-v-fd4d33d2><svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" data-v-fd4d33d2><path d=\"M6 32C14 16 24 10 32 10s18 6 26 22C50 48 40 54 32 54S14 48 6 32Z\" data-v-fd4d33d2></path><circle cx=\"32\" cy=\"32\" r=\"7\" data-v-fd4d33d2></circle></svg></span><span class=\"hz-brand-name\" data-v-fd4d33d2>视界 Horizon</span></div>", 1)),
+      _cache[0] || (_cache[0] = _createStaticVNode("<div class=\"hz-brand\" data-v-c791dac4><span class=\"hz-brand-mark\" data-v-c791dac4><svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" data-v-c791dac4><path d=\"M6 32C14 16 24 10 32 10s18 6 26 22C50 48 40 54 32 54S14 48 6 32Z\" data-v-c791dac4></path><circle cx=\"32\" cy=\"32\" r=\"7\" data-v-c791dac4></circle></svg></span><span class=\"hz-brand-name\" data-v-c791dac4>视界 Horizon</span></div>", 1)),
       _createElementVNode("div", _hoisted_3, [
         _createElementVNode("span", {
           class: _normalizeClass(["hz-dot", pluginEnabled.value ? 'ok' : 'off'])
@@ -171,7 +171,7 @@ return (_ctx, _cache) => {
     ]),
     _createElementVNode("section", _hoisted_6, [
       _createElementVNode("header", _hoisted_7, [
-        _cache[1] || (_cache[1] = _createStaticVNode("<div class=\"hz-top-brand\" data-v-fd4d33d2><span class=\"hz-brand-mark sm\" data-v-fd4d33d2><svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" data-v-fd4d33d2><path d=\"M6 32C14 16 24 10 32 10s18 6 26 22C50 48 40 54 32 54S14 48 6 32Z\" data-v-fd4d33d2></path><circle cx=\"32\" cy=\"32\" r=\"7\" data-v-fd4d33d2></circle></svg></span><span data-v-fd4d33d2>视界 Horizon</span></div>", 1)),
+        _cache[1] || (_cache[1] = _createStaticVNode("<div class=\"hz-top-brand\" data-v-c791dac4><span class=\"hz-brand-mark sm\" data-v-c791dac4><svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" data-v-c791dac4><path d=\"M6 32C14 16 24 10 32 10s18 6 26 22C50 48 40 54 32 54S14 48 6 32Z\" data-v-c791dac4></path><circle cx=\"32\" cy=\"32\" r=\"7\" data-v-c791dac4></circle></svg></span><span data-v-c791dac4>视界 Horizon</span></div>", 1)),
         _createElementVNode("div", _hoisted_8, _toDisplayString(currentLabel.value), 1),
         _createElementVNode("span", _hoisted_9, [
           _createElementVNode("span", {
@@ -227,7 +227,7 @@ return (_ctx, _cache) => {
                       key: i,
                       class: "hz-skel-row"
                     }, [...(_cache[4] || (_cache[4] = [
-                      _createStaticVNode("<span class=\"hz-skel-avatar\" data-v-fd4d33d2></span><span class=\"hz-skel-lines\" data-v-fd4d33d2><i class=\"w60\" data-v-fd4d33d2></i><i class=\"w40\" data-v-fd4d33d2></i></span><span class=\"hz-skel-tag\" data-v-fd4d33d2></span>", 3)
+                      _createStaticVNode("<span class=\"hz-skel-avatar\" data-v-c791dac4></span><span class=\"hz-skel-lines\" data-v-c791dac4><i class=\"w60\" data-v-c791dac4></i><i class=\"w40\" data-v-c791dac4></i></span><span class=\"hz-skel-tag\" data-v-c791dac4></span>", 3)
                     ]))])
                   }), 64))
                 ]),
@@ -279,7 +279,7 @@ return (_ctx, _cache) => {
                       key: i,
                       class: "hz-skel-row"
                     }, [...(_cache[11] || (_cache[11] = [
-                      _createStaticVNode("<span class=\"hz-skel-avatar\" data-v-fd4d33d2></span><span class=\"hz-skel-lines\" data-v-fd4d33d2><i class=\"w60\" data-v-fd4d33d2></i><i class=\"w40\" data-v-fd4d33d2></i></span><span class=\"hz-skel-tag\" data-v-fd4d33d2></span>", 3)
+                      _createStaticVNode("<span class=\"hz-skel-avatar\" data-v-c791dac4></span><span class=\"hz-skel-lines\" data-v-c791dac4><i class=\"w60\" data-v-c791dac4></i><i class=\"w40\" data-v-c791dac4></i></span><span class=\"hz-skel-tag\" data-v-c791dac4></span>", 3)
                     ]))])
                   }), 64))
                 ]),
@@ -349,6 +349,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-fd4d33d2"]]);
+const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-c791dac4"]]);
 
 export { Page as default };

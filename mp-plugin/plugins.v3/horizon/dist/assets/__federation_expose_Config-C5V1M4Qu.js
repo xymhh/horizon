@@ -51,6 +51,8 @@ const _hoisted_25 = {
   key: 1,
   class: "hz-saved"
 };
+const _hoisted_26 = ["disabled"];
+const _hoisted_27 = ["disabled"];
 
 const {computed,reactive,ref} = await importShared('vue');
 
@@ -127,7 +129,6 @@ return (_ctx, _cache) => {
   const _component_v_switch = _resolveComponent("v-switch");
   const _component_v_icon = _resolveComponent("v-icon");
   const _component_v_text_field = _resolveComponent("v-text-field");
-  const _component_v_btn = _resolveComponent("v-btn");
 
   return (_openBlock(), _createElementBlock("div", _hoisted_1, [
     _createElementVNode("div", _hoisted_2, [
@@ -141,16 +142,13 @@ return (_ctx, _cache) => {
       _createVNode(_component_v_switch, {
         modelValue: local.enabled,
         "onUpdate:modelValue": _cache[0] || (_cache[0] = $event => ((local.enabled) = $event)),
-        color: "#d99a26",
+        color: "#e8b34b",
         "hide-details": "",
         inset: "",
         class: "hz-switch"
       }, null, 8, ["modelValue"])
     ]),
-    _cache[18] || (_cache[18] = _createElementVNode("div", { class: "hz-section-title" }, [
-      _createElementVNode("span", null, "01"),
-      _createElementVNode("strong", null, "资源渠道")
-    ], -1)),
+    _cache[16] || (_cache[16] = _createElementVNode("div", { class: "hz-section-title" }, "资源渠道", -1)),
     _createElementVNode("div", _hoisted_5, [
       (_openBlock(), _createElementBlock(_Fragment, null, _renderList(channels, (ch) => {
         return _createElementVNode("div", {
@@ -186,7 +184,7 @@ return (_ctx, _cache) => {
             _createVNode(_component_v_switch, {
               modelValue: local[ch.enabled],
               "onUpdate:modelValue": $event => ((local[ch.enabled]) = $event),
-              color: "#d99a26",
+              color: "#e8b34b",
               "hide-details": "",
               inset: "",
               class: "hz-switch"
@@ -248,10 +246,7 @@ return (_ctx, _cache) => {
         ], 2)
       }), 64))
     ]),
-    _cache[19] || (_cache[19] = _createElementVNode("div", { class: "hz-section-title" }, [
-      _createElementVNode("span", null, "02"),
-      _createElementVNode("strong", null, "转存与下载")
-    ], -1)),
+    _cache[17] || (_cache[17] = _createElementVNode("div", { class: "hz-section-title" }, "转存与下载", -1)),
     _createElementVNode("div", _hoisted_13, [
       _createElementVNode("div", {
         class: _normalizeClass(["hz-row-wrap", { open: openRow.value === 'pan115' }])
@@ -381,34 +376,25 @@ return (_ctx, _cache) => {
               _createTextVNode("已保存 " + _toDisplayString(savedAt.value), 1)
             ]))
           : _createCommentVNode("", true),
-      _cache[17] || (_cache[17] = _createElementVNode("span", { class: "hz-spacer" }, null, -1)),
-      _createVNode(_component_v_btn, {
-        variant: "text",
-        class: "hz-action-btn",
+      _cache[15] || (_cache[15] = _createElementVNode("span", { class: "hz-spacer" }, null, -1)),
+      _createElementVNode("button", {
+        type: "button",
+        class: "hz-reset",
         disabled: !dirty.value,
         onClick: onReset
-      }, {
-        default: _withCtx(() => [...(_cache[15] || (_cache[15] = [
-          _createTextVNode("还原", -1)
-        ]))]),
-        _: 1
-      }, 8, ["disabled"]),
-      _createVNode(_component_v_btn, {
-        class: "hz-save hz-action-btn",
+      }, "还原", 8, _hoisted_26),
+      _createElementVNode("button", {
+        type: "button",
+        class: "hz-save",
         disabled: !dirty.value,
         onClick: onSave
-      }, {
-        default: _withCtx(() => [...(_cache[16] || (_cache[16] = [
-          _createTextVNode("保存", -1)
-        ]))]),
-        _: 1
-      }, 8, ["disabled"])
+      }, "保存", 8, _hoisted_27)
     ])
   ]))
 }
 }
 
 };
-const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-e366c449"]]);
+const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-e80d3d26"]]);
 
 export { _export_sfc as _, Config as default };
