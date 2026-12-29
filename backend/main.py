@@ -66,9 +66,18 @@ def build_services(settings: Settings) -> HorizonServices:
     hdhaven_login._PROXY = os.environ.get("HDHAVEN_PROXY", "").strip() or None
     cd2_client.CD2_GRPC_TARGET = os.getenv("CD2_GRPC_TARGET", "clouddrive2:19798")
     # 扩展点登记：新增渠道/下载器/上传器/识别器在此登记一行，不改编排代码。
-    for name, module in (("sites", site_channels), ("re0", re0_login), ("hdhaven", hdhaven_login)):
+    # P1 端口收窄：渠道与下载器登记端口实现（凭据读独立版凭据文件），
+    # 现有路由行为不变，新用例（手动搜索）走端口。
+    from core.infra.channels.adapter import build_channels
+    from core.infra.gopeed import GopeedDownloader
+    credentials_file = settings.config_dir / "channel_credentials.json"
+    for name, channel in build_channels(
+            lambda _site: site_channels.load_credentials(credentials_file)).items():
         if name not in registry.channels:
-            registry.channels.register(name, module)
+            registry.channels.register(name, channel)
+    if "gopeed" not in registry.downloaders:
+        registry.downloaders.register(
+            "gopeed", GopeedDownloader(settings.gopeed_base_url, settings.gopeed_token))
     if "cd2" not in registry.uploaders:
         registry.uploaders.register("cd2", cd2_client)
     if "ai" not in registry.identifiers:
