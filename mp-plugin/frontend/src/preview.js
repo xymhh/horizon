@@ -18,7 +18,7 @@ const mockConfig = {
   pan115_cookie: 'demo-115-cookie', target_115: '/Alist/影视/MP/转存',
   gopeed_url: 'http://gopeed:9999', gopeed_token: 'demo-token',
   quark_path: '/app/Downloads/mp-incoming', cd2_url: 'clouddrive2:19798',
-  max_unlock_points: 0,
+  max_unlock_points: 20,
 }
 const mockApi = {
   get: async (path) => path.endsWith('/status')

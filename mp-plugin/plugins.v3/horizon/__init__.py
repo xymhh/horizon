@@ -70,7 +70,7 @@ class Horizon(_PluginBase):
     plugin_name = "视界 Horizon"
     plugin_desc = "四渠道（观影/Re0/dian115/hdhaven）聚合搜索，115 转存与夸克下载进 MP 整理链。"
     plugin_icon = "icon.png"
-    plugin_version = "0.3.3"
+    plugin_version = "0.3.4"
     plugin_author = "xymhh"
     author_url = "https://github.com/xymhh/horizon"
     plugin_config_prefix = "horizon_"
@@ -109,31 +109,29 @@ class Horizon(_PluginBase):
             _section("观影 GYING", [
                 _switch("gying_enabled", "启用"),
                 _field("gying_username", "账号"), _field("gying_password", "密码", 6, True),
-                _field("gying_cookie", "Cookie（兜底）", 12, True),
+                _field("gying_cookie", "Cookie", 12, True),
             ]),
             _section("Re0", [
                 _switch("re0_enabled", "启用"),
                 _field("re0_username", "账号"), _field("re0_password", "密码", 6, True),
-                _field("re0_cookie", "Cookie（兜底）", 12, True),
+                _field("re0_cookie", "Cookie", 12, True),
+                _field("max_unlock_points", "自动解锁上限（积分）", 6),
             ]),
             _section("dian115", [
                 _switch("dian115_enabled", "启用"),
                 _field("dian115_email", "邮箱"), _field("dian115_password", "密码", 6, True),
-                _field("dian115_cookie", "Cookie（兜底）", 12, True),
+                _field("dian115_cookie", "Cookie", 12, True),
             ]),
             _section("hdhaven", [
                 _switch("hdhaven_enabled", "启用"),
                 _field("hdhaven_username", "账号"), _field("hdhaven_password", "密码", 6, True),
-                _field("hdhaven_cookie", "Cookie（兜底）", 12, True),
+                _field("hdhaven_cookie", "Cookie", 12, True),
             ]),
             _section("转存与下载", [
-                _field("pan115_cookie", "115 Cookie", 12, True,
-                       hint="分享转存只有 Cookie 通道，MP 的 115 存储无此能力，故单独填"),
+                _field("pan115_cookie", "115 Cookie", 12, True,),
                 _field("target_115", "115 转存目录", 12),
                 _field("gopeed_url", "Gopeed 地址"), _field("gopeed_token", "Gopeed 令牌", 6, True),
-                _field("quark_path", "夸克下载目录（Gopeed 内路径）", 12),
-                _field("cd2_url", "CD2 地址"),
-                _field("max_unlock_points", "自动解锁积分上限（0=手动不限）", 6),
+                _field("quark_path", "夸克下载目录", 12),
             ]),
         ]}]
         return form, dict(DEFAULT_CONFIG)
