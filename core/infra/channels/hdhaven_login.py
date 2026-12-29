@@ -38,7 +38,7 @@ HDHAVEN_BASE = "https://hdhaven.com"
 # 可选出口代理（.env 的 HDHAVEN_PROXY，如 http://mihomo:7890）：CSX 时期
 # 浏览器与登录请求同走 MP 代理；bero 直连出口被 Turnstile 判 600010 时，
 # 浏览器求解与登录 POST 必须同走代理（token 与出口 IP 绑定），不能只走一边。
-_PROXY = os.environ.get("HDHAVEN_PROXY", "").strip() or None
+_PROXY = None  # 由适配器注入（独立版读 HDHAVEN_PROXY 环境变量）
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"

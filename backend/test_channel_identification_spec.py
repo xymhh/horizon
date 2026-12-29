@@ -80,7 +80,7 @@ def scan():
 
 def reopen():
     main._CHANNEL_MATCH_CACHE.clear()
-    main.CHANNEL_DB = main.ChannelDatabase(main.CHANNEL_DB_FILE)
+    main.services.CHANNEL_DB = main.ChannelDatabase(main.CHANNEL_DB_FILE)
 
 
 def ok(response):
@@ -154,14 +154,14 @@ class Providers:
 @pytest.fixture(autouse=True)
 def remote(monkeypatch):
     providers = Providers()
-    monkeypatch.setattr(main, "_CHANNEL_MATCH_CACHE", {})
-    monkeypatch.setattr(main, "tmdb_request", providers.tmdb)
-    monkeypatch.setattr(main, "read_horizon_env", AsyncMock(return_value={}))
-    monkeypatch.setattr(main, "get_settings_data", AsyncMock(return_value=providers.settings))
-    monkeypatch.setattr(main, "get_channels_data", AsyncMock(return_value={"a": {}, "b": {}}))
-    monkeypatch.setattr(main, "ensure_channel_db_sync", Mock())
-    monkeypatch.setattr(main, "create_media_transfer_task", providers.transfer)
-    monkeypatch.setattr(main, "get_emby_missing_data", AsyncMock(return_value={"configured": False}))
+    monkeypatch.setattr(main.services, "_CHANNEL_MATCH_CACHE", {})
+    monkeypatch.setattr(main.services, "tmdb_request", providers.tmdb)
+    monkeypatch.setattr(main.services, "read_horizon_env", AsyncMock(return_value={}))
+    monkeypatch.setattr(main.services, "get_settings_data", AsyncMock(return_value=providers.settings))
+    monkeypatch.setattr(main.services, "get_channels_data", AsyncMock(return_value={"a": {}, "b": {}}))
+    monkeypatch.setattr(main.services, "ensure_channel_db_sync", Mock())
+    monkeypatch.setattr(main.services, "create_media_transfer_task", providers.transfer)
+    monkeypatch.setattr(main.services, "get_emby_missing_data", AsyncMock(return_value={"configured": False}))
     async def advance(seconds):
         providers.elapsed += seconds
         await asyncio.sleep(0)
@@ -172,8 +172,8 @@ def remote(monkeypatch):
         finally:
             providers.elapsed += providers.duration
 
-    monkeypatch.setattr(main.channel_ai, 'now', lambda: time.time() + providers.elapsed)
-    monkeypatch.setattr(main.channel_ai, 'sleep', advance)
+    monkeypatch.setattr(main.services.channel_ai, 'now', lambda: time.time() + providers.elapsed)
+    monkeypatch.setattr(main.services.channel_ai, 'sleep', advance)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", scripted_transport)
     return providers
 
@@ -1111,7 +1111,7 @@ def test_only_unambiguous_indices_bind(remote, indexes):
 
 def test_ai_budget_stops_requests_at_limit(remote, monkeypatch, client):
     day = '2026-01-01'
-    monkeypatch.setattr(main.channel_ai, 'usage_day', lambda: day)
+    monkeypatch.setattr(main.services.channel_ai, 'usage_day', lambda: day)
     remote.enable_fake_ai(ai_daily_request_budget=1, identification_ai_rps=1000)
     remote.ai_answer = [{'input_index': i, 'title': NAME} for i in range(20)]
     results = asyncio.run(main.ai_identify_channel_titles([f'预算剧{i}' for i in range(21)], IMAGE))

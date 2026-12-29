@@ -10,7 +10,8 @@ from typing import Any
 import grpc
 from .cd2_proto import clouddrive_pb2, clouddrive_pb2_grpc
 
-CD2_GRPC_TARGET = os.getenv("CD2_GRPC_TARGET", "clouddrive2:19798")
+# 由适配器注入（独立版读 CD2_GRPC_TARGET 环境变量）；核心库不直读环境变量。
+CD2_GRPC_TARGET = "clouddrive2:19798"
 
 
 def read_token(path: Path) -> str:

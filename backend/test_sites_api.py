@@ -8,28 +8,28 @@ import backend.main as main
 class SitesApiTests(unittest.TestCase):
     def setUp(self):
         self.old=(main.ADMIN_PASSWORD,main.MOCK_DATA,main.PHASE1_STATE_FILE,main.CREDENTIALS_FILE)
-        main.ADMIN_PASSWORD="unit-test-password"; main.MOCK_DATA=False
+        main.services.ADMIN_PASSWORD ="unit-test-password"; main.services.MOCK_DATA =False
         self.temp=tempfile.TemporaryDirectory()
-        main.PHASE1_STATE_FILE=Path(self.temp.name)/"phase1.json"
-        main.CREDENTIALS_FILE=Path(self.temp.name)/"creds.json"
+        main.services.PHASE1_STATE_FILE =Path(self.temp.name)/"phase1.json"
+        main.services.CREDENTIALS_FILE =Path(self.temp.name)/"creds.json"
         main.site_channels.save_credentials(main.CREDENTIALS_FILE,{"dian115_email":"a@b.c","hdhaven_cookie":"s=1"})
         self.client=TestClient(main.app)
         self.assertEqual(self.client.post("/api/login",json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code,200)
     def tearDown(self):
-        main.ADMIN_PASSWORD,main.MOCK_DATA,main.PHASE1_STATE_FILE,main.CREDENTIALS_FILE=self.old
+        main.services.ADMIN_PASSWORD,main.services.MOCK_DATA,main.services.PHASE1_STATE_FILE,main.services.CREDENTIALS_FILE =self.old
         self.temp.cleanup()
     def test_site_search_direct(self):
         rows=[{"title":"[S01E01-E204] 凡人修仙传","url":"https://m.dian115.com/","link_type":"page",
                "remark":"需10积分 · 未解锁 · 共204集 · horizon-ref=632665:286","size":"215.16 GB",
                "sharer":"某人","resolution":["4K"],"episode":{"source_text":"S01E01-E204"}}]
-        with patch.object(main.site_channels,"search_site",return_value=rows):
+        with patch.object(main.services.site_channels,"search_site",return_value=rows):
             r=self.client.post("/api/sites/resources/search",json={"site":"dian115","tmdb_id":106449,"title":"凡人修仙传","media_type":"tv"})
         self.assertEqual(r.status_code,200,r.text)
         item=r.json()["items"][0]
         self.assertEqual((item["source"],item["points"],item["ref"],item["share_url"]),("dian115",10,"632665:286",""))
         self.assertFalse(item["unlocked"])
     def test_site_search_surfaces_error(self):
-        with patch.object(main.site_channels,"search_site",side_effect=RuntimeError("未填 hdhaven Cookie")):
+        with patch.object(main.services.site_channels,"search_site",side_effect=RuntimeError("未填 hdhaven Cookie")):
             r=self.client.post("/api/sites/resources/search",json={"site":"hdhaven","tmdb_id":106449,"title":"凡人修仙传","media_type":"tv"})
         self.assertEqual(r.status_code,200)
         self.assertIn("Cookie",r.json()["error"])
@@ -46,7 +46,7 @@ class SitesApiTests(unittest.TestCase):
         seen={}
         def fake_unlock(site,ref,points,media_type,tmdb_id,params):
             seen.update(params); return row
-        with patch.object(main.site_channels,"unlock_site",side_effect=fake_unlock), patch.object(main,"receive_to_115",fake_receive):
+        with patch.object(main.services.site_channels,"unlock_site",side_effect=fake_unlock), patch.object(main.services,"receive_to_115",fake_receive):
             r=self.client.post("/api/sites/resources/transfer",json={"site":"dian115","confirm_paid":True,"tmdb_id":106449,"media_type":"tv",
                 "resource":{"points":10,"unlocked":False,"ref":"632665:286","share_url":"","remark":"需10积分 · 未解锁 · horizon-ref=632665:286"}})
         self.assertEqual(r.status_code,200,r.text)
@@ -54,7 +54,7 @@ class SitesApiTests(unittest.TestCase):
         # 手动确认即授权该条积分，上限默认 0 也不能拦
         self.assertGreaterEqual(seen.get("max_unlock_points") or 0,10)
     def test_transfer_error_is_422_with_detail(self):
-        with patch.object(main.site_channels,"unlock_site",side_effect=RuntimeError("dian115 解锁失败原因")):
+        with patch.object(main.services.site_channels,"unlock_site",side_effect=RuntimeError("dian115 解锁失败原因")):
             r=self.client.post("/api/sites/resources/transfer",json={"site":"dian115","confirm_paid":True,"tmdb_id":106449,"media_type":"tv",
                 "resource":{"points":10,"unlocked":False,"ref":"632665:286","share_url":"","remark":"需10积分 · 未解锁 · horizon-ref=632665:286"}})
         self.assertEqual(r.status_code,422)
@@ -77,8 +77,8 @@ class SitesApiTests(unittest.TestCase):
             self.assertEqual(kwargs["solver_url"],"https://solver.example")
             self.assertEqual(kwargs["solver_key"],"key-value")
             return {"ok":True,"cookie":"hdh_session=fresh"}
-        with patch.object(main.hdhaven_login,"get_cookie",new=AsyncMock(side_effect=fake_login)), \
-             patch.object(main.site_channels,"verify_channel",return_value={"account":"user"}):
+        with patch.object(main.services.hdhaven_login,"get_cookie",new=AsyncMock(side_effect=fake_login)), \
+             patch.object(main.services.site_channels,"verify_channel",return_value={"account":"user"}):
             r=self.client.post("/api/channels/hdhaven/login",json={
                 "hdhaven_username":"user","hdhaven_password":"pass",
                 "hdhaven_turnstile_solver_url":"https://solver.example",
@@ -100,25 +100,25 @@ class ChannelIsolationTests(unittest.TestCase):
         import asyncio
         from unittest.mock import AsyncMock, patch as _patch
         creds = {"hdhaven_username": "u", "hdhaven_password": "p", "hdhaven_cookie": ""}
-        with _patch.object(main.site_channels, "load_credentials", return_value=dict(creds)), \
-             _patch.object(main.hdhaven_login, "get_cookie", new=AsyncMock(side_effect=AssertionError("不应触发 hdhaven 登录"))):
+        with _patch.object(main.services.site_channels, "load_credentials", return_value=dict(creds)), \
+             _patch.object(main.services.hdhaven_login, "get_cookie", new=AsyncMock(side_effect=AssertionError("不应触发 hdhaven 登录"))):
             params = asyncio.run(main.channel_params("dian115"))
         self.assertEqual(params["hdhaven_username"], "u")
 
     def test_hdhaven_search_refreshes_expired_session_once(self):
         from unittest.mock import AsyncMock
-        from backend.channels import HdhavenAuthError
+        from core.infra.channels.sites import HdhavenAuthError
         from fastapi.testclient import TestClient as _TC
         old_password=main.ADMIN_PASSWORD
-        main.ADMIN_PASSWORD="sites-refresh-test"
+        main.services.ADMIN_PASSWORD ="sites-refresh-test"
         client=_TC(main.app)
         client.post("/api/login",json={"username":main.ADMIN_USERNAME,"credential":main.ADMIN_PASSWORD})
         rows=[]
-        with patch.object(main.site_channels,"load_credentials",return_value={"hdhaven_cookie":"old"}), \
-             patch.object(main,"channel_params",new=AsyncMock(side_effect=[{"hdhaven_cookie":"old"},{"hdhaven_cookie":"new"}])) as params, \
-             patch.object(main.site_channels,"search_site",side_effect=[HdhavenAuthError("expired"),rows]) as search:
+        with patch.object(main.services.site_channels,"load_credentials",return_value={"hdhaven_cookie":"old"}), \
+             patch.object(main.services,"channel_params",new=AsyncMock(side_effect=[{"hdhaven_cookie":"old"},{"hdhaven_cookie":"new"}])) as params, \
+             patch.object(main.services.site_channels,"search_site",side_effect=[HdhavenAuthError("expired"),rows]) as search:
             response=client.post("/api/sites/resources/search",json={"site":"hdhaven","tmdb_id":106449,"title":"凡人修仙传","media_type":"tv"})
-        main.ADMIN_PASSWORD=old_password
+        main.services.ADMIN_PASSWORD =old_password
         self.assertEqual(response.status_code,200,response.text)
         self.assertFalse(response.json()["upstream_unavailable"])
         self.assertEqual(params.await_count,2)
@@ -127,7 +127,7 @@ class ChannelIsolationTests(unittest.TestCase):
 
     def test_re0_cookie_search_uses_web_group_data(self):
         import json as _json
-        from backend import channels
+        from core.infra.channels import sites as channels
         group = {"115": [{"slug": "abc", "title": "凡人", "remark": "4K", "unlock_points": 4,
                           "is_unlocked": False, "share_size": "10GB", "website": "115",
                           "video_resolution": ["4K"], "subtitle_language": ["简中"],
@@ -148,7 +148,7 @@ class ChannelIsolationTests(unittest.TestCase):
 class Receive115ShareTests(unittest.TestCase):
     def test_receive_uses_real_top_level_file_ids(self):
         import io, json as _json, urllib.parse
-        from backend import channels
+        from core.infra.channels import sites as channels
         bodies = []
         class Resp(io.BytesIO):
             def __enter__(self): return self
@@ -170,7 +170,7 @@ class Receive115ShareTests(unittest.TestCase):
 
     def test_receive_wraps_folder_and_renames_inside(self):
         import io, json as _json, urllib.parse
-        from backend import channels
+        from core.infra.channels import sites as channels
         renames, bodies = [], []
         listings = [
             [],  # 目标目录还没有套文件夹
@@ -210,7 +210,7 @@ class Receive115ShareTests(unittest.TestCase):
 
     def test_receive_already_exists_still_renames_in_wrap_folder(self):
         import io, json as _json, urllib.parse
-        from backend import channels
+        from core.infra.channels import sites as channels
         renames = []
         listings = [
             [{"cid": "wrap1", "n": "信号 (2016) {tmdb-64840}", "fc": "1"}],
@@ -244,7 +244,7 @@ class ChannelStatusTests(unittest.TestCase):
     def test_status_isolates_channel_errors(self):
         from fastapi.testclient import TestClient as _TC
         old = (main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE)
-        main.ADMIN_PASSWORD = "test-admin"; main.MOCK_DATA = False
+        main.services.ADMIN_PASSWORD = "test-admin"; main.services.MOCK_DATA = False
         try:
             client = _TC(main.app)
             client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD})
@@ -254,8 +254,8 @@ class ChannelStatusTests(unittest.TestCase):
                 if site == "hdhaven":
                     raise RuntimeError("未拿到登录态")
                 return {"account": site + "-user", "points": 123}
-            with patch.object(main.site_channels, "load_credentials", return_value=creds), \
-                 patch.object(main.site_channels, "channel_profile", side_effect=fake_profile):
+            with patch.object(main.services.site_channels, "load_credentials", return_value=creds), \
+                 patch.object(main.services.site_channels, "channel_profile", side_effect=fake_profile):
                 r = client.get("/api/channels/status")
             self.assertEqual(r.status_code, 200, r.text)
             body = r.json()
@@ -264,14 +264,14 @@ class ChannelStatusTests(unittest.TestCase):
             self.assertFalse(body["hdhaven"]["logged"])
             self.assertIn("登录态", body["hdhaven"]["error"])
         finally:
-            main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE = old
+            main.services.ADMIN_PASSWORD, main.services.MOCK_DATA, main.services.PHASE1_STATE_FILE = old
 
 
 class ChannelToggleTests(SitesApiTests):
     def test_disable_channel_skips_search_and_status(self):
         r=self.client.put("/api/channels/hdhaven/enabled",json={"enabled":False})
         self.assertEqual((r.status_code,r.json()["enabled"]),(200,False),r.text)
-        with patch.object(main.site_channels,"search_site",side_effect=AssertionError("停用渠道不应搜索")):
+        with patch.object(main.services.site_channels,"search_site",side_effect=AssertionError("停用渠道不应搜索")):
             r=self.client.post("/api/sites/resources/search",json={"site":"hdhaven","tmdb_id":1,"media_type":"tv"})
         self.assertEqual((r.json()["items"],r.json()["error"]),([],None))
         status=self.client.get("/api/channels/status").json()
@@ -285,6 +285,6 @@ class ChannelToggleTests(SitesApiTests):
 
     def test_unconfigured_channel_search_is_silent(self):
         main.site_channels.save_credentials(main.CREDENTIALS_FILE,{"hdhaven_cookie":None})
-        with patch.object(main.site_channels,"search_site",side_effect=AssertionError("未配置不应搜索")):
+        with patch.object(main.services.site_channels,"search_site",side_effect=AssertionError("未配置不应搜索")):
             r=self.client.post("/api/sites/resources/search",json={"site":"hdhaven","tmdb_id":1,"media_type":"tv"})
         self.assertEqual((r.json()["items"],r.json()["error"]),([],None))

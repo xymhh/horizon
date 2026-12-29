@@ -30,10 +30,10 @@ def add_history():
 
 @pytest.fixture
 def submit(monkeypatch):
-    monkeypatch.setattr(main, 'get_settings_data', AsyncMock(return_value={'max_downloads': 1}))
-    monkeypatch.setattr(main.shutil, 'disk_usage', lambda path: SimpleNamespace(free=100 * 1024**3))
+    monkeypatch.setattr(main.services, 'get_settings_data', AsyncMock(return_value={'max_downloads': 1}))
+    monkeypatch.setattr(main.services.shutil, 'disk_usage', lambda path: SimpleNamespace(free=100 * 1024**3))
     request = AsyncMock(return_value='new-remote')
-    monkeypatch.setattr(main, 'submit_gopeed_resolved_file', request)
+    monkeypatch.setattr(main.services, 'submit_gopeed_resolved_file', request)
     return request
 
 
@@ -47,7 +47,7 @@ def test_unavailable_list_preserves_old_rows_and_upload_processing(monkeypatch, 
     add_task('uncertain', 'pending_reconciliation', 'submit')
     add_task('upload', 'pending_upload', 'upload')
     upload = AsyncMock()
-    monkeypatch.setattr(main, '_owned_upload_step', upload)
+    monkeypatch.setattr(main.services, '_owned_upload_step', upload)
 
     def handler(request):
         if payload == 'timeout':
@@ -74,7 +74,7 @@ def test_complete_snapshot_applies_missing_ttl(monkeypatch, submit):
     add_task('recent', 'downloading', 'download', 'new')
     main.CHANNEL_DB.update_media_task('recent', downloaded=10)
     listing = AsyncMock(return_value={'data': {'tasks': [], 'total': 0}})
-    monkeypatch.setattr(main, 'gopeed_request', listing)
+    monkeypatch.setattr(main.services, 'gopeed_request', listing)
     asyncio.run(main.sync_media_transfer_tasks())
     assert main.CHANNEL_DB.get_media_task('old')['status'] == 'failed'
     assert main.CHANNEL_DB.get_media_task('recent')['status'] == 'downloading'
@@ -110,7 +110,7 @@ def test_old_submission_recovers_after_outage_and_ambiguous_match(monkeypatch, s
     add_history()
     task = {'id': 'one', 'name': main.gopeed_reconciliation_name('pending', 'pending.mkv')}
     listing = AsyncMock(side_effect=[{}, [task, dict(task, id='two')], [task]])
-    monkeypatch.setattr(main, 'gopeed_request', listing)
+    monkeypatch.setattr(main.services, 'gopeed_request', listing)
     for _ in range(2):
         assert asyncio.run(main.reconcile_gopeed_submissions()) == 0
         assert main.CHANNEL_DB.get_media_task('pending')['status'] == 'pending_reconciliation'
@@ -127,7 +127,7 @@ def test_delayed_snapshot_cannot_overwrite_new_binding(monkeypatch):
                                           gopeed_task_id='confirmed')
         return []
 
-    monkeypatch.setattr(main, 'gopeed_request', delayed_response)
+    monkeypatch.setattr(main.services, 'gopeed_request', delayed_response)
     assert asyncio.run(main.reconcile_gopeed_submissions()) == 0
     assert main.CHANNEL_DB.get_media_task('pending')['status'] == 'downloading'
 
@@ -137,7 +137,7 @@ def test_incomplete_snapshot_preserves_uploaded_source(monkeypatch, tmp_path):
     source = tmp_path / 'keep.mkv'
     source.write_bytes(b'keep')
     listing = AsyncMock(return_value={'data': [], 'total': 1})
-    monkeypatch.setattr(main, 'gopeed_request', listing)
+    monkeypatch.setattr(main.services, 'gopeed_request', listing)
     asyncio.run(main._finish_owned_upload('upload', source, 4))
     assert source.read_bytes() == b'keep'
     assert main.CHANNEL_DB.get_media_task('upload')['status'] == 'uploading'
@@ -171,12 +171,12 @@ def test_channel_precheck_finds_old_active_episode(monkeypatch, submit):
     with main.CHANNEL_DB.connect() as db:
         db.execute("UPDATE media_transfer_tasks SET tmdb_id=77, season=1, episode=1")
     add_history()
-    monkeypatch.setattr(main, 'load_canonical_subscriptions', AsyncMock(return_value=({}, [{'tmdb_id': 77}])))
-    monkeypatch.setattr(main, 'get_emby_missing_data', AsyncMock(return_value={
+    monkeypatch.setattr(main.services, 'load_canonical_subscriptions', AsyncMock(return_value=({}, [{'tmdb_id': 77}])))
+    monkeypatch.setattr(main.services, 'get_emby_missing_data', AsyncMock(return_value={
         'configured': True, 'missing': [{'season': 1, 'episode': 1}],
     }))
     create = AsyncMock()
-    monkeypatch.setattr(main, 'create_media_transfer_task', create)
+    monkeypatch.setattr(main.services, 'create_media_transfer_task', create)
     row = {'channel_id': '1', 'message_id': 1, 'media_type': 'tv', 'tmdb_id': 77,
            'title': 'show S01E01', 'link': 'https://pan.quark.cn/s/other'}
     asyncio.run(main.auto_transfer_channel_rows([row]))
@@ -200,8 +200,8 @@ def test_compare_wait_is_named_with_due_time():
 def test_download_scheduler_cycle_releases_without_upload_sync(monkeypatch):
     reconcile = AsyncMock()
     start = AsyncMock(return_value=1)
-    monkeypatch.setattr(main, 'reconcile_pending_submissions', reconcile)
-    monkeypatch.setattr(main, 'start_pending_episode_downloads', start)
+    monkeypatch.setattr(main.services, 'reconcile_pending_submissions', reconcile)
+    monkeypatch.setattr(main.services, 'start_pending_episode_downloads', start)
     assert asyncio.run(main.download_scheduler_cycle()) == 1
     reconcile.assert_awaited_once_with()
     start.assert_awaited_once_with()

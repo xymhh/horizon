@@ -50,7 +50,7 @@ class ChannelMatchingTests(unittest.TestCase):
             return ({"results": [{"id": 77, "title": "广州风云", "release_date": "2026-01-01", "media_type": "movie"}]}, "https://image.tmdb.org/t/p")
 
         item = {"id": 1, "title": "广州风云（2026）4K 60FPS S01E01-E16"}
-        with patch.object(main, "tmdb_request", fake_tmdb):
+        with patch.object(main.services, "tmdb_request", fake_tmdb):
             result = asyncio.run(main.match_channel_message(item, "https://image.tmdb.org/t/p"))
         self.assertIsNotNone(result)
         self.assertEqual(result["tmdb_id"], 77)
@@ -62,18 +62,18 @@ class ChannelMatchingTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         async def fake_tmdb(path, params=None):
             if path == "search/multi":
                 return ({"results": [{"id": 64840, "name": "信号", "first_air_date": "2024-01-01", "media_type": "tv", "poster_path": "/poster.jpg", "vote_average": 8.2}]}, "https://image.tmdb.org/t/p")
             return ({"id": 64840, "name": "信号", "first_air_date": "2024-01-01", "number_of_episodes": 8, "genres": [{"id": 16}]}, "https://image.tmdb.org/t/p")
         with tempfile.TemporaryDirectory() as folder:
             old = main.CHANNEL_DB
-            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.db")
+            main.services.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.db")
             try:
                 main._CHANNEL_MATCH_CACHE.clear()
                 item = {"id": 101, "title": "信号 (2024) 更新EP8", "link": "https://pan.quark.cn/s/signal", "text": "信号 (2024) 更新EP8"}
-                with patch.object(main, "tmdb_request", fake_tmdb):
+                with patch.object(main.services, "tmdb_request", fake_tmdb):
                     matched = asyncio.run(main.match_channel_message(item, "https://image.tmdb.org/t/p"))
                 main.CHANNEL_DB.upsert_message("channel", main.db_item_from_match(item, matched))
                 row = main.CHANNEL_DB.get_message("channel", 101)
@@ -81,7 +81,7 @@ class ChannelMatchingTests(unittest.TestCase):
                 self.assertEqual(row["matched_year"], "2024")
                 self.assertEqual(row["tmdb_id"], 64840)
             finally:
-                main.CHANNEL_DB = old
+                main.services.CHANNEL_DB = old
 
     def test_tg_session_is_copied_to_writable_directory_without_touching_source(self):
         import asyncio
@@ -96,7 +96,7 @@ class ChannelMatchingTests(unittest.TestCase):
             (source.parent / "user_session.session-wal").write_bytes(b"wal-data")
             target_root = root / "secrets"
             old_root = main.TG_SESSION_WORK_ROOT
-            main.TG_SESSION_WORK_ROOT = target_root
+            main.services.TG_SESSION_WORK_ROOT = target_root
             try:
                 work_dir, local = asyncio.run(main.copy_tg_session_to_writable(source, "test"))
                 self.assertEqual(local.read_bytes(), b"session-data")
@@ -104,7 +104,7 @@ class ChannelMatchingTests(unittest.TestCase):
                 self.assertEqual(source.read_bytes(), b"session-data")
                 self.assertTrue(str(local).startswith(str(target_root)))
             finally:
-                main.TG_SESSION_WORK_ROOT = old_root
+                main.services.TG_SESSION_WORK_ROOT = old_root
 
     def test_same_name_animation_is_disambiguated_or_waits_for_confirmation(self):
         import asyncio
@@ -115,7 +115,7 @@ class ChannelMatchingTests(unittest.TestCase):
                 {"id": 106449, "name": "凡人修仙传", "first_air_date": "2020-01-01", "media_type": "tv", "genre_ids": [16], "poster_path": "/anime"},
                 {"id": 999001, "name": "凡人修仙传", "first_air_date": "2025-01-01", "media_type": "tv", "genre_ids": [18], "poster_path": "/live"},
             ]}, "https://image.tmdb.org/t/p")
-        with patch.object(main, "tmdb_request", fake_tmdb):
+        with patch.object(main.services, "tmdb_request", fake_tmdb):
             result = asyncio.run(main.match_channel_title("凡人修仙传 动漫 更新至EP120", "https://image.tmdb.org/t/p"))
         self.assertEqual(result["tmdb_id"], 106449)
         self.assertEqual(result["match_status"], "matched")
@@ -131,7 +131,7 @@ class ChannelMatchingTests(unittest.TestCase):
                 ]}, "https://image.tmdb.org/t/p")
             ident=int(path.split("/")[-1])
             return ({"id":ident,"name":"同名剧","first_air_date":"2021-01-01" if ident==100001 else "2022-01-01","number_of_episodes":12}, "https://image.tmdb.org/t/p")
-        with patch.object(main, "read_phase1_state", return_value={"subscriptions":[{"title":"同名剧","tmdb_id":100002,"media_type":"tv"}]}), patch.object(main, "tmdb_request", fake_tmdb):
+        with patch.object(main.services, "read_phase1_state", return_value={"subscriptions":[{"title":"同名剧","tmdb_id":100002,"media_type":"tv"}]}), patch.object(main.services, "tmdb_request", fake_tmdb):
             result = asyncio.run(main.match_channel_title("同名剧 更新至EP8", "https://image.tmdb.org/t/p"))
         self.assertEqual(result["tmdb_id"], 100002)
         self.assertEqual(result["match_reason"], "按视界订阅 TMDB ID 精确选择")
@@ -147,7 +147,7 @@ class ChannelMatchingTests(unittest.TestCase):
             return ({"id": 100002, "name": "同名剧", "first_air_date": "2022-01-01", "number_of_episodes": 100, "genres": [{"id": 16}]}, "https://image.tmdb.org/t/p")
         item = {"id": 19, "title": "同名剧 动漫 更新至EP90", "link": "https://pan.quark.cn/s/ep90"}
         existing = {"tmdb_id": 100001, "media_type": "tv", "matched_title": "同名剧", "matched_year": "2021", "title": item["title"]}
-        with patch.object(main, "read_phase1_state", return_value={"subscriptions": [{"title": "同名剧", "tmdb_id": 100002, "media_type": "tv"}]}), patch.object(main, "tmdb_request", fake_tmdb):
+        with patch.object(main.services, "read_phase1_state", return_value={"subscriptions": [{"title": "同名剧", "tmdb_id": 100002, "media_type": "tv"}]}), patch.object(main.services, "tmdb_request", fake_tmdb):
             result = asyncio.run(main.match_synced_channel_message(item, existing, "https://image.tmdb.org/t/p"))
         self.assertEqual(result["tmdb_id"], 100002)
         self.assertEqual(result["match_reason"], "按视界订阅 TMDB ID 精确选择")
@@ -164,7 +164,7 @@ class ChannelMatchingTests(unittest.TestCase):
                     {"id": 2020, "title": "大鼻子情圣", "release_date": "2020-01-01", "media_type": "movie"},
                 ]}, "https://image.tmdb.org/t/p")
             raise AssertionError("Movie candidates need no TV detail request")
-        with patch.object(main, "read_phase1_state", return_value={}), patch.object(main, "tmdb_request", fake_tmdb):
+        with patch.object(main.services, "read_phase1_state", return_value={}), patch.object(main.services, "tmdb_request", fake_tmdb):
             result = asyncio.run(main.match_channel_title("大鼻子情圣 (1990)", "https://image.tmdb.org/t/p"))
         self.assertEqual(result["tmdb_id"], 1990)
         self.assertEqual(result["year"], "1990")
@@ -177,7 +177,7 @@ class ChannelMatchingTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         async def fake_tmdb(path, params=None):
             if path == "search/multi":
                 self.assertEqual(params["query"], "冬季")
@@ -189,18 +189,18 @@ class ChannelMatchingTests(unittest.TestCase):
             return ({"id": ident, "name": "冬季", "first_air_date": "2026-01-01" if ident == 322052 else "2020-01-01", "number_of_episodes": 10}, "https://image.tmdb.org/t/p")
         with tempfile.TemporaryDirectory() as folder:
             old = main.CHANNEL_DB
-            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.db")
+            main.services.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.db")
             try:
                 main._CHANNEL_MATCH_CACHE.clear()
                 main.CHANNEL_DB.upsert_message("channel", {"id": 1, "title": "冬季 (2026) S01全10集 1080P SDR 内封简繁字幕", "link": "https://pan.quark.cn/s/winter", "link_status": "ok", "date": "2026-12-24T16:08:29+00:00"})
-                with patch.object(main, "read_phase1_state", return_value={}), patch.object(main, "tmdb_request", fake_tmdb):
+                with patch.object(main.services, "read_phase1_state", return_value={}), patch.object(main.services, "tmdb_request", fake_tmdb):
                     asyncio.run(main.backfill_unmatched_channel_messages())
                 row = main.CHANNEL_DB.get_message("channel", 1)
                 self.assertEqual(row["tmdb_id"], 322052)
                 self.assertEqual(row["match_status"], "matched")
                 self.assertIn("标题年份 2026", row["match_reason"])
             finally:
-                main.CHANNEL_DB = old
+                main.services.CHANNEL_DB = old
 
     def test_double_name_title_retries_first_name_with_year(self):
         import asyncio
@@ -217,7 +217,7 @@ class ChannelMatchingTests(unittest.TestCase):
             ident = int(path.split("/")[-1])
             return ({"id": ident, "name": "明日乐园", "first_air_date": "2026-01-01" if ident == 294484 else "2020-01-01", "number_of_episodes": 4}, "https://image.tmdb.org/t/p")
         main._CHANNEL_MATCH_CACHE.clear()
-        with patch.object(main, "read_phase1_state", return_value={}), patch.object(main, "tmdb_request", fake_tmdb):
+        with patch.object(main.services, "read_phase1_state", return_value={}), patch.object(main.services, "tmdb_request", fake_tmdb):
             result = asyncio.run(main.match_channel_title("明日乐园 末日乐园(2026)【更04集】【钟楚曦/尹昉】", "https://image.tmdb.org/t/p"))
         self.assertEqual(result["tmdb_id"], 294484)
         self.assertEqual(result["match_status"], "matched")
@@ -232,7 +232,7 @@ class ChannelMatchingTests(unittest.TestCase):
                 {"id": 1950, "title": "大鼻子情圣", "release_date": "1950-01-01", "media_type": "movie"},
             ]}, "https://image.tmdb.org/t/p")
         main._CHANNEL_MATCH_CACHE.clear()
-        with patch.object(main, "read_phase1_state", return_value={}), patch.object(main, "tmdb_request", fake_tmdb):
+        with patch.object(main.services, "read_phase1_state", return_value={}), patch.object(main.services, "tmdb_request", fake_tmdb):
             first = asyncio.run(main.match_channel_title("大鼻子情圣 (1990)", "https://image.tmdb.org/t/p"))
             second = asyncio.run(main.match_channel_title("大鼻子情圣 (1950)", "https://image.tmdb.org/t/p"))
         self.assertEqual(first["tmdb_id"], 1990)
@@ -250,7 +250,7 @@ class ChannelMatchingTests(unittest.TestCase):
                 ]}, "https://image.tmdb.org/t/p")
             ident=int(path.split("/")[-1])
             return ({"id":ident,"name":"同名剧","first_air_date":"2021-01-01" if ident==100001 else "2022-01-01","number_of_episodes":12}, "https://image.tmdb.org/t/p")
-        with patch.object(main, "tmdb_request", fake_tmdb):
+        with patch.object(main.services, "tmdb_request", fake_tmdb):
             result = asyncio.run(main.match_channel_title("同名剧 更新至EP8", "https://image.tmdb.org/t/p"))
         self.assertEqual(result["match_status"], "needs_confirmation")
         self.assertEqual(len(result["match_candidates"]), 2)
@@ -272,17 +272,17 @@ class ManualInboxTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             old = (main.ADMIN_PASSWORD, main.MOCK_DATA, main.DATA_DIR, main.PHASE1_STATE_FILE, main.CHANNEL_DB)
-            main.ADMIN_PASSWORD = "unit-test-password"
-            main.MOCK_DATA = False
-            main.DATA_DIR = Path(folder) / "plugin-data"
-            main.PHASE1_STATE_FILE = Path(folder) / "state.json"
-            from backend.channel_db import ChannelDatabase
-            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.db")
+            main.services.ADMIN_PASSWORD = "unit-test-password"
+            main.services.MOCK_DATA = False
+            main.services.DATA_DIR = Path(folder) / "plugin-data"
+            main.services.PHASE1_STATE_FILE = Path(folder) / "state.json"
+            from core.infra.sqlite_channel_repo import ChannelDatabase
+            main.services.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.db")
             main.CHANNEL_DB.upsert_message("channel-1", {"id": 19, "title": "星际变种 (2025) 4K S01E01", "matched_title": "星际变种", "link": "https://pan.quark.cn/s/abc", "text": "原始频道消息全文", "tmdb_id": 77, "media_type": "movie", "link_status": "ok"})
             try:
                 client = TestClient(main.app)
                 self.assertEqual(client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
-                with patch.object(main, "submit_gopeed_task", fake_submit), patch.object(main, "check_quark_link", return_value=True):
+                with patch.object(main.services, "submit_gopeed_task", fake_submit), patch.object(main.services, "check_quark_link", return_value=True):
                     response = client.post("/api/channel-actions", json={"channel_id": "channel-1", "message_id": 19, "action": "transfer", "title": "星际变种 (2025) 4K S01E01"})
                 self.assertEqual(response.status_code, 200, response.text)
                 body = response.json()
@@ -293,7 +293,7 @@ class ManualInboxTests(unittest.TestCase):
                 self.assertEqual(main.CHANNEL_DB.list_media_tasks()[0]["tmdb_id"], 77)
                 self.assertFalse((main.DATA_DIR / "manual_inbox.json").exists())
             finally:
-                main.ADMIN_PASSWORD, main.MOCK_DATA, main.DATA_DIR, main.PHASE1_STATE_FILE, main.CHANNEL_DB = old
+                main.services.ADMIN_PASSWORD, main.services.MOCK_DATA, main.services.DATA_DIR, main.services.PHASE1_STATE_FILE, main.services.CHANNEL_DB = old
 
     def test_unsubscribed_ambiguous_transfer_only_enters_manual_confirmation(self):
         import tempfile
@@ -301,18 +301,18 @@ class ManualInboxTests(unittest.TestCase):
         from unittest.mock import patch
         from fastapi.testclient import TestClient
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         with tempfile.TemporaryDirectory() as folder:
             old = (main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE, main.CHANNEL_DB)
-            main.ADMIN_PASSWORD = "unit-test-password"
-            main.MOCK_DATA = True
-            main.PHASE1_STATE_FILE = Path(folder) / "state.json"
-            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.sqlite")
+            main.services.ADMIN_PASSWORD = "unit-test-password"
+            main.services.MOCK_DATA = True
+            main.services.PHASE1_STATE_FILE = Path(folder) / "state.json"
+            main.services.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.sqlite")
             main.CHANNEL_DB.upsert_message("c", {"id": 9, "title": "大鼻子情圣", "link": "https://pan.quark.cn/s/share", "match_status": "needs_confirmation", "match_reason": "版本待确认", "match_candidates": [{"tmdb_id": 1, "title": "候选", "year": "2021", "media_type": "movie"}]})
             try:
                 client = TestClient(main.app)
                 self.assertEqual(client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
-                with patch.object(main, "get_settings_data", return_value={"monitor_channels": "c"}):
+                with patch.object(main.services, "get_settings_data", return_value={"monitor_channels": "c"}):
                     response = client.post("/api/channel-actions", json={"channel_id": "c", "message_id": 9, "action": "transfer"})
                     queues = client.get("/api/queues")
                 self.assertEqual(response.status_code, 200, response.text)
@@ -322,7 +322,7 @@ class ManualInboxTests(unittest.TestCase):
                 self.assertEqual(confirmations[0]["status"], "waiting")
                 self.assertEqual(main.CHANNEL_DB.list_media_tasks(), [])
             finally:
-                main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE, main.CHANNEL_DB = old
+                main.services.ADMIN_PASSWORD, main.services.MOCK_DATA, main.services.PHASE1_STATE_FILE, main.services.CHANNEL_DB = old
 
 
 if __name__ == "__main__":

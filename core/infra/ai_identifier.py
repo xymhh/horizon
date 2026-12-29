@@ -13,7 +13,7 @@ from typing import Callable
 
 import httpx
 
-from .channel_db import ChannelDatabase
+from core.infra.sqlite_channel_repo import ChannelDatabase
 
 CACHE_VERSION = 'ai-title-v3'
 CACHE_SECONDS = 30 * 86400

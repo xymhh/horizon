@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.channel_db import ChannelDatabase
+from core.infra.sqlite_channel_repo import ChannelDatabase
 
 
 class ChannelDatabaseTests(unittest.TestCase):
@@ -126,16 +126,16 @@ class ChannelDatabaseTests(unittest.TestCase):
             return dict(settings)
         old = (main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE, main.CHANNEL_DB)
         with tempfile.TemporaryDirectory() as folder:
-            main.ADMIN_PASSWORD = "unit-test-password"
-            main.MOCK_DATA = True
-            main.PHASE1_STATE_FILE = Path(folder) / "state.json"
-            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.db")
+            main.services.ADMIN_PASSWORD = "unit-test-password"
+            main.services.MOCK_DATA = True
+            main.services.PHASE1_STATE_FILE = Path(folder) / "state.json"
+            main.services.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.db")
             for message_id, tmdb_id, year in ((1, 2021, "2021"), (2, 2026, "2026")):
                 main.CHANNEL_DB.upsert_message("channel", {"id": message_id, "title": f"雪中悍刀行 ({year})", "matched_title": "雪中悍刀行", "matched_year": year, "tmdb_id": tmdb_id, "media_type": "tv", "link": f"https://example.test/{message_id}"})
             try:
                 client = TestClient(main.app)
                 self.assertEqual(client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
-                with patch.object(main, "get_settings_data", get_settings):
+                with patch.object(main.services, "get_settings_data", get_settings):
                     # A legacy title is ambiguous across two channel-confirmed TMDB IDs.
                     legacy = client.get("/api/subscriptions").json()["items"]
                     self.assertEqual(legacy, [])
@@ -149,7 +149,7 @@ class ChannelDatabaseTests(unittest.TestCase):
                     self.assertEqual(settings["subscription_whitelist"], "雪中悍刀行")
                     self.assertEqual(json.loads(main.PHASE1_STATE_FILE.read_text(encoding="utf-8"))["subscriptions"], [])
             finally:
-                main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE, main.CHANNEL_DB = old
+                main.services.ADMIN_PASSWORD, main.services.MOCK_DATA, main.services.PHASE1_STATE_FILE, main.services.CHANNEL_DB = old
 
     def test_legacy_whitelist_maps_only_unique_channel_tmdb_match(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -241,18 +241,18 @@ class ChannelDatabaseTests(unittest.TestCase):
             return {"channel": {"title": "频道名", "username": "feed"}}
         with tempfile.TemporaryDirectory() as folder:
             old=(main.CHANNEL_DB,main.ADMIN_PASSWORD,main.MOCK_DATA)
-            main.CHANNEL_DB=ChannelDatabase(Path(folder)/"messages.db")
+            main.services.CHANNEL_DB =ChannelDatabase(Path(folder)/"messages.db")
             main.CHANNEL_DB.upsert_message("channel", {"id":4,"title":"现在就出发 第2季 第4期 2026-12-23","link":"https://example.test/share","link_type":"quark","link_status":"ok"})
-            main.ADMIN_PASSWORD="unit-test-password";main.MOCK_DATA=False
+            main.services.ADMIN_PASSWORD ="unit-test-password";main.services.MOCK_DATA =False
             try:
                 client=TestClient(main.app);self.assertEqual(client.post("/api/login",json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code,200)
-                with patch.object(main,"get_channels_data",channels):
+                with patch.object(main.services,"get_channels_data",channels):
                     response=client.get("/api/media-resources/777?title=%E7%8E%B0%E5%9C%A8%E5%B0%B1%E5%87%BA%E5%8F%91&media_type=tv")
                 self.assertEqual(response.status_code,200,response.text)
                 self.assertEqual(response.json()["items"][0]["title"],"现在就出发 第2季 第4期 2026-12-23")
                 self.assertEqual(response.json()["items"][0]["channel_title"],"频道名")
             finally:
-                main.CHANNEL_DB,main.ADMIN_PASSWORD,main.MOCK_DATA=old
+                main.services.CHANNEL_DB,main.services.ADMIN_PASSWORD,main.services.MOCK_DATA =old
 
     def test_detail_resources_finds_tmdb_match_in_inactive_channel_history(self):
         from unittest.mock import patch
@@ -262,14 +262,14 @@ class ChannelDatabaseTests(unittest.TestCase):
             return {"active-channel": {"title": "当前频道"}}
         with tempfile.TemporaryDirectory() as folder:
             old=(main.CHANNEL_DB,main.ADMIN_PASSWORD,main.MOCK_DATA)
-            main.CHANNEL_DB=ChannelDatabase(Path(folder)/"messages.db")
+            main.services.CHANNEL_DB =ChannelDatabase(Path(folder)/"messages.db")
             for message_id in range(73):
                 main.CHANNEL_DB.upsert_message("removed-channel", {"id":message_id+1,"title":f"遮天 (2023) 更新第{message_id+1}集","matched_title":"遮天","matched_year":"2023","tmdb_id":224839,"media_type":"tv","link":f"https://example.test/{message_id}","link_type":"quark","link_status":"ok"})
             main.CHANNEL_DB.upsert_message("removed-channel", {"id":100,"title":"现在就出发 第2季 第1期 2026-12-23","link":"https://example.test/variety","link_type":"quark","link_status":"ok"})
-            main.ADMIN_PASSWORD="unit-test-password";main.MOCK_DATA=False
+            main.services.ADMIN_PASSWORD ="unit-test-password";main.services.MOCK_DATA =False
             try:
                 client=TestClient(main.app);self.assertEqual(client.post("/api/login",json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code,200)
-                with patch.object(main,"get_channels_data",channels):
+                with patch.object(main.services,"get_channels_data",channels):
                     covered=client.get("/api/media-resources/224839")
                     variety=client.get("/api/media-resources/330000?title=%E7%8E%B0%E5%9C%A8%E5%B0%B1%E5%87%BA%E5%8F%91&media_type=tv")
                 self.assertEqual(covered.status_code,200,covered.text)
@@ -277,7 +277,7 @@ class ChannelDatabaseTests(unittest.TestCase):
                 self.assertEqual(variety.status_code,200,variety.text)
                 self.assertEqual(len(variety.json()["items"]),1)
             finally:
-                main.CHANNEL_DB,main.ADMIN_PASSWORD,main.MOCK_DATA=old
+                main.services.CHANNEL_DB,main.services.ADMIN_PASSWORD,main.services.MOCK_DATA =old
 
 
     def test_upsert_canonical_tmdb_name_overwrites_legacy_raw_match(self):
@@ -301,7 +301,7 @@ class ChannelDatabaseTests(unittest.TestCase):
         from unittest.mock import patch
         import backend.main as main
         with tempfile.TemporaryDirectory() as folder:
-            old=main.CHANNEL_DB; main.CHANNEL_DB=ChannelDatabase(Path(folder)/"messages.db")
+            old=main.CHANNEL_DB; main.services.CHANNEL_DB =ChannelDatabase(Path(folder)/"messages.db")
             try:
                 for mid in (1,2):
                     main.CHANNEL_DB.upsert_message("c", {"id":mid,"title":"家在澳门 (2026) 4K 更新EP8","matched_title":"家在澳门 (2026) 4K 更新EP8","tmdb_id":555,"media_type":"tv","link":f"https://example.test/{mid}"})
@@ -313,14 +313,14 @@ class ChannelDatabaseTests(unittest.TestCase):
                 async def refresh_tmdb(path,params=None):
                     calls.append(path)
                     return ({"id":555,"name":"家在澳门","first_air_date":"2026-01-01"},"https://image.tmdb.org/t/p")
-                with patch.object(main,"read_horizon_env",env),patch.object(main,"tmdb_request",refresh_tmdb):
+                with patch.object(main.services,"read_horizon_env",env),patch.object(main.services,"tmdb_request",refresh_tmdb):
                     asyncio.run(main.backfill_tmdb_names())
                 self.assertEqual(calls,["tv/555"])
                 rows,total=main.CHANNEL_DB.list_messages("c",page_size=10)
                 self.assertEqual(total,2)
                 self.assertEqual({r["matched_title"] for r in rows},{"家在澳门"})
                 self.assertEqual({r["matched_year"] for r in rows},{"2026"})
-            finally: main.CHANNEL_DB=old
+            finally: main.services.CHANNEL_DB =old
 
     def test_channel_message_list_hides_unmatched_confirmation_rows(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -337,7 +337,7 @@ class ChannelDatabaseTests(unittest.TestCase):
         import backend.main as main
         canonical={285710:("幻想水浒传","2000"),306565:("黑暗机器","2025"),326991:("欲望的陷阱","2024")}
         with tempfile.TemporaryDirectory() as folder:
-            old=main.CHANNEL_DB;main.CHANNEL_DB=ChannelDatabase(Path(folder)/"messages.db")
+            old=main.CHANNEL_DB;main.services.CHANNEL_DB =ChannelDatabase(Path(folder)/"messages.db")
             try:
                 for tmdb_id,(name,year) in canonical.items():
                     for message_id in ((1, 2, 3) if tmdb_id in (285710, 306565) else (1, 2)):
@@ -353,7 +353,7 @@ class ChannelDatabaseTests(unittest.TestCase):
                     tmdb_id=int(path.split("/")[-1]);calls.append(tmdb_id)
                     name,year=canonical[tmdb_id]
                     return ({"id":tmdb_id,"name":name,"first_air_date":year+"-01-01"},"https://image.tmdb.org/t/p")
-                with patch.object(main,"read_horizon_env",env),patch.object(main,"tmdb_request",fake_tmdb):
+                with patch.object(main.services,"read_horizon_env",env),patch.object(main.services,"tmdb_request",fake_tmdb):
                     asyncio.run(main.backfill_tmdb_names())
                 self.assertCountEqual(calls,list(canonical))
                 with main.CHANNEL_DB.connect() as db:
@@ -362,7 +362,7 @@ class ChannelDatabaseTests(unittest.TestCase):
                         expected = 3 if tmdb_id in (285710, 306565) else 2
                         self.assertEqual(db.execute("SELECT COUNT(*) FROM channel_messages WHERE tmdb_id=? AND matched_title=? AND matched_year=?",(tmdb_id,name,year)).fetchone()[0],expected)
                 self.assertEqual(bad,0)
-            finally: main.CHANNEL_DB=old
+            finally: main.services.CHANNEL_DB =old
 
     def test_task_logs_include_channel_name(self):
         with tempfile.TemporaryDirectory() as folder:

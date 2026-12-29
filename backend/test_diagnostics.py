@@ -6,14 +6,14 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from backend import main
-from backend.runtime_stats import Operation
+from core.app.runtime_stats import Operation
 
 
 def test_diagnostics_are_private_and_aggregate_only(monkeypatch):
     client = TestClient(main.app)
     assert client.get('/api/health').json() == {'ok': True}
     assert client.get('/api/diagnostics').status_code == 401
-    monkeypatch.setattr(main, 'APP_REVISION', 'a' * 40)
+    monkeypatch.setattr(main.services, 'APP_REVISION', 'a' * 40)
     assert client.post('/api/login', json={
         'username': main.ADMIN_USERNAME, 'credential': main.ADMIN_PASSWORD,
     }).status_code == 200
@@ -24,7 +24,7 @@ def test_diagnostics_are_private_and_aggregate_only(monkeypatch):
         })
     with main.CHANNEL_DB.connect() as db:
         db.execute("UPDATE media_transfer_tasks SET created_at='2020-01-01T00:00:00Z'")
-    monkeypatch.setattr(main, 'gopeed_request', AsyncMock(side_effect=[{}, []]))
+    monkeypatch.setattr(main.services, 'gopeed_request', AsyncMock(side_effect=[{}, []]))
     with pytest.raises(HTTPException):
         asyncio.run(main._current_gopeed_tasks())
     asyncio.run(main._current_gopeed_tasks())
@@ -43,8 +43,8 @@ def test_diagnostics_are_private_and_aggregate_only(monkeypatch):
 
 
 def test_worker_lifecycle(monkeypatch):
-    monkeypatch.setattr(main, 'sync_media_transfer_tasks', AsyncMock())
-    monkeypatch.setattr(main, '_channel_auto_transfer_cycle', AsyncMock())
+    monkeypatch.setattr(main.services, 'sync_media_transfer_tasks', AsyncMock())
+    monkeypatch.setattr(main.services, '_channel_auto_transfer_cycle', AsyncMock())
     with TestClient(main.app) as client:
         assert client.get('/api/health').status_code == 200
         assert main.WORKERS['media'].last_success_at
@@ -64,10 +64,10 @@ def test_cancelled_operation_is_not_a_failure():
 
 
 def test_dependency_failures_are_counted_without_details(monkeypatch):
-    monkeypatch.setattr(main.cd2_client, 'get_upload_tasks', lambda token: [])
+    monkeypatch.setattr(main.services.cd2_client, 'get_upload_tasks', lambda token: [])
     assert asyncio.run(main.measured_cd2_uploads('unused')) == []
     assert main.DEPENDENCIES['cd2_uploads'].calls == 1
-    monkeypatch.setattr(main, '_read_115_upload_states', AsyncMock(side_effect=ValueError('private-info')))
+    monkeypatch.setattr(main.services, '_read_115_upload_states', AsyncMock(side_effect=ValueError('private-info')))
     with pytest.raises(ValueError):
         asyncio.run(main.get_115_upload_states())
     assert main.DEPENDENCIES['115_uploads'].failures == 1

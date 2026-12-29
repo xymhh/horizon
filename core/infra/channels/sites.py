@@ -648,7 +648,8 @@ def unlock_site(site: str, ref: str, declared_points: int, media_type: str, tmdb
 
 # ==================== Re0（HDHive）直连 ====================
 
-RE0_BASE = os.environ.get("RE0_BASE_URL", "https://re0.me").rstrip("/")
+# 由适配器注入（独立版读 RE0_BASE_URL 环境变量）；核心库不直读环境变量。
+RE0_BASE = "https://re0.me"
 
 
 def _re0_headers(params: dict) -> dict:

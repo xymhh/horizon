@@ -41,8 +41,8 @@ def isolated_state(tmp_path, monkeypatch):
         "_login_fails": {}, "ADMIN_USERNAME": "test-admin",
         "ADMIN_PASSWORD": main.secrets.token_urlsafe(20),
     }.items():
-        monkeypatch.setattr(main, key, value)
+        monkeypatch.setattr(main.services, key, value)
     main.DOWNLOADS_DIR.mkdir()
     # 测活走真实夸克接口，测试里一律视为有效，避免假链接被判失效
-    monkeypatch.setattr(main, "check_quark_link", lambda url, password="": True)
-    monkeypatch.setattr(main, "CHANNEL_DB", main.ChannelDatabase(main.CHANNEL_DB_FILE))
+    monkeypatch.setattr(main.services, "check_quark_link", lambda url, password="": True)
+    monkeypatch.setattr(main.services, "CHANNEL_DB", main.ChannelDatabase(main.CHANNEL_DB_FILE))

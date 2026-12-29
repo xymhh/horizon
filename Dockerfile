@@ -24,6 +24,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && (python -m cloakbrowser install || true) \
     && rm -rf /var/lib/apt/lists/*
 COPY backend/ ./backend/
+COPY core/ ./core/
 COPY --from=frontend-build /app/frontend/dist ./frontend/dist
 ARG HORIZON_GIT_SHA=unknown
 LABEL org.opencontainers.image.revision=$HORIZON_GIT_SHA

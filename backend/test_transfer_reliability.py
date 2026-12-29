@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi import HTTPException
 
 from backend import main
-from backend.channel_db import ChannelDatabase
+from core.infra.sqlite_channel_repo import ChannelDatabase
 
 
 class TransferRecoveryTests(unittest.TestCase):
@@ -19,9 +19,9 @@ class TransferRecoveryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.database = ChannelDatabase(self.root / 'horizon.sqlite')
-        self.database_patch = patch.object(main, 'CHANNEL_DB', self.database)
+        self.database_patch = patch.object(main.services, 'CHANNEL_DB', self.database)
         self.database_patch.start()
-        self.ttd_patch = patch.object(main, 'CONFIG_DIR', self.root / 'config')
+        self.ttd_patch = patch.object(main.services, 'CONFIG_DIR', self.root / 'config')
         self.ttd_patch.start()
 
     def tearDown(self):
@@ -44,10 +44,10 @@ class TransferRecoveryTests(unittest.TestCase):
         self.create_task(status='pending_reconciliation', stage='submit')
         remote = {'id': 'remote', 'meta': {'opts': {'path': main.horizon_download_path(), 'name': main.gopeed_reconciliation_name('local', 'Film.mkv')}}}
         network = AsyncMock(return_value=[remote, dict(remote, id='other')])
-        with patch.object(main, 'gopeed_request', network):
+        with patch.object(main.services, 'gopeed_request', network):
             self.assertEqual(asyncio.run(main.reconcile_gopeed_submissions()), 0)
         network.return_value = [remote]
-        with patch.object(main, 'gopeed_request', network):
+        with patch.object(main.services, 'gopeed_request', network):
             self.assertEqual(asyncio.run(main.reconcile_gopeed_submissions()), 1)
         self.assertEqual(self.database.get_media_task('local')['gopeed_task_id'], 'remote')
         self.assertFalse(main.gopeed_reconciliation_matches({'meta': {'opts': {'path': '/app/Downloads/horizon', 'name': 'Film [horizon-other].mkv'}}}, 'local', 'Film.mkv'))
@@ -60,7 +60,7 @@ class TransferRecoveryTests(unittest.TestCase):
         source = nested / 'Film.mp4'
         source.write_bytes(b'media')
         task = {'meta': {'opts': {'path': '/gopeed/downloads/horizon-local', 'name': 'Film.mp4'}}}
-        with patch.object(main, 'DOWNLOADS_DIR', downloads), patch.object(main, 'GOPEED_DOWNLOAD_PATH', '/gopeed/downloads'):
+        with patch.object(main.services, 'DOWNLOADS_DIR', downloads), patch.object(main.services, 'GOPEED_DOWNLOAD_PATH', '/gopeed/downloads'):
             self.assertEqual(main.horizon_download_path(), '/gopeed/downloads')
             self.assertEqual(main.locate_gopeed_download(task, {'planned_name': 'Film.mp4'}), source)
             self.assertTrue(main.gopeed_reconciliation_matches(task, 'local'))
@@ -87,7 +87,7 @@ class TransferRecoveryTests(unittest.TestCase):
         self.create_task(status='pending_reconciliation', stage='submit')
         self.create_task(task_id='waiting', dedupe_key='waiting', status='pending_download', stage='download', gopeed_req='{"url":"file"}')
         submit = AsyncMock()
-        with patch.object(main, 'get_settings_data', AsyncMock(return_value={'max_downloads': 1})), patch.object(main, 'submit_gopeed_resolved_file', submit):
+        with patch.object(main.services, 'get_settings_data', AsyncMock(return_value={'max_downloads': 1})), patch.object(main.services, 'submit_gopeed_resolved_file', submit):
             self.assertEqual(asyncio.run(main.start_pending_episode_downloads()), 0)
         submit.assert_not_awaited()
 
@@ -97,13 +97,13 @@ class TransferRecoveryTests(unittest.TestCase):
             db.execute("UPDATE media_transfer_tasks SET updated_at='2026-01-01T00:00:00+00:00' WHERE task_id='local'")
         self.create_task(task_id='waiting', dedupe_key='waiting', status='pending_download', stage='download', gopeed_req='{"url":"file"}')
         network = AsyncMock(return_value=[])
-        with patch.object(main, 'gopeed_request', network):
+        with patch.object(main.services, 'gopeed_request', network):
             self.assertEqual(asyncio.run(main.reconcile_gopeed_submissions()), 1)
         row = self.database.get_media_task('local')
         self.assertEqual(row['status'], 'failed')
         self.assertEqual(row['stage'], 'download')
         submit = AsyncMock(return_value='remote-waiting')
-        with patch.object(main, 'get_settings_data', AsyncMock(return_value={'max_downloads': 1})), patch.object(main, 'submit_gopeed_resolved_file', submit), patch.object(main.shutil, 'disk_usage', return_value=type('Usage', (), {'free': 100 * 1024**3})()):
+        with patch.object(main.services, 'get_settings_data', AsyncMock(return_value={'max_downloads': 1})), patch.object(main.services, 'submit_gopeed_resolved_file', submit), patch.object(main.services.shutil, 'disk_usage', return_value=type('Usage', (), {'free': 100 * 1024**3})()):
             self.assertEqual(asyncio.run(main.start_pending_episode_downloads()), 1)
         submit.assert_awaited_once()
         self.assertEqual(self.database.get_media_task('waiting')['status'], 'downloading')
@@ -113,7 +113,7 @@ class TransferRecoveryTests(unittest.TestCase):
         source = self.root / 'Film.mkv'
         source.write_bytes(b'data')
         copy = AsyncMock()
-        with patch.object(self.database, 'update_media_task', side_effect=sqlite3.OperationalError('disk full')), patch.object(main, '_copy_file_to_shared_cloud', copy):
+        with patch.object(self.database, 'update_media_task', side_effect=sqlite3.OperationalError('disk full')), patch.object(main.services, '_copy_file_to_shared_cloud', copy):
             with self.assertRaises(sqlite3.OperationalError):
                 asyncio.run(main.copy_media_task_to_cd2(row['task_id'], source))
         copy.assert_not_awaited()
@@ -124,12 +124,12 @@ class TransferRecoveryTests(unittest.TestCase):
         source = self.root / 'Film.mkv'
         source.write_bytes(b'data')
         copy = AsyncMock(side_effect=OSError('write uncertain'))
-        with patch.object(main, '_copy_file_to_shared_cloud', copy), patch.object(main, 'get_settings_data', AsyncMock(return_value={'cd2_upload_dir': '/cloud'})):
+        with patch.object(main.services, '_copy_file_to_shared_cloud', copy), patch.object(main.services, 'get_settings_data', AsyncMock(return_value={'cd2_upload_dir': '/cloud'})):
             asyncio.run(main.copy_media_task_to_cd2(row['task_id'], source))
             reopened = ChannelDatabase(self.database.path)
             saved = reopened.get_media_task(row['task_id'])
             self.assertEqual(saved['stage'], 'cd2_copy')
-            with patch.object(main, 'CHANNEL_DB', reopened):
+            with patch.object(main.services, 'CHANNEL_DB', reopened):
                 asyncio.run(main._owned_upload_step(saved, asyncio.Semaphore(1), {}, {}))
         self.assertEqual(copy.await_count, 1)
         self.assertTrue(source.exists())
@@ -139,7 +139,7 @@ class TransferRecoveryTests(unittest.TestCase):
         source = self.root / 'Film.mp4'
         source.write_bytes(b'data')
         cloud = self.root / 'cloud'
-        with patch.object(main.os, 'replace', side_effect=AssertionError('no staging rename')):
+        with patch.object(main.services.os, 'replace', side_effect=AssertionError('no staging rename')):
             target = asyncio.run(main._copy_file_to_shared_cloud(source, str(cloud)))
         self.assertEqual(target.name, 'Film.mp4')
         self.assertEqual(list(cloud.iterdir()), [target])
@@ -153,7 +153,7 @@ class TransferRecoveryTests(unittest.TestCase):
         source.write_bytes(b'data')
         row = self.create_task(download_path=str(source))
         finish = AsyncMock()
-        with patch.object(main, '_finish_owned_upload', finish):
+        with patch.object(main.services, '_finish_owned_upload', finish):
             asyncio.run(main._owned_upload_step(row, asyncio.Semaphore(1), {'Film.mkv': {'status': 'done'}}, {'Film.mkv': 'uploading'}))
         finish.assert_not_awaited()
         asyncio.run(main._owned_upload_step(row, asyncio.Semaphore(1), {'Film.mkv': {'status': 'failed', 'error': 'FatalError'}}, {'Film.mkv': 'done'}))
@@ -163,7 +163,7 @@ class TransferRecoveryTests(unittest.TestCase):
     def test_115_size_mismatch_never_cleans_source(self):
         row = self.create_task()
         finish = AsyncMock()
-        with patch.object(main, '_finish_owned_upload', finish):
+        with patch.object(main.services, '_finish_owned_upload', finish):
             asyncio.run(main._owned_upload_step(row, asyncio.Semaphore(1), {}, {'Film.mkv': 'size_mismatch'}))
         finish.assert_not_awaited()
         self.assertEqual(self.database.get_media_task('local')['status'], 'pending_upload')
@@ -173,7 +173,7 @@ class TransferRecoveryTests(unittest.TestCase):
         source.write_bytes(b'data')
         row = self.create_task(stage='download', status='downloading', download_path=str(source), gopeed_task_id='remote')
         metadata = {'format': {'format_name': 'mov,mp4,m4a,3gp,3g2,mj2'}, 'streams': [{'codec_type': 'video', 'codec_name': 'h264', 'width': 1920, 'height': 1080}]}
-        with patch.object(main, 'locate_gopeed_download', return_value=source), patch.object(main, 'ffprobe_metadata', AsyncMock(return_value=metadata)):
+        with patch.object(main.services, 'locate_gopeed_download', return_value=source), patch.object(main.services, 'ffprobe_metadata', AsyncMock(return_value=metadata)):
             asyncio.run(main._owned_download_step(row, {'status': 'done'}, asyncio.Semaphore(1)))
         saved = self.database.get_media_task('local')
         self.assertTrue(saved['planned_name'].endswith('.mp4'))
@@ -201,7 +201,7 @@ class TransferRecoveryTests(unittest.TestCase):
         source = downloads / 'Film.mkv'
         source.write_bytes(b'data')
         self.create_task(stage='cd2_copy', download_path=str(source))
-        with patch.object(main, 'DOWNLOADS_DIR', downloads), patch.object(main, 'ADMIN_PASSWORD', 'test-password'), patch.object(main, '_task_action_gopeed_map', AsyncMock(return_value={})), patch.object(main, 'copy_media_task_to_cd2', AsyncMock()) as copy:
+        with patch.object(main.services, 'DOWNLOADS_DIR', downloads), patch.object(main.services, 'ADMIN_PASSWORD', 'test-password'), patch.object(main.services, '_task_action_gopeed_map', AsyncMock(return_value={})), patch.object(main.services, 'copy_media_task_to_cd2', AsyncMock()) as copy:
             client = TestClient(main.app)
             client.post('/api/login', json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD})
             response = client.post('/api/task-actions', json={'action': 'retry', 'ids': ['local']})
@@ -212,7 +212,7 @@ class TransferRecoveryTests(unittest.TestCase):
     def test_task_retry_never_resubmits_uncertain_gopeed_submission(self):
         from fastapi.testclient import TestClient
         self.create_task(stage='submit', status='pending_reconciliation', gopeed_req='{"url":"file"}')
-        with patch.object(main, 'ADMIN_PASSWORD', 'test-password'), patch.object(main, '_task_action_gopeed_map', AsyncMock(return_value={})), patch.object(main, 'start_pending_episode_downloads', AsyncMock()) as start:
+        with patch.object(main.services, 'ADMIN_PASSWORD', 'test-password'), patch.object(main.services, '_task_action_gopeed_map', AsyncMock(return_value={})), patch.object(main.services, 'start_pending_episode_downloads', AsyncMock()) as start:
             client = TestClient(main.app)
             client.post('/api/login', json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD})
             response = client.post('/api/task-actions', json={'action': 'retry', 'ids': ['local']})
@@ -230,7 +230,7 @@ class TransferRecoveryTests(unittest.TestCase):
         target = destination / source.name
         target.write_bytes(b'old target data')
         row = self.create_task(stage='upload_recovery', download_path=str(source))
-        with patch.object(main, 'DOWNLOADS_DIR', downloads), patch.object(main, 'get_settings_data', AsyncMock(return_value={'cd2_upload_dir': str(destination)})):
+        with patch.object(main.services, 'DOWNLOADS_DIR', downloads), patch.object(main.services, 'get_settings_data', AsyncMock(return_value={'cd2_upload_dir': str(destination)})):
             asyncio.run(main.recover_owned_upload(row, False, {}, {'Film.mkv': 'uploading'}))
             self.assertTrue(target.exists())
             asyncio.run(main.recover_owned_upload(row, True, {'Film.mkv': {'status': 'uploading'}}, {'Film.mkv': 'uploading'}))
@@ -243,7 +243,7 @@ class TransferRecoveryTests(unittest.TestCase):
             self.assertEqual(saved['stage'], 'upload_recovery')
             # A process restart must recover the persisted backup location.
             reopened = ChannelDatabase(self.database.path)
-            with patch.object(main, 'CHANNEL_DB', reopened):
+            with patch.object(main.services, 'CHANNEL_DB', reopened):
                 asyncio.run(main.recover_owned_upload(saved, True, {}, {'Film.mkv': 'uploading'}))
                 self.assertEqual(reopened.get_media_task('local')['stage'], 'upload_recovery')
                 asyncio.run(main.recover_owned_upload(saved, True, {}, {}))
@@ -261,7 +261,7 @@ class TransferRecoveryTests(unittest.TestCase):
         target = destination / source.name
         target.write_bytes(b'old data')
         row = self.create_task(stage='upload_recovery', download_path=str(source))
-        with patch.object(main, 'DOWNLOADS_DIR', downloads), patch.object(main, 'get_settings_data', AsyncMock(return_value={'cd2_upload_dir': str(destination)})), patch.object(self.database, 'update_media_task', side_effect=sqlite3.OperationalError('disk full')):
+        with patch.object(main.services, 'DOWNLOADS_DIR', downloads), patch.object(main.services, 'get_settings_data', AsyncMock(return_value={'cd2_upload_dir': str(destination)})), patch.object(self.database, 'update_media_task', side_effect=sqlite3.OperationalError('disk full')):
             with self.assertRaises(sqlite3.OperationalError):
                 asyncio.run(main.recover_owned_upload(row, True, {}, {}))
         self.assertEqual(target.read_bytes(), b'old data')
@@ -270,7 +270,7 @@ class TransferRecoveryTests(unittest.TestCase):
     def test_repeated_share_does_not_recreate_completed_episodes(self):
         self.create_task(status='done', stage='done')
         start = AsyncMock()
-        with patch.object(main, 'start_pending_episode_downloads', start), patch.object(main, 'get_emby_missing_data', AsyncMock(return_value={'configured': True, 'matched': True, 'missing': [{'season': 1, 'episode': 1}]})):
+        with patch.object(main.services, 'start_pending_episode_downloads', start), patch.object(main.services, 'get_emby_missing_data', AsyncMock(return_value={'configured': True, 'matched': True, 'missing': [{'season': 1, 'episode': 1}]})):
             result = asyncio.run(main.enqueue_episode_share(source_url='https://pan.quark.cn/s/share', title='Film', tmdb_id=1, year='2024', channel_id='', message_id=None, source='manual', resolved_files=[{'name': 'S01E01.mp4', 'size': 4, 'req': {'url': 'file'}}]))
         self.assertEqual(result['created_count'], 0)
         self.assertEqual(result['skipped_count'], 1)
@@ -290,7 +290,7 @@ class TransferRecoveryTests(unittest.TestCase):
         client = AsyncMock()
         client.__aenter__.return_value = client
         client.get.return_value = Response()
-        with patch.object(main, 'read_horizon_env', AsyncMock(return_value={'ENV_115_COOKIES': 'test', 'ENV_115_UPLOAD_PID': 'folder'})), patch.object(main.httpx, 'AsyncClient', return_value=client):
+        with patch.object(main.services, 'read_horizon_env', AsyncMock(return_value={'ENV_115_COOKIES': 'test', 'ENV_115_UPLOAD_PID': 'folder'})), patch.object(main.services.httpx, 'AsyncClient', return_value=client):
             states = asyncio.run(main.get_115_upload_states({'Wrong.mkv': 4, 'Both.mkv': 4, 'Good.mkv': 4}))
         self.assertEqual(states, {'Wrong.mkv': 'size_mismatch', 'Both.mkv': 'uploading', 'Good.mkv': 'done'})
 
@@ -309,7 +309,7 @@ class TransferRecoveryTests(unittest.TestCase):
         client.get.side_effect = lambda url, params: Response(params['cid'])
         env = {'ENV_115_UPLOAD_PID': 'stale-ttd-folder', 'ENV_115_CLOUDNAS_PID': 'root'}
         main._115_folder_id_cache.clear()
-        with patch.object(main, 'get_settings_data', AsyncMock(return_value={'cd2_upload_dir': '/CloudNAS/视界/频道'})):
+        with patch.object(main.services, 'get_settings_data', AsyncMock(return_value={'cd2_upload_dir': '/CloudNAS/视界/频道'})):
             folder_id = asyncio.run(main.resolve_115_upload_folder_id(env, client))
         self.assertEqual(folder_id, 'pindao')
 
@@ -317,7 +317,7 @@ class TransferRecoveryTests(unittest.TestCase):
         source = self.root / 'source.session'
         with sqlite3.connect(source) as db:
             db.execute('CREATE TABLE session(value TEXT)')
-        with patch.object(main, 'TG_SESSION_WORK_ROOT', self.root / 'sessions'):
+        with patch.object(main.services, 'TG_SESSION_WORK_ROOT', self.root / 'sessions'):
             first_dir, first = asyncio.run(main.copy_tg_session_to_writable(source, 'read'))
             connection = sqlite3.connect(first)
             try:
@@ -336,7 +336,7 @@ if __name__ == '__main__':
     def test_enqueue_only_missing_episodes_22_to_24(self):
         files = [{"name": f"S01E{ep:02d}.mkv", "path": "", "size": 10, "req": {"url": f"https://file/{ep}"}} for ep in range(1, 25)]
         missing = {(1, ep) for ep in range(22, 41)}
-        with patch.object(main, "start_pending_episode_downloads", AsyncMock(return_value=0)):
+        with patch.object(main.services, "start_pending_episode_downloads", AsyncMock(return_value=0)):
             result = asyncio.run(main.enqueue_episode_share(
                 source_url="https://pan.quark.cn/s/share24", title="新聊斋", tmdb_id=284200,
                 year="2026", channel_id="", message_id=None, source="manual",
@@ -352,16 +352,16 @@ class EmbyAbsentSeriesTest(unittest.TestCase):
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db = main.CHANNEL_DB
-            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.sqlite")
+            main.services.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.sqlite")
             files = [{"name": f"S02E0{i}.mkv", "size": 10, "req": {"url": f"https://file/{i}"}} for i in (1, 2, 3)]
             try:
-                with patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": True, "matched": False, "missing": [{"season": 2, "episode": 1}], "count": 1})), \
-                     patch.object(main, "start_pending_episode_downloads", AsyncMock()):
+                with patch.object(main.services, "get_emby_missing_data", AsyncMock(return_value={"configured": True, "matched": False, "missing": [{"season": 2, "episode": 1}], "count": 1})), \
+                     patch.object(main.services, "start_pending_episode_downloads", AsyncMock()):
                     result = asyncio.run(main.enqueue_episode_share(source_url="https://pan.quark.cn/s/share", title="第一序列", tmdb_id=999, year="2026", channel_id="", message_id=None, source="telegram", resolved_files=files))
                 self.assertEqual(result["created_count"], 3)
                 self.assertEqual(result["skipped_count"], 0)
             finally:
-                main.CHANNEL_DB = old_db
+                main.services.CHANNEL_DB = old_db
 
     def test_unaired_on_tmdb_but_in_share_still_transfers(self):
         # TMDB last aired S02E02, share already has E03: display missing
@@ -372,7 +372,7 @@ class EmbyAbsentSeriesTest(unittest.TestCase):
                    "missing": [{"season": 2, "episode": 1}, {"season": 2, "episode": 2}],
                    "transferable_missing": [{"season": 2, "episode": 1}, {"season": 2, "episode": 2},
                                             {"season": 2, "episode": 3}]}
-        with patch.object(main, "get_emby_missing_data", AsyncMock(return_value=payload)):
+        with patch.object(main.services, "get_emby_missing_data", AsyncMock(return_value=payload)):
             allowed = asyncio.run(main.require_emby_missing(230246))
         self.assertIn((2, 3), allowed)
 
@@ -380,7 +380,7 @@ class EmbyAbsentSeriesTest(unittest.TestCase):
         import asyncio
         from unittest.mock import AsyncMock, patch
         from fastapi import HTTPException
-        with patch.object(main, "get_emby_missing_data", AsyncMock(return_value={"configured": True, "matched": False, "missing": [], "error": "Emby 暂时不可用"})):
+        with patch.object(main.services, "get_emby_missing_data", AsyncMock(return_value={"configured": True, "matched": False, "missing": [], "error": "Emby 暂时不可用"})):
             with self.assertRaises(HTTPException) as error:
                 asyncio.run(main.require_emby_missing(999))
         self.assertEqual(error.exception.status_code, 503)
@@ -392,10 +392,10 @@ class TitleSeasonHintTest(unittest.TestCase):
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db = main.CHANNEL_DB
-            main.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.sqlite")
+            main.services.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.sqlite")
             files = [{"name": f"0{i}-第{i}话-4K.mp4", "size": 10, "req": {"url": f"https://file/{i}"}} for i in (1, 2, 3)]
             try:
-                with patch.object(main, "start_pending_episode_downloads", AsyncMock(return_value=0)):
+                with patch.object(main.services, "start_pending_episode_downloads", AsyncMock(return_value=0)):
                     result = asyncio.run(main.enqueue_episode_share(
                         source_url="https://pan.quark.cn/s/share", title="第一序列", tmdb_id=230246,
                         year="2023", channel_id="", message_id=None, source="auto",
@@ -405,7 +405,7 @@ class TitleSeasonHintTest(unittest.TestCase):
                                  [{"season": 2, "episode": 1}, {"season": 2, "episode": 2}, {"season": 2, "episode": 3}])
                 self.assertTrue(all("S02E" in t["planned_name"] for t in main.CHANNEL_DB.list_media_tasks()))
             finally:
-                main.CHANNEL_DB = old_db
+                main.services.CHANNEL_DB = old_db
 
 
 class UnwrapArchiveTests(unittest.TestCase):

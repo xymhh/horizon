@@ -1,6 +1,6 @@
 import threading, time, unittest
 from unittest.mock import patch
-from backend import hdhaven_login as hl
+from core.infra.channels import hdhaven_login as hl
 
 class FakeContext:
     def __init__(self): self.closed=False
