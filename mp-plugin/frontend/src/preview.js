@@ -3,10 +3,11 @@ import { createVuetify } from 'vuetify'
 import * as components from 'vuetify/components'
 import * as directives from 'vuetify/directives'
 import 'vuetify/styles'
-import Config from './Config.vue'
+import '@mdi/font/css/materialdesignicons.css'
+import Page from './Page.vue'
 
 const dark = new URLSearchParams(location.search).get('theme') === 'dark'
-const vuetify = createVuetify({ components, directives, theme: { defaultTheme: dark ? 'dark' : 'light' } })
+const vuetify = createVuetify({ components, directives, theme: { defaultTheme: dark ? 'dark' : 'light' }, icons: { defaultSet: 'mdi' } })
 
 const mockConfig = {
   enabled: true,
@@ -19,8 +20,13 @@ const mockConfig = {
   quark_path: '/app/Downloads/mp-incoming', cd2_url: 'clouddrive2:19798',
   max_unlock_points: 0,
 }
-const mockApi = { get: async () => ({ host: { tmdb_configured: true, u115_storage: true } }) }
+const mockApi = {
+  get: async (path) => path.endsWith('/status')
+    ? { enabled: true, host: { tmdb_configured: true, u115_storage: true } }
+    : mockConfig,
+  put: async () => ({ success: true }),
+}
 
 createApp({
-  render: () => h('v-app', [h(Config, { initialConfig: mockConfig, api: mockApi, onSave: () => {} })]),
+  render: () => h('v-app', [h(Page, { api: mockApi, initialScreen: new URLSearchParams(location.search).get('screen') || 'channels' })]),
 }).use(vuetify).mount('#app')
