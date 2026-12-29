@@ -74,6 +74,7 @@ function onReset() {
       <v-switch v-model="local.enabled" color="#e8b34b" hide-details inset class="hz-switch" />
     </div>
 
+    <div class="hz-group hz-group-channels">
     <div class="hz-section-title">资源渠道</div>
     <div class="hz-list">
       <div v-for="ch in channels" :key="ch.id" class="hz-row-wrap" :class="{ open: openRow === ch.id }">
@@ -109,6 +110,8 @@ function onReset() {
       </div>
     </div>
 
+    </div>
+    <div class="hz-group hz-group-transfer">
     <div class="hz-section-title">转存与下载</div>
     <div class="hz-list">
       <div class="hz-row-wrap" :class="{ open: openRow === 'pan115' }">
@@ -149,6 +152,7 @@ function onReset() {
       </div>
     </div>
 
+    </div>
     <div class="hz-actions">
       <span v-if="dirty" class="hz-dirty"><span class="hz-dot sm warn"></span>未保存</span>
       <span v-else-if="savedAt" class="hz-saved"><v-icon size="16" color="success">mdi-check-circle</v-icon>已保存 {{ savedAt }}</span>
@@ -233,5 +237,25 @@ function onReset() {
 .hz-reset:disabled { opacity:.45; cursor:default; }
 .hz-save { background:var(--hz-gold); color:#241a05; font-weight:600; min-width:88px; }
 .hz-save:disabled { background:rgb(232 179 75/.45); color:rgb(36 26 5/.55); cursor:default; }
+
+/* 桌面 ≥960：铺满弹窗、双列（左渠道 / 右状态+转存）、保存栏紧凑无空卡。 */
+@media (min-width:960px) {
+  .hz-root {
+    max-width:none; margin:0; padding:20px 28px 24px;
+    display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);
+    column-gap:20px; align-items:start;
+    grid-template-areas:"channels status" "channels transfer" "actions actions";
+  }
+  .hz-status { grid-area:status; margin-bottom:20px; }
+  .hz-group-channels { grid-area:channels; }
+  .hz-group-transfer { grid-area:transfer; }
+  .hz-group .hz-list { margin-bottom:0; }
+  .hz-actions {
+    grid-area:actions; margin-top:16px; min-height:0; padding:0;
+    background:transparent; box-shadow:none; backdrop-filter:none;
+  }
+  .hz-reset, .hz-save { min-height:36px; font-size:14px; border-radius:9px; }
+  .hz-save { min-width:80px; }
+}
 @media (max-width:959px) { .hz-root { padding:14px 16px 16px; } }
 </style>

@@ -235,14 +235,14 @@ const pluginEnabled = computed(() => status.value?.enabled)
 .hz-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .hz-topbar {
   display: flex; align-items: center; gap: 12px; min-height: 52px;
-  padding: 0 20px; border-bottom: 1px solid var(--hz-line);
+  padding: 0 28px; border-bottom: 1px solid var(--hz-line);
   background: rgb(var(--v-theme-surface));
 }
 .hz-top-brand { display: none; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; }
 .hz-crumb { font-size: 16px; font-weight: 600; }
 .hz-online { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 12px; opacity: .75; }
-.hz-content { padding: 16px 20px 24px; max-width: 1080px; width: 100%; margin: 0 auto; }
-.hz-settings { padding: 4px 8px 20px; --hz-save-bottom: 10px; background: rgb(var(--v-theme-on-surface),.045); flex: 1; }
+.hz-content { padding: 20px 28px 28px; width: 100%; }
+.hz-settings { padding: 0; --hz-save-bottom: 10px; background: rgb(var(--v-theme-on-surface),.045); flex: 1; }
 .hz-alert { margin: 14px 6px 0; border-radius: 12px; }
 .hz-loading { padding: 32px; text-align: center; opacity: .65; }
 
