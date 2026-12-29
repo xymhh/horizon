@@ -71,10 +71,10 @@ function onReset() {
         <div class="hz-status-title">视界 Horizon</div>
         <div class="hz-status-sub">{{ local.enabled ? '已启用' : '未启用' }} · 渠道 {{ readyCount }}/{{ enabledCount }} · 115 转存{{ pan115Ready ? '已配置' : '未配置' }}</div>
       </div>
-      <v-switch v-model="local.enabled" color="#d99a26" hide-details inset class="hz-switch" />
+      <v-switch v-model="local.enabled" color="#e8b34b" hide-details inset class="hz-switch" />
     </div>
 
-    <div class="hz-section-title"><span>01</span><strong>资源渠道</strong></div>
+    <div class="hz-section-title">资源渠道</div>
     <div class="hz-list">
       <div v-for="ch in channels" :key="ch.id" class="hz-row-wrap" :class="{ open: openRow === ch.id }">
         <div class="hz-row">
@@ -85,7 +85,7 @@ function onReset() {
             </span>
             <v-icon size="20" class="hz-chevron">{{ openRow === ch.id ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
           </button>
-          <v-switch v-model="local[ch.enabled]" color="#d99a26" hide-details inset class="hz-switch" />
+          <v-switch v-model="local[ch.enabled]" color="#e8b34b" hide-details inset class="hz-switch" />
         </div>
         <div v-if="openRow === ch.id" class="hz-panel">
           <div class="hz-fields">
@@ -109,7 +109,7 @@ function onReset() {
       </div>
     </div>
 
-    <div class="hz-section-title"><span>02</span><strong>转存与下载</strong></div>
+    <div class="hz-section-title">转存与下载</div>
     <div class="hz-list">
       <div class="hz-row-wrap" :class="{ open: openRow === 'pan115' }">
         <div class="hz-row">
@@ -153,88 +153,85 @@ function onReset() {
       <span v-if="dirty" class="hz-dirty"><span class="hz-dot sm warn"></span>未保存</span>
       <span v-else-if="savedAt" class="hz-saved"><v-icon size="16" color="success">mdi-check-circle</v-icon>已保存 {{ savedAt }}</span>
       <span class="hz-spacer"></span>
-      <v-btn variant="text" class="hz-action-btn" :disabled="!dirty" @click="onReset">还原</v-btn>
-      <v-btn class="hz-save hz-action-btn" :disabled="!dirty" @click="onSave">保存</v-btn>
+      <button type="button" class="hz-reset" :disabled="!dirty" @click="onReset">还原</button>
+      <button type="button" class="hz-save" :disabled="!dirty" @click="onSave">保存</button>
     </div>
   </div>
 </template>
 
 <style scoped>
-/* 列表行规格：行高 60px、触摸目标 ≥44px、展开面板单列（桌面双列）。 */
+/* Apple HIG grouped list：字号 15/13/12、行高 52、分组间距 20、边距 16。 */
 .hz-root {
-  --hz-gold:#e8b34b; --hz-green:#3ecf8e;
-  --hz-line:rgb(var(--v-theme-on-surface),.13);
-  --hz-panel:rgb(var(--v-theme-on-surface),.035);
-  --hz-muted:rgb(var(--v-theme-on-surface),.62);
-  padding:12px; max-width:900px; margin:0 auto; box-sizing:border-box;
-  color:rgb(var(--v-theme-on-surface)); font-size:14px; line-height:1.5;
+  --hz-gold:#e8b34b; --hz-green:#34c759;
+  --hz-line:rgb(var(--v-theme-on-surface),.09);
+  --hz-card:rgb(var(--v-theme-surface));
+  --hz-muted:rgb(var(--v-theme-on-surface),.55);
+  padding:16px; max-width:900px; margin:0 auto; box-sizing:border-box;
+  background:transparent;
+  color:rgb(var(--v-theme-on-surface)); font-size:15px; line-height:1.4;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
 }
 .hz-root *, .hz-root *::before, .hz-root *::after { box-sizing:border-box; }
 .hz-status {
-  display:flex; align-items:center; gap:12px; min-height:64px;
-  padding:10px 8px 10px 16px; border-radius:14px; margin-bottom:16px;
-  background:linear-gradient(120deg,rgb(232 179 75 / .13),var(--hz-panel) 58%);
-  border:1px solid rgb(232 179 75 / .34);
+  display:flex; align-items:center; gap:10px; min-height:52px;
+  padding:6px 8px 6px 14px; border-radius:12px; margin-bottom:20px;
+  background:var(--hz-card);
 }
 .hz-status-text { flex:1; min-width:0; }
-.hz-status-title { font-size:16px; font-weight:700; line-height:1.3; }
-.hz-status-sub { font-size:12px; color:var(--hz-muted); margin-top:2px; }
-.hz-dot { width:9px; height:9px; border-radius:50%; flex:none; background:rgb(var(--v-theme-on-surface),.3); }
-.hz-dot.sm { width:7px; height:7px; display:inline-block; }
-.hz-dot.ok { background:var(--hz-green); box-shadow:0 0 0 3px rgb(62 207 142 / .15); }
-.hz-dot.warn { background:#e8a13a; box-shadow:0 0 0 3px rgb(232 161 58 / .15); }
-.hz-dot.off { background:rgb(var(--v-theme-on-surface),.3); box-shadow:none; }
-.hz-section-title { display:flex; align-items:baseline; gap:9px; margin:0 4px 8px; }
-.hz-section-title span { color:var(--hz-gold); font-size:11px; font-variant-numeric:tabular-nums; }
-.hz-section-title strong { font-size:14px; font-weight:700; }
-
-.hz-list {
-  border:1px solid var(--hz-line); border-radius:14px; overflow:hidden;
-  background:var(--hz-panel); margin-bottom:16px;
-}
-.hz-row-wrap + .hz-row-wrap { border-top:1px solid var(--hz-line); }
-.hz-row { display:flex; align-items:center; min-height:60px; padding-right:8px; }
+.hz-status-title { font-size:15px; font-weight:600; line-height:1.3; }
+.hz-status-sub { font-size:12px; color:var(--hz-muted); margin-top:1px; }
+.hz-dot { width:8px; height:8px; border-radius:50%; flex:none; background:rgb(var(--v-theme-on-surface),.25); }
+.hz-dot.sm { width:6px; height:6px; display:inline-block; }
+.hz-dot.ok { background:var(--hz-green); }
+.hz-dot.warn { background:#e8a13a; }
+.hz-dot.off { background:rgb(var(--v-theme-on-surface),.25); }
+.hz-section-title { font-size:13px; color:var(--hz-muted); margin:0 0 6px 14px; }
+.hz-list { border-radius:12px; overflow:hidden; background:var(--hz-card); margin-bottom:20px; }
+.hz-row-wrap + .hz-row-wrap { border-top:.5px solid var(--hz-line); margin-left:14px; }
+.hz-row-wrap + .hz-row-wrap .hz-row-main { padding-left:0; }
+.hz-row { display:flex; align-items:center; min-height:52px; padding-right:10px; }
 .hz-row-main {
-  flex:1; min-width:0; display:flex; align-items:center; gap:8px;
-  min-height:60px; padding:8px 4px 8px 16px; border:0; background:transparent;
-  color:inherit; cursor:pointer; text-align:left;
+  flex:1; min-width:0; display:flex; align-items:center; gap:6px;
+  min-height:52px; padding:6px 2px 6px 14px; border:0; background:transparent;
+  color:inherit; cursor:pointer; text-align:left; font:inherit;
   -webkit-tap-highlight-color:transparent;
 }
-.hz-row-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
-.hz-row-name { font-size:15px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.hz-state { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--hz-muted); }
-.hz-chevron { flex:none; opacity:.55; }
-.hz-panel { padding:2px 16px 16px; }
-.hz-fields { display:grid; grid-template-columns:1fr; gap:16px; padding-top:8px; }
+.hz-row-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:0; }
+.hz-row-name { font-size:15px; font-weight:400; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.hz-state { display:inline-flex; align-items:center; gap:5px; font-size:12px; color:var(--hz-muted); }
+.hz-chevron { flex:none; opacity:.4; }
+.hz-panel { padding:2px 14px 14px; }
+.hz-fields { display:grid; grid-template-columns:1fr; gap:12px; padding-top:6px; }
 @media (min-width:640px) { .hz-fields { grid-template-columns:1fr 1fr; } }
-
-.hz-root :deep(.v-field) { border-radius:10px; background:rgb(var(--v-theme-on-surface),.025); }
-.hz-root :deep(.v-field__outline) { color:rgb(var(--v-theme-on-surface),.24); }
+.hz-root :deep(.v-field) { border-radius:10px; background:rgb(var(--v-theme-on-surface),.04); }
+.hz-root :deep(.v-field__outline) { color:rgb(var(--v-theme-on-surface),.16); }
 .hz-root :deep(.v-field--focused .v-field__outline) { color:var(--hz-gold); }
-.hz-root :deep(.v-field__input) { font-size:16px; min-height:52px; }
-@media (min-width:960px) { .hz-root :deep(.v-field__input) { font-size:14px; min-height:48px; } }
-.hz-root :deep(.v-label) { font-size:13px; color:rgb(var(--v-theme-on-surface),.75) !important; opacity:1; }
+.hz-root :deep(.v-field__input) { font-size:16px; min-height:44px; padding-top:6px; padding-bottom:6px; }
+@media (min-width:960px) { .hz-root :deep(.v-field__input) { font-size:15px; } }
+.hz-root :deep(.v-label) { font-size:12px; color:var(--hz-muted) !important; opacity:1; }
 .hz-root :deep(.v-field__append-inner) { align-items:center; }
-.hz-root :deep(.v-field__append-inner .v-icon) { font-size:20px; opacity:.72; }
+.hz-root :deep(.v-field__append-inner .v-icon) { font-size:18px; opacity:.55; }
 .hz-switch { flex:none; }
-.hz-root :deep(.hz-switch .v-selection-control) { min-height:48px; min-width:56px; justify-content:center; }
-
+.hz-root :deep(.hz-switch .v-selection-control) { min-height:44px; min-width:51px; justify-content:center; }
+.hz-root :deep(.hz-switch .v-switch__track) { width:51px; height:31px; border-radius:999px; opacity:1; background:rgb(var(--v-theme-on-surface),.16); }
+.hz-root :deep(.hz-switch .v-selection-control--dirty .v-switch__track) { background:var(--hz-gold); }
+.hz-root :deep(.hz-switch .v-switch__thumb) { width:27px; height:27px; background:#fff; box-shadow:0 1px 3px rgb(0 0 0/.25); }
 .hz-actions {
   position:sticky; bottom:var(--hz-save-bottom, 10px); z-index:3;
-  display:flex; align-items:center; gap:8px;
-  min-height:60px; padding:8px 10px 8px 16px;
-  border:1px solid var(--hz-line); border-radius:14px;
-  background:rgb(var(--v-theme-surface),.95);
-  box-shadow:0 8px 24px rgb(0 0 0 / .28); backdrop-filter:blur(18px);
+  display:flex; align-items:center; gap:6px;
+  min-height:52px; padding:6px 8px 6px 14px; border-radius:12px;
+  background:rgb(var(--v-theme-surface),.96);
+  box-shadow:0 4px 16px rgb(0 0 0/.14); backdrop-filter:blur(18px);
 }
 .hz-spacer { flex:1; }
-.hz-dirty, .hz-saved { display:inline-flex; align-items:center; gap:7px; font-size:13px; color:var(--hz-muted); }
-.hz-action-btn { min-height:44px; }
-.hz-save { background:var(--hz-gold) !important; color:#17130b !important; font-weight:700; min-width:104px; }
-.hz-save:disabled { opacity:.48; }
-
-@media (max-width:959px) {
-  .hz-root { padding:10px 10px 14px; }
-  .hz-status { padding-left:14px; }
+.hz-dirty, .hz-saved { display:inline-flex; align-items:center; gap:6px; font-size:13px; color:var(--hz-muted); }
+.hz-reset, .hz-save {
+  border:0; cursor:pointer; font:inherit; font-size:15px; min-height:40px;
+  padding:0 16px; border-radius:10px; -webkit-tap-highlight-color:transparent;
 }
+.hz-reset { background:transparent; color:var(--hz-muted); }
+.hz-reset:disabled { opacity:.45; cursor:default; }
+.hz-save { background:var(--hz-gold); color:#241a05; font-weight:600; min-width:88px; }
+.hz-save:disabled { background:rgb(232 179 75/.45); color:rgb(36 26 5/.55); cursor:default; }
+@media (max-width:959px) { .hz-root { padding:14px 16px 16px; } }
 </style>
