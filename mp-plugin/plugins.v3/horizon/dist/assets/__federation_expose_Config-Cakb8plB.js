@@ -8,34 +8,35 @@ const _export_sfc = (sfc, props) => {
   return target;
 };
 
-const {normalizeClass:_normalizeClass,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,Fragment:_Fragment,openBlock:_openBlock,createElementBlock:_createElementBlock,createCommentVNode:_createCommentVNode,resolveComponent:_resolveComponent,createVNode:_createVNode,renderList:_renderList,withCtx:_withCtx,createBlock:_createBlock} = await importShared('vue');
+const {normalizeClass:_normalizeClass,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,resolveComponent:_resolveComponent,createVNode:_createVNode,renderList:_renderList,Fragment:_Fragment,openBlock:_openBlock,createElementBlock:_createElementBlock,createTextVNode:_createTextVNode,createBlock:_createBlock,createCommentVNode:_createCommentVNode,withCtx:_withCtx} = await importShared('vue');
 
 
 const _hoisted_1 = { class: "hz-root" };
 const _hoisted_2 = { class: "hz-status" };
 const _hoisted_3 = { class: "hz-status-main" };
 const _hoisted_4 = { class: "hz-status-sub" };
-const _hoisted_5 = { class: "hz-section-title" };
-const _hoisted_6 = { class: "hz-grid" };
-const _hoisted_7 = { class: "hz-card-head" };
-const _hoisted_8 = { class: "hz-card-heading" };
-const _hoisted_9 = { class: "hz-card-name" };
-const _hoisted_10 = { class: "hz-card-desc" };
-const _hoisted_11 = { class: "hz-state" };
-const _hoisted_12 = { class: "hz-fields" };
-const _hoisted_13 = ["onClick"];
-const _hoisted_14 = { class: "hz-fields two" };
-const _hoisted_15 = { class: "hz-actions" };
-const _hoisted_16 = {
+const _hoisted_5 = { class: "hz-grid" };
+const _hoisted_6 = { class: "hz-card-head" };
+const _hoisted_7 = { class: "hz-card-heading" };
+const _hoisted_8 = { class: "hz-card-name" };
+const _hoisted_9 = { class: "hz-state" };
+const _hoisted_10 = { class: "hz-fields" };
+const _hoisted_11 = ["onClick"];
+const _hoisted_12 = {
+  key: 0,
+  class: "hz-fields"
+};
+const _hoisted_13 = { class: "hz-actions" };
+const _hoisted_14 = {
   key: 0,
   class: "hz-dirty"
 };
-const _hoisted_17 = {
+const _hoisted_15 = {
   key: 1,
   class: "hz-saved"
 };
 
-const {computed,onMounted,reactive,ref} = await importShared('vue');
+const {computed,reactive,ref} = await importShared('vue');
 
 
 // 契约（照 MP 内置 hrblocker）：props.initialConfig 进、emit('save', cfg) 出，
@@ -72,37 +73,26 @@ const dirty = computed(() => JSON.stringify(local) !== baseline.value);
 const savedAt = ref('');
 const showSecret = reactive({});
 const cookieOpen = reactive({});
-const host = ref(null);
+const advancedOpen = ref(false);
 
 const channels = [
-  { id: 'gying', name: '观影 GYING', desc: '账号密码登录，115 / 夸克资源', user: 'gying_username', userLabel: '账号', pass: 'gying_password', cookie: 'gying_cookie', enabled: 'gying_enabled' },
-  { id: 're0', name: 'Re0', desc: '按 TMDB 编号搜，积分解锁', user: 're0_username', userLabel: '账号', pass: 're0_password', cookie: 're0_cookie', enabled: 're0_enabled' },
-  { id: 'dian115', name: 'dian115', desc: '115 分享聚合', user: 'dian115_email', userLabel: '邮箱', pass: 'dian115_password', cookie: 'dian115_cookie', enabled: 'dian115_enabled' },
-  { id: 'hdhaven', name: 'hdhaven', desc: '积分解锁，人机验证时用 Cookie 兜底', user: 'hdhaven_username', userLabel: '账号', pass: 'hdhaven_password', cookie: 'hdhaven_cookie', enabled: 'hdhaven_enabled' },
+  { id: 'gying', name: '观影 GYING', user: 'gying_username', userLabel: '账号', pass: 'gying_password', cookie: 'gying_cookie', enabled: 'gying_enabled' },
+  { id: 're0', name: 'Re0', user: 're0_username', userLabel: '账号', pass: 're0_password', cookie: 're0_cookie', enabled: 're0_enabled' },
+  { id: 'dian115', name: 'dian115', user: 'dian115_email', userLabel: '邮箱', pass: 'dian115_password', cookie: 'dian115_cookie', enabled: 'dian115_enabled' },
+  { id: 'hdhaven', name: 'hdhaven', user: 'hdhaven_username', userLabel: '账号', pass: 'hdhaven_password', cookie: 'hdhaven_cookie', enabled: 'hdhaven_enabled' },
 ];
 
 function channelState(ch) {
   if (!local[ch.enabled]) return { dot: 'off', text: '已停用' }
   const hasAccount = !!(String(local[ch.user] || '').trim() && String(local[ch.pass] || '').trim());
   const hasCookie = !!String(local[ch.cookie] || '').trim();
-  if (hasAccount || hasCookie) return { dot: 'ok', text: hasCookie && !hasAccount ? 'Cookie 已配置' : '已配置' }
-  return { dot: 'warn', text: '未配置账号' }
+  if (hasAccount || hasCookie) return { dot: 'ok', text: '已配置' }
+  return { dot: 'warn', text: '未配置' }
 }
 const enabledCount = computed(() => channels.filter(c => local[c.enabled]).length);
 const readyCount = computed(() => channels.filter(c => channelState(c).dot === 'ok').length);
 const pan115Ready = computed(() => !!String(local.pan115_cookie || '').trim());
 
-function getApi() {
-  return props.api || (typeof window !== 'undefined' ? window.MoviePilotAPI : null)
-}
-onMounted(async () => {
-  const api = getApi();
-  if (!api?.get) return
-  try {
-    const res = await api.get('plugin/Horizon/status');
-    host.value = res?.data?.host || res?.host || null;
-  } catch { host.value = null; }
-});
 
 function onSave() {
   const cfg = JSON.parse(JSON.stringify(local));
@@ -130,14 +120,7 @@ return (_ctx, _cache) => {
         }, null, 2),
         _createElementVNode("div", null, [
           _cache[10] || (_cache[10] = _createElementVNode("div", { class: "hz-status-title" }, "视界 Horizon", -1)),
-          _createElementVNode("div", _hoisted_4, [
-            _createTextVNode(_toDisplayString(local.enabled ? '插件已启用' : '插件未启用') + " · 渠道 " + _toDisplayString(readyCount.value) + "/" + _toDisplayString(enabledCount.value) + " 已配置 · 115 转存" + _toDisplayString(pan115Ready.value ? '已配置' : '未配置 Cookie') + " ", 1),
-            (host.value)
-              ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
-                  _createTextVNode(" · 115 存储" + _toDisplayString(host.value.u115_storage ? '已接入' : '未接入'), 1)
-                ], 64))
-              : _createCommentVNode("", true)
-          ])
+          _createElementVNode("div", _hoisted_4, _toDisplayString(local.enabled ? '已启用' : '未启用') + " · 渠道 " + _toDisplayString(readyCount.value) + "/" + _toDisplayString(enabledCount.value) + " · 115 转存" + _toDisplayString(pan115Ready.value ? '已配置' : '未配置'), 1)
         ])
       ]),
       _createVNode(_component_v_switch, {
@@ -149,12 +132,11 @@ return (_ctx, _cache) => {
         inset: ""
       }, null, 8, ["modelValue"])
     ]),
+    _cache[17] || (_cache[17] = _createElementVNode("div", { class: "hz-section-title" }, [
+      _createElementVNode("span", null, "01"),
+      _createElementVNode("strong", null, "资源渠道")
+    ], -1)),
     _createElementVNode("div", _hoisted_5, [
-      _cache[11] || (_cache[11] = _createElementVNode("span", null, "01", -1)),
-      _cache[12] || (_cache[12] = _createElementVNode("strong", null, "资源渠道", -1)),
-      _createElementVNode("small", null, _toDisplayString(readyCount.value) + "/" + _toDisplayString(enabledCount.value) + " 已配置", 1)
-    ]),
-    _createElementVNode("div", _hoisted_6, [
       (_openBlock(), _createElementBlock(_Fragment, null, _renderList(channels, (ch) => {
         return _createVNode(_component_v_card, {
           key: ch.id,
@@ -162,11 +144,10 @@ return (_ctx, _cache) => {
           class: _normalizeClass(["hz-card", { 'hz-card-off': !local[ch.enabled] }])
         }, {
           default: _withCtx(() => [
-            _createElementVNode("div", _hoisted_7, [
-              _createElementVNode("div", _hoisted_8, [
-                _createElementVNode("span", _hoisted_9, _toDisplayString(ch.name), 1),
-                _createElementVNode("span", _hoisted_10, _toDisplayString(ch.desc), 1),
-                _createElementVNode("span", _hoisted_11, [
+            _createElementVNode("div", _hoisted_6, [
+              _createElementVNode("div", _hoisted_7, [
+                _createElementVNode("span", _hoisted_8, _toDisplayString(ch.name), 1),
+                _createElementVNode("span", _hoisted_9, [
                   _createElementVNode("span", {
                     class: _normalizeClass(["hz-dot sm", channelState(ch).dot])
                   }, null, 2),
@@ -182,7 +163,7 @@ return (_ctx, _cache) => {
                 inset: ""
               }, null, 8, ["modelValue", "onUpdate:modelValue"])
             ]),
-            _createElementVNode("div", _hoisted_12, [
+            _createElementVNode("div", _hoisted_10, [
               _createVNode(_component_v_text_field, {
                 modelValue: local[ch.user],
                 "onUpdate:modelValue": $event => ((local[ch.user]) = $event),
@@ -207,22 +188,39 @@ return (_ctx, _cache) => {
                 "onClick:appendInner": $event => (showSecret[ch.pass] = !showSecret[ch.pass])
               }, null, 8, ["modelValue", "onUpdate:modelValue", "disabled", "type", "append-inner-icon", "onClick:appendInner"])
             ]),
+            (ch.id === 're0')
+              ? (_openBlock(), _createBlock(_component_v_text_field, {
+                  key: 0,
+                  modelValue: local.max_unlock_points,
+                  "onUpdate:modelValue": _cache[1] || (_cache[1] = $event => ((local.max_unlock_points) = $event)),
+                  modelModifiers: { number: true },
+                  label: "自动解锁上限",
+                  suffix: "积分",
+                  type: "number",
+                  min: "0",
+                  variant: "outlined",
+                  density: "compact",
+                  "hide-details": "",
+                  class: "hz-points",
+                  disabled: !local[ch.enabled]
+                }, null, 8, ["modelValue", "disabled"]))
+              : _createCommentVNode("", true),
             _createElementVNode("button", {
               type: "button",
               class: "hz-fold",
               onClick: $event => (cookieOpen[ch.id] = !cookieOpen[ch.id])
             }, [
-              _createElementVNode("span", null, "Cookie 兜底" + _toDisplayString(String(local[ch.cookie] || '').trim() ? '（已填写）' : ''), 1),
+              _createElementVNode("span", null, "Cookie" + _toDisplayString(String(local[ch.cookie] || '').trim() ? '（已填写）' : ''), 1),
               _createVNode(_component_v_icon, { size: "18" }, {
                 default: _withCtx(() => [
                   _createTextVNode(_toDisplayString(cookieOpen[ch.id] ? 'mdi-chevron-up' : 'mdi-chevron-down'), 1)
                 ]),
                 _: 2
               }, 1024)
-            ], 8, _hoisted_13),
+            ], 8, _hoisted_11),
             (cookieOpen[ch.id])
               ? (_openBlock(), _createBlock(_component_v_text_field, {
-                  key: 0,
+                  key: 1,
                   modelValue: local[ch.cookie],
                   "onUpdate:modelValue": $event => ((local[ch.cookie]) = $event),
                   label: "Cookie",
@@ -242,100 +240,92 @@ return (_ctx, _cache) => {
     ]),
     _cache[18] || (_cache[18] = _createElementVNode("div", { class: "hz-section-title" }, [
       _createElementVNode("span", null, "02"),
-      _createElementVNode("strong", null, "转存与下载"),
-      _createElementVNode("small", null, "115 / Gopeed / CD2")
+      _createElementVNode("strong", null, "转存与下载")
     ], -1)),
     _createVNode(_component_v_card, {
       variant: "outlined",
       class: "hz-card"
     }, {
       default: _withCtx(() => [
-        _createElementVNode("div", _hoisted_14, [
-          _createVNode(_component_v_text_field, {
-            modelValue: local.pan115_cookie,
-            "onUpdate:modelValue": _cache[1] || (_cache[1] = $event => ((local.pan115_cookie) = $event)),
-            label: "115 Cookie",
-            variant: "outlined",
-            density: "compact",
-            class: "span2",
-            hint: "分享转存只有 Cookie 通道，MP 的 115 存储无此能力，故单独填",
-            "persistent-hint": "",
-            type: showSecret.pan115_cookie ? 'text' : 'password',
-            "append-inner-icon": showSecret.pan115_cookie ? 'mdi-eye-off' : 'mdi-eye',
-            "onClick:appendInner": _cache[2] || (_cache[2] = $event => (showSecret.pan115_cookie = !showSecret.pan115_cookie))
-          }, null, 8, ["modelValue", "type", "append-inner-icon"]),
-          _createVNode(_component_v_text_field, {
-            modelValue: local.target_115,
-            "onUpdate:modelValue": _cache[3] || (_cache[3] = $event => ((local.target_115) = $event)),
-            label: "115 转存目录",
-            variant: "outlined",
-            density: "compact",
-            "hide-details": ""
-          }, null, 8, ["modelValue"]),
-          _createVNode(_component_v_text_field, {
-            modelValue: local.max_unlock_points,
-            "onUpdate:modelValue": _cache[4] || (_cache[4] = $event => ((local.max_unlock_points) = $event)),
-            modelModifiers: { number: true },
-            label: "自动解锁积分上限",
-            type: "number",
-            min: "0",
-            variant: "outlined",
-            density: "compact",
-            hint: "0 = 手动转存不限，自动转存不解锁",
-            "persistent-hint": ""
-          }, null, 8, ["modelValue"]),
-          _createVNode(_component_v_text_field, {
-            modelValue: local.gopeed_url,
-            "onUpdate:modelValue": _cache[5] || (_cache[5] = $event => ((local.gopeed_url) = $event)),
-            label: "Gopeed 地址",
-            variant: "outlined",
-            density: "compact",
-            "hide-details": ""
-          }, null, 8, ["modelValue"]),
-          _createVNode(_component_v_text_field, {
-            modelValue: local.gopeed_token,
-            "onUpdate:modelValue": _cache[6] || (_cache[6] = $event => ((local.gopeed_token) = $event)),
-            label: "Gopeed 令牌",
-            variant: "outlined",
-            density: "compact",
-            "hide-details": "",
-            type: showSecret.gopeed_token ? 'text' : 'password',
-            "append-inner-icon": showSecret.gopeed_token ? 'mdi-eye-off' : 'mdi-eye',
-            "onClick:appendInner": _cache[7] || (_cache[7] = $event => (showSecret.gopeed_token = !showSecret.gopeed_token))
-          }, null, 8, ["modelValue", "type", "append-inner-icon"]),
-          _createVNode(_component_v_text_field, {
-            modelValue: local.quark_path,
-            "onUpdate:modelValue": _cache[8] || (_cache[8] = $event => ((local.quark_path) = $event)),
-            label: "夸克下载目录（Gopeed 内路径）",
-            variant: "outlined",
-            density: "compact",
-            "hide-details": ""
-          }, null, 8, ["modelValue"]),
-          _createVNode(_component_v_text_field, {
-            modelValue: local.cd2_url,
-            "onUpdate:modelValue": _cache[9] || (_cache[9] = $event => ((local.cd2_url) = $event)),
-            label: "CD2 地址",
-            variant: "outlined",
-            density: "compact",
-            "hide-details": ""
-          }, null, 8, ["modelValue"])
-        ])
+        _createVNode(_component_v_text_field, {
+          modelValue: local.pan115_cookie,
+          "onUpdate:modelValue": _cache[2] || (_cache[2] = $event => ((local.pan115_cookie) = $event)),
+          label: "115 Cookie",
+          variant: "outlined",
+          density: "compact",
+          "hide-details": "",
+          type: showSecret.pan115_cookie ? 'text' : 'password',
+          "append-inner-icon": showSecret.pan115_cookie ? 'mdi-eye-off' : 'mdi-eye',
+          "onClick:appendInner": _cache[3] || (_cache[3] = $event => (showSecret.pan115_cookie = !showSecret.pan115_cookie))
+        }, null, 8, ["modelValue", "type", "append-inner-icon"]),
+        _createElementVNode("button", {
+          type: "button",
+          class: "hz-fold",
+          onClick: _cache[4] || (_cache[4] = $event => (advancedOpen.value = !advancedOpen.value))
+        }, [
+          _cache[11] || (_cache[11] = _createElementVNode("span", null, "高级", -1)),
+          _createVNode(_component_v_icon, { size: "18" }, {
+            default: _withCtx(() => [
+              _createTextVNode(_toDisplayString(advancedOpen.value ? 'mdi-chevron-up' : 'mdi-chevron-down'), 1)
+            ]),
+            _: 1
+          })
+        ]),
+        (advancedOpen.value)
+          ? (_openBlock(), _createElementBlock("div", _hoisted_12, [
+              _createVNode(_component_v_text_field, {
+                modelValue: local.target_115,
+                "onUpdate:modelValue": _cache[5] || (_cache[5] = $event => ((local.target_115) = $event)),
+                label: "115 转存目录",
+                variant: "outlined",
+                density: "compact",
+                "hide-details": ""
+              }, null, 8, ["modelValue"]),
+              _createVNode(_component_v_text_field, {
+                modelValue: local.quark_path,
+                "onUpdate:modelValue": _cache[6] || (_cache[6] = $event => ((local.quark_path) = $event)),
+                label: "夸克下载目录",
+                variant: "outlined",
+                density: "compact",
+                "hide-details": ""
+              }, null, 8, ["modelValue"]),
+              _createVNode(_component_v_text_field, {
+                modelValue: local.gopeed_url,
+                "onUpdate:modelValue": _cache[7] || (_cache[7] = $event => ((local.gopeed_url) = $event)),
+                label: "Gopeed 地址",
+                variant: "outlined",
+                density: "compact",
+                "hide-details": ""
+              }, null, 8, ["modelValue"]),
+              _createVNode(_component_v_text_field, {
+                modelValue: local.gopeed_token,
+                "onUpdate:modelValue": _cache[8] || (_cache[8] = $event => ((local.gopeed_token) = $event)),
+                label: "Gopeed 令牌",
+                variant: "outlined",
+                density: "compact",
+                "hide-details": "",
+                type: showSecret.gopeed_token ? 'text' : 'password',
+                "append-inner-icon": showSecret.gopeed_token ? 'mdi-eye-off' : 'mdi-eye',
+                "onClick:appendInner": _cache[9] || (_cache[9] = $event => (showSecret.gopeed_token = !showSecret.gopeed_token))
+              }, null, 8, ["modelValue", "type", "append-inner-icon"])
+            ]))
+          : _createCommentVNode("", true)
       ]),
       _: 1
     }),
-    _createElementVNode("div", _hoisted_15, [
+    _createElementVNode("div", _hoisted_13, [
       (dirty.value)
-        ? (_openBlock(), _createElementBlock("span", _hoisted_16, [...(_cache[13] || (_cache[13] = [
+        ? (_openBlock(), _createElementBlock("span", _hoisted_14, [...(_cache[12] || (_cache[12] = [
             _createElementVNode("span", { class: "hz-dot sm warn" }, null, -1),
-            _createTextVNode("有未保存的改动", -1)
+            _createTextVNode("未保存", -1)
           ]))]))
         : (savedAt.value)
-          ? (_openBlock(), _createElementBlock("span", _hoisted_17, [
+          ? (_openBlock(), _createElementBlock("span", _hoisted_15, [
               _createVNode(_component_v_icon, {
                 size: "16",
                 color: "success"
               }, {
-                default: _withCtx(() => [...(_cache[14] || (_cache[14] = [
+                default: _withCtx(() => [...(_cache[13] || (_cache[13] = [
                   _createTextVNode("mdi-check-circle", -1)
                 ]))]),
                 _: 1
@@ -343,13 +333,13 @@ return (_ctx, _cache) => {
               _createTextVNode("已保存 " + _toDisplayString(savedAt.value), 1)
             ]))
           : _createCommentVNode("", true),
-      _cache[17] || (_cache[17] = _createElementVNode("span", { class: "hz-spacer" }, null, -1)),
+      _cache[16] || (_cache[16] = _createElementVNode("span", { class: "hz-spacer" }, null, -1)),
       _createVNode(_component_v_btn, {
         variant: "text",
         disabled: !dirty.value,
         onClick: onReset
       }, {
-        default: _withCtx(() => [...(_cache[15] || (_cache[15] = [
+        default: _withCtx(() => [...(_cache[14] || (_cache[14] = [
           _createTextVNode("还原", -1)
         ]))]),
         _: 1
@@ -359,8 +349,8 @@ return (_ctx, _cache) => {
         disabled: !dirty.value,
         onClick: onSave
       }, {
-        default: _withCtx(() => [...(_cache[16] || (_cache[16] = [
-          _createTextVNode("保存设置", -1)
+        default: _withCtx(() => [...(_cache[15] || (_cache[15] = [
+          _createTextVNode("保存", -1)
         ]))]),
         _: 1
       }, 8, ["disabled"])
@@ -370,6 +360,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-3cc8c43a"]]);
+const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-37da9236"]]);
 
 export { _export_sfc as _, Config as default };

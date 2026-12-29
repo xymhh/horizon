@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 
 // 契约（照 MP 内置 hrblocker）：props.initialConfig 进、emit('save', cfg) 出，
 // 宿主用 api.put('plugin/Horizon', cfg) 持久化，组件不直接写配置。
@@ -28,37 +28,26 @@ const dirty = computed(() => JSON.stringify(local) !== baseline.value)
 const savedAt = ref('')
 const showSecret = reactive({})
 const cookieOpen = reactive({})
-const host = ref(null)
+const advancedOpen = ref(false)
 
 const channels = [
-  { id: 'gying', name: '观影 GYING', desc: '账号密码登录，115 / 夸克资源', user: 'gying_username', userLabel: '账号', pass: 'gying_password', cookie: 'gying_cookie', enabled: 'gying_enabled' },
-  { id: 're0', name: 'Re0', desc: '按 TMDB 编号搜，积分解锁', user: 're0_username', userLabel: '账号', pass: 're0_password', cookie: 're0_cookie', enabled: 're0_enabled' },
-  { id: 'dian115', name: 'dian115', desc: '115 分享聚合', user: 'dian115_email', userLabel: '邮箱', pass: 'dian115_password', cookie: 'dian115_cookie', enabled: 'dian115_enabled' },
-  { id: 'hdhaven', name: 'hdhaven', desc: '积分解锁，人机验证时用 Cookie 兜底', user: 'hdhaven_username', userLabel: '账号', pass: 'hdhaven_password', cookie: 'hdhaven_cookie', enabled: 'hdhaven_enabled' },
+  { id: 'gying', name: '观影 GYING', user: 'gying_username', userLabel: '账号', pass: 'gying_password', cookie: 'gying_cookie', enabled: 'gying_enabled' },
+  { id: 're0', name: 'Re0', user: 're0_username', userLabel: '账号', pass: 're0_password', cookie: 're0_cookie', enabled: 're0_enabled' },
+  { id: 'dian115', name: 'dian115', user: 'dian115_email', userLabel: '邮箱', pass: 'dian115_password', cookie: 'dian115_cookie', enabled: 'dian115_enabled' },
+  { id: 'hdhaven', name: 'hdhaven', user: 'hdhaven_username', userLabel: '账号', pass: 'hdhaven_password', cookie: 'hdhaven_cookie', enabled: 'hdhaven_enabled' },
 ]
 
 function channelState(ch) {
   if (!local[ch.enabled]) return { dot: 'off', text: '已停用' }
   const hasAccount = !!(String(local[ch.user] || '').trim() && String(local[ch.pass] || '').trim())
   const hasCookie = !!String(local[ch.cookie] || '').trim()
-  if (hasAccount || hasCookie) return { dot: 'ok', text: hasCookie && !hasAccount ? 'Cookie 已配置' : '已配置' }
-  return { dot: 'warn', text: '未配置账号' }
+  if (hasAccount || hasCookie) return { dot: 'ok', text: '已配置' }
+  return { dot: 'warn', text: '未配置' }
 }
 const enabledCount = computed(() => channels.filter(c => local[c.enabled]).length)
 const readyCount = computed(() => channels.filter(c => channelState(c).dot === 'ok').length)
 const pan115Ready = computed(() => !!String(local.pan115_cookie || '').trim())
 
-function getApi() {
-  return props.api || (typeof window !== 'undefined' ? window.MoviePilotAPI : null)
-}
-onMounted(async () => {
-  const api = getApi()
-  if (!api?.get) return
-  try {
-    const res = await api.get('plugin/Horizon/status')
-    host.value = res?.data?.host || res?.host || null
-  } catch { host.value = null }
-})
 
 function onSave() {
   const cfg = JSON.parse(JSON.stringify(local))
@@ -80,25 +69,19 @@ function onReset() {
         <span class="hz-dot" :class="local.enabled ? 'ok' : 'off'"></span>
         <div>
           <div class="hz-status-title">视界 Horizon</div>
-          <div class="hz-status-sub">
-            {{ local.enabled ? '插件已启用' : '插件未启用' }} ·
-            渠道 {{ readyCount }}/{{ enabledCount }} 已配置 ·
-            115 转存{{ pan115Ready ? '已配置' : '未配置 Cookie' }}
-            <template v-if="host"> · 115 存储{{ host.u115_storage ? '已接入' : '未接入' }}</template>
-          </div>
+          <div class="hz-status-sub">{{ local.enabled ? '已启用' : '未启用' }} · 渠道 {{ readyCount }}/{{ enabledCount }} · 115 转存{{ pan115Ready ? '已配置' : '未配置' }}</div>
         </div>
       </div>
       <v-switch v-model="local.enabled" color="#d99a26" hide-details density="compact" inset />
     </div>
 
     <!-- 渠道卡片 -->
-    <div class="hz-section-title"><span>01</span><strong>资源渠道</strong><small>{{ readyCount }}/{{ enabledCount }} 已配置</small></div>
+    <div class="hz-section-title"><span>01</span><strong>资源渠道</strong></div>
     <div class="hz-grid">
       <v-card v-for="ch in channels" :key="ch.id" variant="outlined" class="hz-card" :class="{ 'hz-card-off': !local[ch.enabled] }">
         <div class="hz-card-head">
           <div class="hz-card-heading">
             <span class="hz-card-name">{{ ch.name }}</span>
-            <span class="hz-card-desc">{{ ch.desc }}</span>
             <span class="hz-state"><span class="hz-dot sm" :class="channelState(ch).dot"></span>{{ channelState(ch).text }}</span>
           </div>
           <v-switch v-model="local[ch.enabled]" color="#d99a26" hide-details density="compact" inset />
@@ -112,8 +95,11 @@ function onReset() {
                         :append-inner-icon="showSecret[ch.pass] ? 'mdi-eye-off' : 'mdi-eye'"
                         @click:append-inner="showSecret[ch.pass] = !showSecret[ch.pass]" />
         </div>
+        <v-text-field v-if="ch.id === 're0'" v-model.number="local.max_unlock_points" label="自动解锁上限" suffix="积分"
+                      type="number" min="0" variant="outlined" density="compact" hide-details class="hz-points"
+                      :disabled="!local[ch.enabled]" />
         <button type="button" class="hz-fold" @click="cookieOpen[ch.id] = !cookieOpen[ch.id]">
-          <span>Cookie 兜底{{ String(local[ch.cookie] || '').trim() ? '（已填写）' : '' }}</span>
+          <span>Cookie{{ String(local[ch.cookie] || '').trim() ? '（已填写）' : '' }}</span>
           <v-icon size="18">{{ cookieOpen[ch.id] ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
         </button>
         <v-text-field v-if="cookieOpen[ch.id]" v-model="local[ch.cookie]" label="Cookie" variant="outlined"
@@ -125,36 +111,34 @@ function onReset() {
     </div>
 
     <!-- 转存与下载 -->
-    <div class="hz-section-title"><span>02</span><strong>转存与下载</strong><small>115 / Gopeed / CD2</small></div>
+    <div class="hz-section-title"><span>02</span><strong>转存与下载</strong></div>
     <v-card variant="outlined" class="hz-card">
-      <div class="hz-fields two">
-        <v-text-field v-model="local.pan115_cookie" label="115 Cookie" variant="outlined" density="compact"
-                      class="span2"
-                      hint="分享转存只有 Cookie 通道，MP 的 115 存储无此能力，故单独填" persistent-hint
-                      :type="showSecret.pan115_cookie ? 'text' : 'password'"
-                      :append-inner-icon="showSecret.pan115_cookie ? 'mdi-eye-off' : 'mdi-eye'"
-                      @click:append-inner="showSecret.pan115_cookie = !showSecret.pan115_cookie" />
+      <v-text-field v-model="local.pan115_cookie" label="115 Cookie" variant="outlined" density="compact" hide-details
+                    :type="showSecret.pan115_cookie ? 'text' : 'password'"
+                    :append-inner-icon="showSecret.pan115_cookie ? 'mdi-eye-off' : 'mdi-eye'"
+                    @click:append-inner="showSecret.pan115_cookie = !showSecret.pan115_cookie" />
+      <button type="button" class="hz-fold" @click="advancedOpen = !advancedOpen">
+        <span>高级</span>
+        <v-icon size="18">{{ advancedOpen ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
+      </button>
+      <div v-if="advancedOpen" class="hz-fields">
         <v-text-field v-model="local.target_115" label="115 转存目录" variant="outlined" density="compact" hide-details />
-        <v-text-field v-model.number="local.max_unlock_points" label="自动解锁积分上限" type="number" min="0"
-                      variant="outlined" density="compact"
-                      hint="0 = 手动转存不限，自动转存不解锁" persistent-hint />
+        <v-text-field v-model="local.quark_path" label="夸克下载目录" variant="outlined" density="compact" hide-details />
         <v-text-field v-model="local.gopeed_url" label="Gopeed 地址" variant="outlined" density="compact" hide-details />
         <v-text-field v-model="local.gopeed_token" label="Gopeed 令牌" variant="outlined" density="compact" hide-details
                       :type="showSecret.gopeed_token ? 'text' : 'password'"
                       :append-inner-icon="showSecret.gopeed_token ? 'mdi-eye-off' : 'mdi-eye'"
                       @click:append-inner="showSecret.gopeed_token = !showSecret.gopeed_token" />
-        <v-text-field v-model="local.quark_path" label="夸克下载目录（Gopeed 内路径）" variant="outlined" density="compact" hide-details />
-        <v-text-field v-model="local.cd2_url" label="CD2 地址" variant="outlined" density="compact" hide-details />
       </div>
     </v-card>
 
     <!-- 保存栏 -->
     <div class="hz-actions">
-      <span v-if="dirty" class="hz-dirty"><span class="hz-dot sm warn"></span>有未保存的改动</span>
+      <span v-if="dirty" class="hz-dirty"><span class="hz-dot sm warn"></span>未保存</span>
       <span v-else-if="savedAt" class="hz-saved"><v-icon size="16" color="success">mdi-check-circle</v-icon>已保存 {{ savedAt }}</span>
       <span class="hz-spacer"></span>
       <v-btn variant="text" :disabled="!dirty" @click="onReset">还原</v-btn>
-      <v-btn class="hz-save" :disabled="!dirty" @click="onSave">保存设置</v-btn>
+      <v-btn class="hz-save" :disabled="!dirty" @click="onSave">保存</v-btn>
     </div>
   </div>
 </template>
@@ -199,7 +183,6 @@ function onReset() {
 .hz-card-head { display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:34px; margin-bottom:11px; }
 .hz-card-heading { display:flex; align-items:baseline; flex-wrap:wrap; gap:3px 9px; min-width:0; }
 .hz-card-name { font-size:14px; font-weight:700; white-space:nowrap; }
-.hz-card-desc { font-size:11px; color:var(--hz-muted); line-height:1.35; }
 .hz-state { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--hz-muted); white-space:nowrap; }
 .hz-fields { display:grid; align-items:start; grid-template-columns:1fr; gap:14px 9px; padding-top:7px; }
 @media (min-width:560px) {
@@ -223,6 +206,8 @@ function onReset() {
 }
 .hz-fold:hover { color:rgb(var(--v-theme-on-surface)); }
 .hz-cookie { margin-top:2px; }
+.hz-points { margin-top:14px; max-width:calc(50% - 5px); }
+@media (max-width:559px) { .hz-points { max-width:none; } }
 .hz-actions {
   position:sticky; bottom:10px; z-index:3; display:flex; align-items:center; gap:8px;
   min-height:52px; padding:7px 9px 7px 14px; margin-top:12px;
@@ -238,7 +223,6 @@ function onReset() {
   .hz-status { padding:11px 13px; }
   .hz-status-sub { font-size:11px; }
   .hz-card { padding:12px; }
-  .hz-card-desc { flex-basis:100%; order:3; }
   .hz-actions { bottom:8px; }
   .hz-save { min-width:92px; }
 }
