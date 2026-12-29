@@ -3490,14 +3490,35 @@ async def channel_params(site: str = "", force_hdhaven: bool = False) -> dict[st
     return params
 
 
-async def receive_to_115(share_url: str, password: str = "") -> dict[str, Any]:
+async def receive_to_115(share_url: str, password: str = "", *, title: str = "",
+                         tmdb_id: int = 0, media_type: str = "", year: str = "") -> dict[str, Any]:
     env = await read_horizon_env()
     cookie = str(env.get("ENV_115_COOKIES") or "").strip()
     headers = {"Cookie": cookie, "User-Agent": "Mozilla/5.0", "Referer": "https://115.com/"}
     async with httpx.AsyncClient(timeout=20, headers=headers) as client:
         folder_id = await resolve_115_upload_folder_id(env, client)
+    rename_file = None
+    if title and tmdb_id > 0:
+        season_hint = parse_title_season(title)
+
+        def rename_file(name: str, folder_path: str) -> str:
+            # Same basic rename as the Quark download path: 剧名 (年份)
+            # {tmdb-id} SxxExx, so TTD can organise it. Non-video files
+            # and unparseable episodes keep their original names.
+            if Path(name).suffix.lower() not in VIDEO_SUFFIXES:
+                return ""
+            season, episode = parse_resolved_episode_file(
+                {"name": name, "path": folder_path}, season_hint)
+            if media_type == "tv" and episode <= 0:
+                return ""
+            return format_media_filename(
+                title, year, tmdb_id,
+                season if media_type == "tv" else 0,
+                episode if media_type == "tv" else 0,
+                Path(name).suffix)
     return await asyncio.to_thread(
-        site_channels.receive_115_share, cookie, share_url, password, folder_id
+        site_channels.receive_115_share, cookie, share_url, password, folder_id,
+        rename_file=rename_file,
     )
 
 
@@ -3713,7 +3734,13 @@ async def re0_resource_transfer(request: Request):
         )
         return {"ok": True, "result": {"message": "夸克资源已加入下载队列", "task": task}}
     try:
-        result = await receive_to_115(share_url, password)
+        result = await receive_to_115(
+            share_url, password,
+            title=str(body.get("title") or resource.get("title") or ""),
+            tmdb_id=int(body.get("tmdb_id") or 0),
+            media_type=str(body.get("media_type") or ""),
+            year=str(body.get("year") or ""),
+        )
     except RuntimeError as exc:
         print(f"115 转存失败：{exc}", flush=True)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -3894,7 +3921,13 @@ async def site_resource_transfer(request: Request):
         )
         return {"ok": True, "result": {"message": "夸克资源已加入下载队列", "task": task}}
     try:
-        result = await receive_to_115(share_url, password)
+        result = await receive_to_115(
+            share_url, password,
+            title=str(body.get("title") or resource.get("title") or ""),
+            tmdb_id=int(body.get("tmdb_id") or 0),
+            media_type=str(body.get("media_type") or ""),
+            year=str(body.get("year") or ""),
+        )
     except RuntimeError as exc:
         print(f"115 转存失败：{exc}", flush=True)
         raise HTTPException(status_code=422, detail=str(exc)) from exc

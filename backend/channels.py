@@ -890,13 +890,96 @@ def _115_share_top_ids(cookie: str, code: str, receive: str, timeout: float) -> 
     return ids
 
 
-def receive_115_share(cookie: str, share_url: str, password: str, folder_id: str, timeout: float = 60) -> dict:
-    """把 115 分享顶层全部文件/目录保存到目标目录。重复接收视为已存在。"""
+def _115_list_folder(cookie: str, folder_id: str, timeout: float) -> list[dict]:
+    rows: list[dict] = []
+    offset = 0
+    while True:
+        query = urllib.parse.urlencode({
+            "aid": "1", "cid": str(folder_id), "limit": "1000", "offset": str(offset),
+            "count_folders": "1", "show_dir": "1",
+        })
+        request = urllib.request.Request(
+            "https://webapi.115.com/files?" + query,
+            headers={"Cookie": cookie, "User-Agent": UA, "Referer": "https://115.com/"},
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", "replace"))
+        if not payload.get("state"):
+            raise RuntimeError("115 文件列表读取失败")
+        page = [row for row in (payload.get("data") or []) if isinstance(row, dict)]
+        rows.extend(page)
+        offset += len(page)
+        if len(page) < 1000:
+            return rows
+
+
+def _115_item_id(row: dict) -> str:
+    return str(row.get("fid") or row.get("cid") or "").strip()
+
+
+def _115_rename(cookie: str, file_id: str, new_name: str, timeout: float) -> None:
+    body = urllib.parse.urlencode({"fid": file_id, "file_name": new_name}).encode("utf-8")
+    request = urllib.request.Request(
+        "https://webapi.115.com/files/edit", data=body, method="POST",
+        headers={
+            "Cookie": cookie, "User-Agent": UA, "Referer": "https://115.com/",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as resp:
+        payload = json.loads(resp.read().decode("utf-8", "replace"))
+    if not payload.get("state"):
+        raise RuntimeError(str(payload.get("error") or payload.get("errno") or "重命名失败")[:120])
+
+
+def _115_rename_new_items(cookie: str, items: list[dict], rename_file, timeout: float,
+                          path: str = "") -> tuple[int, list[str]]:
+    """Recursively rename just-received files; folders keep their names."""
+    renamed = 0
+    errors: list[str] = []
+    for row in items:
+        name = str(row.get("n") or "")
+        is_folder = str(row.get("fc") or "") == "1" or (not row.get("fid") and bool(row.get("cid")))
+        if is_folder:
+            try:
+                children = _115_list_folder(cookie, _115_item_id(row), timeout)
+            except Exception as exc:
+                errors.append(f"{name}: {exc}")
+                continue
+            count, child_errors = _115_rename_new_items(
+                cookie, children, rename_file, timeout, f"{path}/{name}" if path else name)
+            renamed += count
+            errors.extend(child_errors)
+            continue
+        new_name = rename_file(name, path)
+        if not new_name or new_name == name:
+            continue
+        try:
+            _115_rename(cookie, _115_item_id(row), new_name, timeout)
+            renamed += 1
+        except Exception as exc:
+            errors.append(f"{name}: {exc}")
+    return renamed, errors
+
+
+def receive_115_share(cookie: str, share_url: str, password: str, folder_id: str, timeout: float = 60,
+                      rename_file=None) -> dict:
+    """把 115 分享顶层全部文件/目录保存到目标目录。重复接收视为已存在。
+
+    rename_file(name, folder_path) -> new name or ""：转存后只重命名
+    本次新进目标目录的文件（转存前先快照，差集即新文件），不碰存量。
+    """
     code, receive = parse_115_share(share_url, password)
     if not code:
         raise RuntimeError("不是有效的 115 分享链接")
     if not cookie or not folder_id:
         raise RuntimeError("视界未配置 115 Cookie 或转存目录")
+    before_ids: set[str] = set()
+    if rename_file is not None:
+        try:
+            before_ids = {_115_item_id(row) for row in _115_list_folder(cookie, folder_id, timeout)}
+        except Exception:
+            before_ids = set()
     file_ids = _115_share_top_ids(cookie, code, receive, timeout)
     if not file_ids:
         raise RuntimeError("115 分享里没有可转存的文件")
@@ -918,7 +1001,19 @@ def receive_115_share(cookie: str, share_url: str, password: str, folder_id: str
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"115 转存失败（HTTP {exc.code}）") from exc
     if payload.get("state"):
-        return {"ok": True, "already": False, "result": payload}
+        result = {"ok": True, "already": False, "result": payload}
+        if rename_file is not None:
+            try:
+                after = _115_list_folder(cookie, folder_id, timeout)
+                new_items = [row for row in after if _115_item_id(row) not in before_ids]
+                renamed, errors = _115_rename_new_items(cookie, new_items, rename_file, timeout)
+                result["renamed"] = renamed
+                if errors:
+                    result["rename_errors"] = errors[:10]
+            except Exception as exc:
+                result["renamed"] = 0
+                result["rename_errors"] = [str(exc)[:200]]
+        return result
     error = str(payload.get("error") or payload.get("message") or "")
     if "重复" in error or "已存在" in error:
         return {"ok": True, "already": True, "result": payload}
