@@ -5,7 +5,14 @@ core 打包后以 horizon_core 包名随插件分发（见 docs/adr/0002），
 """
 from __future__ import annotations
 
+import os
+import sys
 from typing import Any
+
+# MP 插件加载器不把插件目录放进 sys.path，打包的 horizon_core 在同目录，手动补上
+_PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+if _PLUGIN_DIR not in sys.path:
+    sys.path.insert(0, _PLUGIN_DIR)
 
 try:  # 打包产物
     from horizon_core.app.manual_search import ManualSearchService
