@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import {
   ChevronLeft, CircleDot, ExternalLink, Clock, FileVideo, Film, Globe, HardDrive, Heart, Layers, LoaderCircle, MonitorPlay, Play, RefreshCw, Star,
 } from "lucide-react";
-import { Button } from "./components/ui/button";
+import { Button } from "@/components/ui/button";
 
 export type Row = Record<string, any>;
 

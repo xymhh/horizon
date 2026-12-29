@@ -17,12 +17,12 @@
 
 ## 模拟数据
 
-- 开关：构建时 `VITE_MOCK=1`。接口走 `frontend/src/mock.ts`，数据全是编的，
+- 开关：构建时 `NEXT_PUBLIC_MOCK=1`。接口走 `frontend/src/mock.ts`，数据全是编的，
   不连生产、不带凭据；写操作（保存设置、转存、订阅等）只改内存副本，刷新还原。
 - 覆盖探索（电影/剧集/日历/榜单/已订阅）、详情四渠道资源、频道四页签与未匹配识别卡、
   任务下载/上传/失败三组、设置八组状态，数据量按真实规模（长标题、大列表计数）。
 - 生产构建不带开关，`vite.config.ts` 会把 `./mock` 指到空占位，模拟数据不进生产包。
-- 本地看模拟版：`cd frontend && VITE_MOCK=1 npm run dev`。
+- 本地看模拟版：`cd frontend && NEXT_PUBLIC_MOCK=1 pnpm dev`。
 
 ## 一次性配置（仓库管理员）
 

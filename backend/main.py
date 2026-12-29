@@ -6262,7 +6262,10 @@ async def health():
 
 DIST = BASE_DIR / "frontend" / "dist"
 if DIST.exists():
-    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
+    # Next 静态导出产物没有 assets 目录（资源在 _next/，走下方 SPA 文件路由），
+    # 旧 Vite 产物才有；目录不存在时 StaticFiles 会直接报错。
+    if (DIST / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
 
     @app.get("/{path:path}")
     async def spa(path: str):

@@ -7,7 +7,7 @@ import { ChannelMessageCard } from "../components/ChannelMessageCard";
 
 const app = readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
 const detailSource = readFileSync(new URL("../DetailPage.tsx", import.meta.url), "utf8");
-const styles = readFileSync(new URL("../index.css", import.meta.url), "utf8");
+const styles = readFileSync(new URL("../../app/globals.css", import.meta.url), "utf8");
 
 const detailHtml = renderToStaticMarkup(createElement(DetailPage, {
   detail: {
@@ -94,7 +94,8 @@ describe("primary screen structure", () => {
     expect(styles).toContain(".message-side{display:flex;flex-direction:column");
     expect(styles).toContain(".d-detail-layout{display:grid;grid-template-columns:minmax(0,1fr) 356px");
     expect(styles).toContain(".d-detail-layout{grid-template-columns:minmax(0,1fr);gap:10px}");
-    expect(styles).toContain(".d-detail-sidebar{order:1;display:grid;");
-    expect(styles).toContain(".d-primary-column{order:2;gap:10px}");
+    expect(styles).toContain(".d-detail-sidebar{display:contents}");
+    expect(styles).toContain(".d-detail-sidebar .d-status{order:1;");
+    expect(styles).toContain(".d-primary-column{order:2;grid-column:1/-1;gap:10px}");
   });
 });

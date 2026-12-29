@@ -45,19 +45,17 @@ export function NavMain({
             </SidebarMenuButton>
           </SidebarMenuItem>
         ) : (
-          <Collapsible
-            key={item.title}
-            asChild
-            open={item.isActive}
-            className="group/collapsible"
-          >
-            <SidebarMenuItem>
-              <CollapsibleTrigger asChild>
-                <SidebarMenuButton tooltip={item.title} isActive={item.isActive} onClick={item.onSelect}>
+          <SidebarMenuItem key={item.title}>
+            <Collapsible
+              open={item.isActive}
+              className="group/collapsible"
+            >
+              <CollapsibleTrigger
+                render={<SidebarMenuButton tooltip={item.title} isActive={item.isActive} onClick={item.onSelect} />}
+              >
                   {item.icon && <item.icon />}
                   <span>{item.title}</span>
-                  <ChevronRight className="ml-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
-                </SidebarMenuButton>
+                  <ChevronRight className="ml-auto transition-transform duration-200 group-data-panel-open/collapsible:rotate-90" />
               </CollapsibleTrigger>
               <CollapsibleContent>
                 <SidebarMenuSub>
@@ -70,8 +68,8 @@ export function NavMain({
                   ))}
                 </SidebarMenuSub>
               </CollapsibleContent>
-            </SidebarMenuItem>
-          </Collapsible>
+            </Collapsible>
+          </SidebarMenuItem>
         ))}
       </SidebarMenu>
     </SidebarGroup>

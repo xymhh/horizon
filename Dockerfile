@@ -1,9 +1,10 @@
 FROM node:22-slim AS frontend-build
 WORKDIR /app/frontend
-COPY frontend/package*.json ./
-RUN npm ci
+RUN corepack enable
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
-RUN npm run build
+RUN pnpm build
 
 FROM python:3.12-slim
 # ffmpeg 供媒体信息提取；playwright 系统依赖供 cloakbrowser 的 Chromium

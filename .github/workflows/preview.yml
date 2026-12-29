@@ -1,5 +1,5 @@
 name: UI preview
-# UI 改动走 PR：构建模拟数据版（VITE_MOCK=1）部署到预览站，
+# UI 改动走 PR：构建模拟数据版（NEXT_PUBLIC_MOCK=1）部署到预览站，
 # Howard 在预览链接上确认后再合并，合并后才部署生产。见 docs/ui-preview.md。
 # 主入口是自定义域名 preview.xymhh.us.ci（pages.dev 在他的网络下打不开），
 # 每次部署覆盖为最新 PR 的版本，标记里带提交号；Pages 分支预览作历史留档。
@@ -26,19 +26,20 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
       - name: Build mock preview
         working-directory: frontend
         env:
-          VITE_MOCK: "1"
-          VITE_BUILD_SHA: ${{ github.sha }}
+          NEXT_PUBLIC_MOCK: "1"
+          NEXT_PUBLIC_BUILD_SHA: ${{ github.sha }}
         run: |
-          npm ci
-          npm run build
+          pnpm install --frozen-lockfile
+          pnpm build
       - name: Deploy preview site (custom domain)
         id: deploy
         if: env.CF_TOKEN != ''

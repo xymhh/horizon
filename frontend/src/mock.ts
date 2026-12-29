@@ -1,4 +1,4 @@
-// 预览专用模拟数据层：只在构建时 VITE_MOCK=1 才启用（Cloudflare Pages 预览）。
+// 预览专用模拟数据层：只在构建时 NEXT_PUBLIC_MOCK=1 才启用（Cloudflare Pages 预览）。
 // 生产构建不带这个开关，api() 仍走真实后端。数据全是编的，不连任何真实服务，
 // 写操作只改内存里的副本，刷新即还原。
 type Row = Record<string, any>;

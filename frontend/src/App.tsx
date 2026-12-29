@@ -1,3 +1,5 @@
+"use client";
+
 import { Fragment, memo, useCallback, useEffect, useMemo, useState, useRef } from "react";
 import {
   Activity, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
@@ -5,19 +7,19 @@ import {
   LogOut, MoreHorizontal, Pause, Play, Plus, Radio, RefreshCw, Search, Settings2,
   SlidersHorizontal, Star, Trash2, Tv, X, Send, Globe, MonitorPlay, HardDrive, Download, Wrench, TriangleAlert,
 } from "lucide-react";
-import { Badge } from "./components/ui/badge";
-import { Button } from "./components/ui/button";
-import { Card, CardContent } from "./components/ui/card";
-import { Input } from "./components/ui/input";
-import { Progress } from "./components/ui/progress";
-import { Switch } from "./components/ui/switch";
-import { Textarea } from "./components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
-import { Toaster } from "./components/ui/sonner";
+import { Toaster } from "@/components/ui/sonner";
 import { AppShell, Logo } from "./layout/AppShell";
 import { parseRoute, routeHash, type Screen, type Route, type ExploreTab, type TaskGroup, type ChannelTab } from "./lib/routes";
 import DetailPage from "./DetailPage";
-import { mockApi } from "./mock";
+import { mockApi } from "@/src/mock";
 import { ChannelMessageCard } from "./components/ChannelMessageCard";
 
 type Row = Record<string, any>;
@@ -99,7 +101,7 @@ function percent(item: Row) {
   const done = item._source === "CD2" || item.status === "uploading" || item.status === "pending_upload" ? Number(item.transferred || 0) : Number(item.downloaded || item.transferred || 0);
   return Math.min(100, Math.round(done / Math.max(1, Number(item.total_size || item.size || 1)) * 100));
 }
-const MOCK_MODE = import.meta.env.VITE_MOCK === "1";
+const MOCK_MODE = process.env.NEXT_PUBLIC_MOCK === "1";
 async function api(path: string, init?: RequestInit) {
   if (MOCK_MODE) return mockApi(path, init);
   const res = await fetch(`/api${path}`, { credentials: "same-origin", ...init, headers: { "Content-Type": "application/json", ...(init?.headers || {}) } });
@@ -698,7 +700,7 @@ function App() {
 
   return <>
     <Toaster />
-    {MOCK_MODE && <div role="status" style={{ position: "fixed", right: 10, bottom: 76, zIndex: 60, padding: "4px 10px", borderRadius: 999, background: "rgba(212,160,32,.92)", color: "#1a1405", fontSize: 12, fontWeight: 700, pointerEvents: "none" }}>预览 · 模拟数据{import.meta.env.VITE_BUILD_SHA ? ` · ${String(import.meta.env.VITE_BUILD_SHA).slice(0, 7)}` : ""}</div>}
+    {MOCK_MODE && <div role="status" style={{ position: "fixed", right: 10, bottom: 76, zIndex: 60, padding: "4px 10px", borderRadius: 999, background: "rgba(212,160,32,.92)", color: "#1a1405", fontSize: 12, fontWeight: 700, pointerEvents: "none" }}>预览 · 模拟数据{process.env.NEXT_PUBLIC_BUILD_SHA ? ` · ${String(process.env.NEXT_PUBLIC_BUILD_SHA).slice(0, 7)}` : ""}</div>}
     <AppShell screen={screen} detailOpen={!!detail}
       sub={{ exploreTab, channelTab, taskGroup, settingsGroup,
         onExploreTab: id => { setExploreTab(id as ExploreTab); setSearch(""); },
