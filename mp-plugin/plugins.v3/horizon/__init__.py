@@ -78,7 +78,7 @@ class Horizon(_PluginBase):
     author_url = "https://github.com/xymhh/horizon"
     plugin_config_prefix = "horizon_"
     plugin_order = 50
-    auth_level = 2
+    auth_level = 1
 
     def __init__(self) -> None:
         super().__init__()
