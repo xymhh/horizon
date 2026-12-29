@@ -67,7 +67,7 @@ class Re0ApiTests(unittest.TestCase):
 
     def test_transfer_rejects_paid_by_default_and_receives_free_share(self):
         received = []
-        async def fake_receive(url, password=""):
+        async def fake_receive(url, password="", **kwargs):
             received.append((url, password)); return {"ok": True}
         paid = {"resource": {"slug": "paid-1", "title": "付费资源", "points": 5}}
         with patch.object(main, "receive_to_115", fake_receive):
@@ -79,7 +79,7 @@ class Re0ApiTests(unittest.TestCase):
 
     def test_confirmed_paid_transfer_not_blocked_by_point_cap(self):
         # 手动确认即授权该条积分，上限默认 0 不能拦
-        async def fake_receive(url, password=""):
+        async def fake_receive(url, password="", **kwargs):
             return {"ok": True}
         with patch.object(main.site_channels, "load_credentials", return_value={"re0_cookie": "x=1", "max_unlock_points": 0}), \
              patch.object(main.site_channels, "re0_unlock", return_value={"share_url": "https://115.com/s/demo", "password": "ab"}), \

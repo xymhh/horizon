@@ -39,7 +39,7 @@ class SitesApiTests(unittest.TestCase):
         self.assertEqual(r.status_code,400)
     def test_paid_transfer_unlocks_then_receives_115(self):
         received=[]
-        async def fake_receive(url,password=""):
+        async def fake_receive(url,password="",**kwargs):
             received.append((url,password)); return {"ok":True}
         row={"title":"凡人修仙传","url":"https://115.com/s/demo","password":"ab",
              "remark":"需10积分 · 已解锁 · horizon-ref=632665:286"}
@@ -167,6 +167,42 @@ class Receive115ShareTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(bodies[0]["file_id"], ["111,222"])
         self.assertEqual(bodies[0]["receive_code"], ["xy12"])
+
+    def test_receive_renames_only_new_files(self):
+        import io, json as _json, urllib.parse
+        from backend import channels
+        renames = []
+        listings = [
+            [{"fid": "old1", "n": "旧文件.mkv", "fc": "0"}],
+            [{"fid": "old1", "n": "旧文件.mkv", "fc": "0"},
+             {"cid": "dir1", "n": "第二季", "fc": "1"}],
+            [{"fid": "new1", "n": "01.mkv", "fc": "0"},
+             {"fid": "new2", "n": "说明.txt", "fc": "0"}],
+        ]
+        class Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *args): self.close()
+        def fake_urlopen(request, timeout=0):
+            if "/share/snap" in request.full_url:
+                payload = {"state": True, "data": {"count": 1, "list": [{"cid": "dir1"}]}}
+            elif "/files/edit" in request.full_url:
+                renames.append(urllib.parse.parse_qs(request.data.decode()))
+                payload = {"state": True}
+            elif "/files?" in request.full_url:
+                payload = {"state": True, "data": listings.pop(0)}
+            else:
+                payload = {"state": True, "data": {"recv_file_count": 1}}
+            return Resp(_json.dumps(payload).encode())
+        def rename_file(name, folder_path):
+            return "信号 (2016) {tmdb-64840} S02E01.mkv" if name == "01.mkv" else ""
+        with patch.object(channels.urllib.request, "urlopen", side_effect=fake_urlopen):
+            result = channels.receive_115_share(
+                "UID=x", "https://115cdn.com/s/abc123?password=<redacted>", "", "999",
+                rename_file=rename_file)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["renamed"], 1)
+        self.assertEqual(renames[0]["fid"], ["new1"])
+        self.assertEqual(renames[0]["file_name"], ["信号 (2016) {tmdb-64840} S02E01.mkv"])
 
 class ChannelStatusTests(unittest.TestCase):
     def test_status_isolates_channel_errors(self):
