@@ -975,11 +975,14 @@ def receive_115_share(cookie: str, share_url: str, password: str, folder_id: str
     if not cookie or not folder_id:
         raise RuntimeError("视界未配置 115 Cookie 或转存目录")
     before_ids: set[str] = set()
+    snapshot_error = ""
     if rename_file is not None:
         try:
             before_ids = {_115_item_id(row) for row in _115_list_folder(cookie, folder_id, timeout)}
-        except Exception:
-            before_ids = set()
+        except Exception as exc:
+            # 快照失败就无法区分新文件与存量，宁可不重命名也不能误改存量。
+            snapshot_error = f"转存前快照失败，已跳过重命名：{exc}"
+            rename_file = None
     file_ids = _115_share_top_ids(cookie, code, receive, timeout)
     if not file_ids:
         raise RuntimeError("115 分享里没有可转存的文件")
@@ -1002,6 +1005,9 @@ def receive_115_share(cookie: str, share_url: str, password: str, folder_id: str
         raise RuntimeError(f"115 转存失败（HTTP {exc.code}）") from exc
     if payload.get("state"):
         result = {"ok": True, "already": False, "result": payload}
+        if snapshot_error:
+            result["renamed"] = 0
+            result["rename_errors"] = [snapshot_error[:200]]
         if rename_file is not None:
             try:
                 after = _115_list_folder(cookie, folder_id, timeout)

@@ -204,6 +204,37 @@ class Receive115ShareTests(unittest.TestCase):
         self.assertEqual(renames[0]["fid"], ["new1"])
         self.assertEqual(renames[0]["file_name"], ["信号 (2016) {tmdb-64840} S02E01.mkv"])
 
+    def test_receive_skips_rename_when_snapshot_fails(self):
+        # 快照失败时不能把目录存量当新文件重命名
+        import io, json as _json
+        from backend import channels
+        renames = []
+        calls = {"files": 0}
+        class Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *args): self.close()
+        def fake_urlopen(request, timeout=0):
+            if "/share/snap" in request.full_url:
+                payload = {"state": True, "data": {"count": 1, "list": [{"cid": "dir1"}]}}
+            elif "/files/edit" in request.full_url:
+                renames.append(request.full_url)
+                payload = {"state": True}
+            elif "/files?" in request.full_url:
+                calls["files"] += 1
+                payload = {"state": False, "error": "boom"} if calls["files"] == 1 else {
+                    "state": True, "data": [{"fid": "old1", "n": "01.mkv", "fc": "0"}]}
+            else:
+                payload = {"state": True, "data": {"recv_file_count": 1}}
+            return Resp(_json.dumps(payload).encode())
+        with patch.object(channels.urllib.request, "urlopen", side_effect=fake_urlopen):
+            result = channels.receive_115_share(
+                "UID=x", "https://115cdn.com/s/abc123?password=xy12", "", "999",
+                rename_file=lambda name, path: "信号 (2016) {tmdb-64840} S02E01.mkv")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["renamed"], 0)
+        self.assertEqual(renames, [])
+        self.assertIn("快照失败", result["rename_errors"][0])
+
 class ChannelStatusTests(unittest.TestCase):
     def test_status_isolates_channel_errors(self):
         from fastapi.testclient import TestClient as _TC
