@@ -36,7 +36,7 @@ CREDENTIAL_KEYS = [
     "re0_client_secret", "re0_access_token", "re0_refresh_token", "re0_enabled",
     "dian115_email", "dian115_password", "dian115_cookie", "dian115_enabled",
     "hdhaven_username", "hdhaven_password", "hdhaven_cookie", "hdhaven_enabled",
-    "max_unlock_points",
+    "max_unlock_points", "dian115_max_unlock_points", "hdhaven_max_unlock_points",
 ]
 SECRET_KEYS = {k for k in CREDENTIAL_KEYS
                if k.endswith(("_password", "_cookie", "_secret", "_token"))}
@@ -57,6 +57,7 @@ def masked_config(config: dict[str, Any]) -> dict[str, Any]:
 def build_service(config: dict[str, Any]) -> ManualSearchService:
     config = config or {}
 
+    # 自动转存接入时按渠道读各自上限（max_unlock_points / dian115_ / hdhaven_），手动转存不受限
     def params_for(_site: str) -> dict[str, Any]:
         return {k: config.get(k, "") for k in CREDENTIAL_KEYS}
 

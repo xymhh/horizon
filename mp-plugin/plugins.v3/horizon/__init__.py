@@ -31,7 +31,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "dian115_enabled": True,
     "hdhaven_username": "", "hdhaven_password": "", "hdhaven_cookie": "",
     "hdhaven_enabled": False,
-    "max_unlock_points": 0,
+    # 各渠道自动解锁积分上限（观影无积分；手动转存不受限，自动转存接入时按渠道读）
+    "max_unlock_points": 0, "dian115_max_unlock_points": 0,
+    "hdhaven_max_unlock_points": 0,
     # 115 分享转存只有 Cookie 通道，MP 的 115 存储是 OAuth 无此能力，故单独填
     "pan115_cookie": "",
     "target_115": "/Alist/影视/MP/转存",
@@ -70,7 +72,7 @@ class Horizon(_PluginBase):
     plugin_name = "视界 Horizon"
     plugin_desc = "四渠道（观影/Re0/dian115/hdhaven）聚合搜索，115 转存与夸克下载进 MP 整理链。"
     plugin_icon = "icon.png"
-    plugin_version = "0.3.4"
+    plugin_version = "0.3.5"
     plugin_author = "xymhh"
     author_url = "https://github.com/xymhh/horizon"
     plugin_config_prefix = "horizon_"
@@ -121,11 +123,13 @@ class Horizon(_PluginBase):
                 _switch("dian115_enabled", "启用"),
                 _field("dian115_email", "邮箱"), _field("dian115_password", "密码", 6, True),
                 _field("dian115_cookie", "Cookie", 12, True),
+                _field("dian115_max_unlock_points", "自动解锁上限（积分）", 6),
             ]),
             _section("hdhaven", [
                 _switch("hdhaven_enabled", "启用"),
                 _field("hdhaven_username", "账号"), _field("hdhaven_password", "密码", 6, True),
                 _field("hdhaven_cookie", "Cookie", 12, True),
+                _field("hdhaven_max_unlock_points", "自动解锁上限（积分）", 6),
             ]),
             _section("转存与下载", [
                 _field("pan115_cookie", "115 Cookie", 12, True,),
