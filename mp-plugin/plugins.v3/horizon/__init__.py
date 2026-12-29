@@ -70,7 +70,7 @@ class Horizon(_PluginBase):
     plugin_name = "视界 Horizon"
     plugin_desc = "四渠道（观影/Re0/dian115/hdhaven）聚合搜索，115 转存与夸克下载进 MP 整理链。"
     plugin_icon = "icon.png"
-    plugin_version = "0.3.0"
+    plugin_version = "0.3.1"
     plugin_author = "xymhh"
     author_url = "https://github.com/xymhh/horizon"
     plugin_config_prefix = "horizon_"
