@@ -3516,9 +3516,14 @@ async def receive_to_115(share_url: str, password: str = "", *, title: str = "",
                 season if media_type == "tv" else 0,
                 episode if media_type == "tv" else 0,
                 Path(name).suffix)
+    wrap_folder_name = ""
+    if rename_file is not None:
+        safe_title = re.sub(r'[<>:\"/\\\\|?*\\x00-\\x1f]+', " ", title)
+        safe_title = re.sub(r"\\s+", " ", safe_title).strip(" .")
+        wrap_folder_name = f"{safe_title} ({year}) {{tmdb-{tmdb_id}}}" if year else f"{safe_title} {{tmdb-{tmdb_id}}}"
     return await asyncio.to_thread(
         site_channels.receive_115_share, cookie, share_url, password, folder_id,
-        rename_file=rename_file,
+        rename_file=rename_file, wrap_folder_name=wrap_folder_name,
     )
 
 

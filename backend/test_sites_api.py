@@ -168,14 +168,13 @@ class Receive115ShareTests(unittest.TestCase):
         self.assertEqual(bodies[0]["file_id"], ["111,222"])
         self.assertEqual(bodies[0]["receive_code"], ["xy12"])
 
-    def test_receive_renames_only_new_files(self):
+    def test_receive_wraps_folder_and_renames_inside(self):
         import io, json as _json, urllib.parse
         from backend import channels
-        renames = []
+        renames, bodies = [], []
         listings = [
-            [{"fid": "old1", "n": "旧文件.mkv", "fc": "0"}],
-            [{"fid": "old1", "n": "旧文件.mkv", "fc": "0"},
-             {"cid": "dir1", "n": "第二季", "fc": "1"}],
+            [],  # 目标目录还没有套文件夹
+            [{"cid": "dir1", "n": "第二季", "fc": "1"}],  # 套文件夹内
             [{"fid": "new1", "n": "01.mkv", "fc": "0"},
              {"fid": "new2", "n": "说明.txt", "fc": "0"}],
         ]
@@ -185,12 +184,16 @@ class Receive115ShareTests(unittest.TestCase):
         def fake_urlopen(request, timeout=0):
             if "/share/snap" in request.full_url:
                 payload = {"state": True, "data": {"count": 1, "list": [{"cid": "dir1"}]}}
+            elif "/files/add" in request.full_url:
+                bodies.append(("add", urllib.parse.parse_qs(request.data.decode())))
+                payload = {"state": True, "cid": "wrap1"}
             elif "/files/edit" in request.full_url:
                 renames.append(urllib.parse.parse_qs(request.data.decode()))
                 payload = {"state": True}
             elif "/files?" in request.full_url:
                 payload = {"state": True, "data": listings.pop(0)}
             else:
+                bodies.append(("receive", urllib.parse.parse_qs(request.data.decode())))
                 payload = {"state": True, "data": {"recv_file_count": 1}}
             return Resp(_json.dumps(payload).encode())
         def rename_file(name, folder_path):
@@ -198,42 +201,44 @@ class Receive115ShareTests(unittest.TestCase):
         with patch.object(channels.urllib.request, "urlopen", side_effect=fake_urlopen):
             result = channels.receive_115_share(
                 "UID=x", "https://115cdn.com/s/abc123?password=<redacted>", "", "999",
-                rename_file=rename_file)
+                rename_file=rename_file, wrap_folder_name="信号 (2016) {tmdb-64840}")
         self.assertTrue(result["ok"])
         self.assertEqual(result["renamed"], 1)
+        self.assertEqual(bodies[0][1]["cname"], ["信号 (2016) {tmdb-64840}"])
+        self.assertEqual(bodies[1][1]["cid"], ["wrap1"])
         self.assertEqual(renames[0]["fid"], ["new1"])
-        self.assertEqual(renames[0]["file_name"], ["信号 (2016) {tmdb-64840} S02E01.mkv"])
 
-    def test_receive_skips_rename_when_snapshot_fails(self):
-        # 快照失败时不能把目录存量当新文件重命名
-        import io, json as _json
+    def test_receive_already_exists_still_renames_in_wrap_folder(self):
+        import io, json as _json, urllib.parse
         from backend import channels
         renames = []
-        calls = {"files": 0}
+        listings = [
+            [{"cid": "wrap1", "n": "信号 (2016) {tmdb-64840}", "fc": "1"}],
+            [{"fid": "f1", "n": "01.mkv", "fc": "0"}],
+        ]
         class Resp(io.BytesIO):
             def __enter__(self): return self
             def __exit__(self, *args): self.close()
         def fake_urlopen(request, timeout=0):
             if "/share/snap" in request.full_url:
-                payload = {"state": True, "data": {"count": 1, "list": [{"cid": "dir1"}]}}
+                payload = {"state": True, "data": {"count": 1, "list": [{"fid": "f1"}]}}
             elif "/files/edit" in request.full_url:
-                renames.append(request.full_url)
+                renames.append(urllib.parse.parse_qs(request.data.decode()))
                 payload = {"state": True}
             elif "/files?" in request.full_url:
-                calls["files"] += 1
-                payload = {"state": False, "error": "boom"} if calls["files"] == 1 else {
-                    "state": True, "data": [{"fid": "old1", "n": "01.mkv", "fc": "0"}]}
+                payload = {"state": True, "data": listings.pop(0)}
             else:
-                payload = {"state": True, "data": {"recv_file_count": 1}}
+                payload = {"state": False, "error": "文件已存在"}
             return Resp(_json.dumps(payload).encode())
         with patch.object(channels.urllib.request, "urlopen", side_effect=fake_urlopen):
             result = channels.receive_115_share(
-                "UID=x", "https://115cdn.com/s/abc123?password=xy12", "", "999",
-                rename_file=lambda name, path: "信号 (2016) {tmdb-64840} S02E01.mkv")
+                "UID=x", "https://115cdn.com/s/abc123?password=<redacted>", "", "999",
+                rename_file=lambda name, path: "信号 (2016) {tmdb-64840} S02E01.mkv",
+                wrap_folder_name="信号 (2016) {tmdb-64840}")
         self.assertTrue(result["ok"])
-        self.assertEqual(result["renamed"], 0)
-        self.assertEqual(renames, [])
-        self.assertIn("快照失败", result["rename_errors"][0])
+        self.assertTrue(result["already"])
+        self.assertEqual(result["renamed"], 1)
+        self.assertEqual(renames[0]["fid"], ["f1"])
 
 class ChannelStatusTests(unittest.TestCase):
     def test_status_isolates_channel_errors(self):
