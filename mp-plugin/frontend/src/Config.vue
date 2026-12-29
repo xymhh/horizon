@@ -25,6 +25,8 @@ const local = reactive({ ...defaults, ...(props.initialConfig || {}) })
 const baseline = ref(JSON.stringify(local))
 const dirty = computed(() => JSON.stringify(local) !== baseline.value)
 const savedAt = ref('')
+const saving = ref(false)
+const saveError = ref('')
 const showSecret = reactive({})
 const openRow = ref('')
 const advancedOpen = ref(false)
@@ -52,11 +54,17 @@ function toggleRow(id) {
 }
 
 function onSave() {
+  if (saving.value || !dirty.value) return
   const cfg = JSON.parse(JSON.stringify(local))
   for (const k of ['max_unlock_points', 'dian115_max_unlock_points', 'hdhaven_max_unlock_points']) cfg[k] = Number(cfg[k]) || 0
-  emit('save', cfg)
-  baseline.value = JSON.stringify(local)
-  savedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+  saving.value = true
+  saveError.value = ''
+  emit('save', cfg, (ok, message = '') => {
+    saving.value = false
+    if (!ok) { saveError.value = message || '保存失败，请检查连接后重试。'; return }
+    baseline.value = JSON.stringify(local)
+    savedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+  })
 }
 function onReset() {
   Object.assign(local, JSON.parse(baseline.value))
@@ -69,17 +77,17 @@ function onReset() {
       <span class="hz-dot" :class="local.enabled ? 'ok' : 'off'"></span>
       <div class="hz-status-text">
         <div class="hz-status-title">视界 Horizon</div>
-        <div class="hz-status-sub">{{ local.enabled ? '已启用' : '未启用' }} · 渠道 {{ readyCount }}/{{ enabledCount }} · 115 转存{{ pan115Ready ? '已配置' : '未配置' }}</div>
+        <div class="hz-status-sub">{{ local.enabled ? '已启用' : '未启用' }} · 已配置 {{ readyCount }}/{{ enabledCount }} 个已启用渠道</div>
       </div>
       <v-switch v-model="local.enabled" color="#e8b34b" hide-details inset class="hz-switch" />
     </div>
 
     <div class="hz-group hz-group-channels">
-    <div class="hz-section-title">资源渠道</div>
+    <div class="hz-section-title">资源渠道 <span>填写账号密码或 Cookie，保存后用于聚合搜索。</span></div>
     <div class="hz-list">
       <div v-for="ch in channels" :key="ch.id" class="hz-row-wrap" :class="{ open: openRow === ch.id }">
         <div class="hz-row">
-          <button type="button" class="hz-row-main" :aria-expanded="openRow === ch.id" @click="toggleRow(ch.id)">
+          <button type="button" class="hz-row-main" :aria-expanded="openRow === ch.id" :aria-controls="`channel-${ch.id}-panel`" @click="toggleRow(ch.id)">
             <span class="hz-row-text">
               <span class="hz-row-name">{{ ch.name }}</span>
               <span class="hz-state"><span class="hz-dot sm" :class="channelState(ch).dot"></span>{{ channelState(ch).text }}</span>
@@ -88,7 +96,7 @@ function onReset() {
           </button>
           <v-switch v-model="local[ch.enabled]" color="#e8b34b" hide-details inset class="hz-switch" />
         </div>
-        <div v-if="openRow === ch.id" class="hz-panel">
+        <div v-if="openRow === ch.id" :id="`channel-${ch.id}-panel`" class="hz-panel">
           <div class="hz-fields">
             <v-text-field v-model="local[ch.user]" :label="ch.userLabel" variant="outlined"
                           hide-details autocomplete="off" :disabled="!local[ch.enabled]" />
@@ -112,7 +120,7 @@ function onReset() {
 
     </div>
     <div class="hz-group hz-group-transfer">
-    <div class="hz-section-title">转存与下载</div>
+    <div class="hz-section-title">转存与下载 <span>这些目标由插件单独使用，不会更改宿主存储配置。</span></div>
     <div class="hz-list">
       <div class="hz-row-wrap" :class="{ open: openRow === 'pan115' }">
         <div class="hz-row">
@@ -142,6 +150,7 @@ function onReset() {
           <div class="hz-fields">
             <v-text-field v-model="local.target_115" label="115 转存目录" variant="outlined" hide-details />
             <v-text-field v-model="local.quark_path" label="夸克下载目录" variant="outlined" hide-details />
+            <v-text-field v-model="local.cd2_url" label="CloudDrive2 地址" variant="outlined" hide-details />
             <v-text-field v-model="local.gopeed_url" label="Gopeed 地址" variant="outlined" hide-details />
             <v-text-field v-model="local.gopeed_token" label="Gopeed 令牌" variant="outlined" hide-details
                           :type="showSecret.gopeed_token ? 'text' : 'password'"
@@ -154,11 +163,12 @@ function onReset() {
 
     </div>
     <div class="hz-actions">
-      <span v-if="dirty" class="hz-dirty"><span class="hz-dot sm warn"></span>未保存</span>
+      <span v-if="saveError" class="hz-save-error" role="alert"><v-icon size="16" aria-hidden="true">mdi-alert-circle-outline</v-icon>{{ saveError }}</span>
+      <span v-else-if="dirty" class="hz-dirty"><span class="hz-dot sm warn"></span>未保存</span>
       <span v-else-if="savedAt" class="hz-saved"><v-icon size="16" color="success">mdi-check-circle</v-icon>已保存 {{ savedAt }}</span>
       <span class="hz-spacer"></span>
-      <button type="button" class="hz-reset" :disabled="!dirty" @click="onReset">还原</button>
-      <button type="button" class="hz-save" :disabled="!dirty" @click="onSave">保存</button>
+      <button type="button" class="hz-reset" :disabled="!dirty || saving" @click="onReset">还原</button>
+      <button type="button" class="hz-save" :disabled="!dirty || saving" @click="onSave">{{ saving ? '正在保存…' : '保存设置' }}</button>
     </div>
   </div>
 </template>
@@ -189,7 +199,8 @@ function onReset() {
 .hz-dot.ok { background:var(--hz-green); }
 .hz-dot.warn { background:#e8a13a; }
 .hz-dot.off { background:rgb(var(--v-theme-on-surface),.25); }
-.hz-section-title { font-size:13px; color:var(--hz-muted); margin:0 0 6px 14px; }
+.hz-section-title { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 9px; font-size:13px; color:var(--hz-muted); margin:0 0 6px 14px; }
+.hz-section-title span { font-size:11px; opacity:.82; }
 .hz-list { border-radius:12px; overflow:hidden; background:var(--hz-card); margin-bottom:20px; }
 .hz-row-wrap + .hz-row-wrap { border-top:.5px solid var(--hz-line); margin-left:14px; }
 .hz-row-wrap + .hz-row-wrap .hz-row-main { padding-left:0; }
@@ -228,6 +239,7 @@ function onReset() {
   box-shadow:0 4px 16px rgb(0 0 0/.14); backdrop-filter:blur(18px);
 }
 .hz-spacer { flex:1; }
+.hz-save-error { display:inline-flex; align-items:center; gap:5px; color:#a7463f; font-size:12px; max-width:55%; }
 .hz-dirty, .hz-saved { display:inline-flex; align-items:center; gap:6px; font-size:13px; color:var(--hz-muted); }
 .hz-reset, .hz-save {
   border:0; cursor:pointer; font:inherit; font-size:15px; min-height:40px;
@@ -236,7 +248,8 @@ function onReset() {
 .hz-reset { background:transparent; color:var(--hz-muted); }
 .hz-reset:disabled { opacity:.45; cursor:default; }
 .hz-save { background:var(--hz-gold); color:#241a05; font-weight:600; min-width:88px; }
-.hz-save:disabled { background:rgb(232 179 75/.45); color:rgb(36 26 5/.55); cursor:default; }
+.hz-save:disabled { background:rgb(215 169 67/.45); color:rgb(36 26 5/.55); cursor:default; }
+.hz-root :focus-visible { outline:2px solid #a57620; outline-offset:2px; }
 
 /* 桌面 ≥960：铺满弹窗、双列（左渠道 / 右状态+转存）、保存栏紧凑无空卡。 */
 @media (min-width:960px) {
@@ -257,5 +270,5 @@ function onReset() {
   .hz-reset, .hz-save { min-height:36px; font-size:14px; border-radius:9px; }
   .hz-save { min-width:80px; }
 }
-@media (max-width:959px) { .hz-root { padding:14px 16px 16px; } }
+@media (max-width:959px) { .hz-root { padding:14px 16px 16px; } .hz-actions { flex-wrap:wrap; } .hz-save-error { max-width:100%; flex-basis:100%; } }
 </style>
