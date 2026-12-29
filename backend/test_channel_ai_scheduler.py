@@ -59,8 +59,8 @@ def test_serial_telegram_sync_flushes_full_batch_while_provider_is_blocked(remot
     tg.get_entity.return_value = object()
     tg.get_messages.return_value = [live_item(i + 1, f'实时剧{i % 10} EP{i + 1}') for i in range(12)]
     monkeypatch.setattr(telethon, 'TelegramClient', lambda *a, **kw: tg)
-    monkeypatch.setattr(main, 'summarize_message', lambda message: message)
-    monkeypatch.setattr(main, 'TG_SESSION_WORK_ROOT', tmp_path / 'session')
+    monkeypatch.setattr(main.services, 'summarize_message', lambda message: message)
+    monkeypatch.setattr(main.services, 'TG_SESSION_WORK_ROOT', tmp_path / 'session')
     (tmp_path / 'tg_session.session').touch()
     (tmp_path / 'horizon.env').write_text('ENV_TG_API_ID=1\nENV_TG_API_HASH=fixture\n')
     main.CHANNEL_DB.update_sync('a', backfill_complete=True)

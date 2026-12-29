@@ -15,17 +15,17 @@ import backend.main as main
 class MediaDetailTests(unittest.TestCase):
     def setUp(self):
         self.old = (main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE)
-        main.ADMIN_PASSWORD = "test-password"
-        main.MOCK_DATA = False
+        main.services.ADMIN_PASSWORD = "test-password"
+        main.services.MOCK_DATA = False
         self.temp = tempfile.TemporaryDirectory()
-        main.PHASE1_STATE_FILE = Path(self.temp.name) / "phase1.json"
+        main.services.PHASE1_STATE_FILE = Path(self.temp.name) / "phase1.json"
         self.client = TestClient(main.app)
         self.assertEqual(
             self.client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200
         )
 
     def tearDown(self):
-        main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE = self.old
+        main.services.ADMIN_PASSWORD, main.services.MOCK_DATA, main.services.PHASE1_STATE_FILE = self.old
         self.temp.cleanup()
 
     def test_detail_includes_cast_crew_original_title_and_recommendations(self):
@@ -55,7 +55,7 @@ class MediaDetailTests(unittest.TestCase):
                 ]},
             }, "https://image.tmdb.org/t/p")
 
-        with patch.object(main, "tmdb_request", fake_tmdb):
+        with patch.object(main.services, "tmdb_request", fake_tmdb):
             response = self.client.get("/api/media/tv/42")
         self.assertEqual(response.status_code, 200)
         data = response.json()
@@ -73,7 +73,7 @@ class MediaDetailTests(unittest.TestCase):
         async def fake_tmdb(path, params=None):
             return ({"id": 7, "title": "测试片", "release_date": "2020-01-01"}, "")
 
-        with patch.object(main, "tmdb_request", fake_tmdb):
+        with patch.object(main.services, "tmdb_request", fake_tmdb):
             data = self.client.get("/api/media/movie/7").json()
         self.assertEqual(data["cast"], [])
         self.assertEqual(data["crew"], [])
@@ -91,8 +91,8 @@ class MediaDetailTests(unittest.TestCase):
             return {"EMBY_HOST": "http://embyserver:8096", "EMBY_API_KEY": "k"}
 
         with patch.dict("os.environ", {"EMBY_WEB_URL": "https://emby.example.org/"}), \
-             patch.object(main, "read_horizon_env", fake_env), \
-             patch.object(main.httpx, "AsyncClient",
+             patch.object(main.services, "read_horizon_env", fake_env), \
+             patch.object(main.services.httpx, "AsyncClient",
                           side_effect=lambda *a, **kw: real(*a, transport=httpx.MockTransport(handler), **kw)):
             result = asyncio.run(main.get_emby_missing_data("movie", 9))
         self.assertTrue(result["matched"])

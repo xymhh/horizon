@@ -1,8 +1,8 @@
 from backend import main
 
 def test_admin_auth_roundtrip(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "ADMIN_USERNAME", "howard")
-    monkeypatch.setattr(main, "ADMIN_PASSWORD", "oldpass")
+    monkeypatch.setattr(main.services, "ADMIN_USERNAME", "howard")
+    monkeypatch.setattr(main.services, "ADMIN_PASSWORD", "oldpass")
     path = tmp_path / "admin_auth.json"
     auth = main.load_admin_auth(path)
     assert auth["username"] == "howard"
