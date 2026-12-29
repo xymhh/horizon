@@ -49,10 +49,10 @@ def test_worker_lifecycle(monkeypatch):
         assert client.get('/api/health').status_code == 200
         assert main.WORKERS['media'].last_success_at
         assert main.WORKERS['channels'].last_success_at
-        workers = [main._TASK_WORKER, main._CHANNEL_AUTO_WORKER, main._TTD_SYNC_WORKER]
+        workers = [main._TASK_WORKER, main._CHANNEL_AUTO_WORKER]
         assert all(not worker.done() for worker in workers)
     assert all(worker.done() for worker in workers)
-    assert main._TASK_WORKER is main._CHANNEL_AUTO_WORKER is main._TTD_SYNC_WORKER is None
+    assert main._TASK_WORKER is main._CHANNEL_AUTO_WORKER is None
 
 
 def test_cancelled_operation_is_not_a_failure():

@@ -93,7 +93,7 @@ class ServiceState:
 
         self.APP_REVISION = settings.app_revision
 
-        self.WORKERS = {key: self.Operation() for key in ("media", "download_scheduler", "channels", "ttd")}
+        self.WORKERS = {key: self.Operation() for key in ("media", "download_scheduler", "channels")}
 
         self.DEPENDENCIES = {key: self.Operation() for key in ("gopeed_tasks", "cd2_uploads", "115_uploads")}
 
@@ -208,10 +208,6 @@ class ServiceState:
         self._MANUAL_INBOX_LOCK = asyncio.Lock()
 
         self.SITE_NAMES = {"dian115", "hdhaven", "gying"}
-
-        self.TTD_CONNECTION_FILE = self.CONFIG_DIR / "ttd_connection.json"
-
-        self._TTD_SYNC_WORKER: asyncio.Task | None = None
 
         self._CHANNEL_MATCH_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
 

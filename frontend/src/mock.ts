@@ -95,7 +95,6 @@ let credentials: Row = {
   max_unlock_points: 0, re0_username: "preview_user", dian115_email: "preview@example.com",
   hdhaven_username: "", gying_username: "preview_user",
 };
-let ttdState: Row = { connected: false, base_url: "http://ttd:12366", username: "", synced: [] };
 
 const CHANNELS: Row = {
   quarkshare: { title: "夸克资源分享频道", username: "quarkshare", messages_total: 18240 },
@@ -364,16 +363,6 @@ export async function mockApi(path: string, init?: RequestInit): Promise<any> {
     return connections;
   }
   if (p === "/connections/test") return { ok: true };
-  if (p === "/ttd") {
-    if (method === "DELETE") ttdState = { connected: false, base_url: "http://ttd:12366", username: "", synced: [] };
-    return ttdState;
-  }
-  if (p === "/ttd/connect" || p === "/ttd/sync") {
-    ttdState = { connected: true, base_url: body.base_url || "http://ttd:12366",
-      username: body.username || "preview", synced: ["TMDB", "Emby", "115 Cookie", "TG API"],
-      last_sync_at: new Date().toISOString() };
-    return ttdState;
-  }
   if (p === "/115/qrcode/start") return { image: poster("115 扫码", 150), uid: "preview", time: "0", sign: "preview" };
   if (p === "/115/qrcode/status") return { logged: false, status: 0 };
   if (p === "/tg/login/start" || p === "/tg/login/verify") return { ok: true };

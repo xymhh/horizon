@@ -124,8 +124,6 @@ async def qrcode_115_status(request: Request, uid: str, time: str, sign: str, sv
 @router.put("/api/115/cookie")
 async def save_115_cookie(request: Request, svc=Depends(get_services)):
     svc.require_auth(request)
-    if svc.load_ttd_connection().get("connected"):
-        raise HTTPException(status_code=409, detail="已连接 TTD，115 Cookie 由 TTD 自动同步，断开后可改")
     body = await request.json()
     cookie = str(body.get("cookie") or "").strip()
     pairs = dict(part.split("=", 1) for part in cookie.split(";") if "=" in part)

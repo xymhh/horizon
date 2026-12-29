@@ -75,7 +75,7 @@ async def rankings(request: Request, svc=Depends(get_services)):
 @router.get("/api/diagnostics")
 async def diagnostics(request: Request, svc=Depends(get_services)):
     svc.require_auth(request)
-    handles = {"media": svc._TASK_WORKER, "download_scheduler": svc._DOWNLOAD_SCHEDULER_WORKER, "channels": svc._CHANNEL_AUTO_WORKER, "ttd": svc._TTD_SYNC_WORKER}
+    handles = {"media": svc._TASK_WORKER, "download_scheduler": svc._DOWNLOAD_SCHEDULER_WORKER, "channels": svc._CHANNEL_AUTO_WORKER}
     return {
         "revision": svc.APP_REVISION,
         "sampled_at": datetime.now(timezone.utc).isoformat(),

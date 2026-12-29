@@ -22,7 +22,7 @@ docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainer
 | 字段 | 用途 |
 | --- | --- |
 | `revision`、`sampled_at` | 应用报告的源码版本和本次采样时间 |
-| `workers` | `media` 媒体同步循环、`channels` 频道循环、`ttd` 已连接时的自动同步。`running` 说明后台任务仍存活，睡眠等待期间也为真 |
+| `workers` | `media` 媒体同步循环、`download_scheduler` 下载调度循环、`channels` 频道循环。`running` 说明后台任务仍存活，睡眠等待期间也为真 |
 | `dependencies` | `gopeed_tasks` 任务快照、`cd2_uploads` 上传列表、`115_uploads` 上传状态查询，包括内部分页在内的一次完整调用计一次 |
 | `tasks` | 按 `stage` 和 `status` 汇总非终态任务。`oldest_age_seconds` 从创建时刻起算，`longest_idle_seconds` 从最后一次记录更新起算。记录更新不保证文件有进展 |
 

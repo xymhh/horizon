@@ -31,7 +31,6 @@ def isolated_state(tmp_path, monkeypatch):
         "CONFIG_DIR": tmp_path, "DATA_DIR": tmp_path / "data",
         "ADMIN_AUTH_FILE": tmp_path / "admin_auth.json",
         "CREDENTIALS_FILE": tmp_path / "credentials.json",
-        "TTD_CONNECTION_FILE": tmp_path / "ttd.json",
         "PHASE1_STATE_FILE": tmp_path / "state.json",
         "DOWNLOADS_DIR": tmp_path / "downloads",
         "CD2_TOKEN_FILE": tmp_path / "cd2.token",

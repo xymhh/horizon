@@ -46,14 +46,6 @@ async def update_connections(request: Request, svc=Depends(get_services)):
     body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(status_code=422, detail="连接设置格式不正确")
-    if svc.load_ttd_connection().get("connected"):
-        # 已连接 TTD 时同步字段锁定：与当前值不同的修改直接拒绝，断开后可改。
-        current = svc.connections_public(await svc.read_horizon_env())
-        for field in ("emby_host", "emby_user_id", "tmdb_api_base_url", "tmdb_image_base_url"):
-            if field in body and str(body.get(field) or "").strip().rstrip("/") != str(current.get(field) or "").strip().rstrip("/"):
-                raise HTTPException(status_code=409, detail="已连接 TTD，该项由 TTD 自动同步，断开后可改")
-        if str(body.get("emby_api_key") or "").strip() or str(body.get("tmdb_api_key") or "").strip():
-            raise HTTPException(status_code=409, detail="已连接 TTD，密钥由 TTD 自动同步，断开后可改")
     updates: dict[str, str] = {}
     for field, env_key in (("emby_host", "EMBY_HOST"), ("emby_user_id", "ENV_EMBY_USER_ID"),
                            ("tmdb_api_base_url", "ENV_TMDB_API_BASE_URL"),
@@ -64,7 +56,7 @@ async def update_connections(request: Request, svc=Depends(get_services)):
             if value and ("url" in field or field == "emby_host") and not value.startswith(("http://", "https://")):
                 raise HTTPException(status_code=422, detail="地址要以 http:// 或 https:// 开头")
             updates[env_key] = value
-    # 密钥留空 = 不修改（从 TTD 复制过来的值不会被空表单冲掉）
+    # 密钥留空 = 不修改（已保存的值不会被空表单冲掉）
     if str(body.get("emby_api_key") or "").strip():
         updates["EMBY_API_KEY"] = str(body["emby_api_key"]).strip()
     if str(body.get("tmdb_api_key") or "").strip():
@@ -102,46 +94,6 @@ async def test_connection(request: Request, svc=Depends(get_services)):
     if resp.status_code >= 400:
         raise HTTPException(status_code=422, detail=f"连接失败（HTTP {resp.status_code}），检查地址和密钥")
     return {"ok": True, "connected": True}
-
-
-@router.get("/api/ttd")
-async def ttd_status(request: Request, svc=Depends(get_services)):
-    svc.require_auth(request)
-    return svc.ttd_public(svc.load_ttd_connection())
-
-
-@router.post("/api/ttd/connect")
-async def ttd_connect(request: Request, svc=Depends(get_services)):
-    svc.require_auth(request)
-    body = await request.json()
-    conn = {"base_url": str(body.get("base_url") or "").strip(),
-            "username": str(body.get("username") or "").strip(),
-            "password": str(body.get("password") or "")}
-    if not conn["password"]:
-        saved = svc.load_ttd_connection()
-        if saved.get("username") == conn["username"] and saved.get("base_url") == conn["base_url"].rstrip("/"):
-            conn["password"] = str(saved.get("password") or "")
-    return await svc.ttd_fetch_and_sync(conn)
-
-
-@router.post("/api/ttd/sync")
-async def ttd_resync(request: Request, svc=Depends(get_services)):
-    svc.require_auth(request)
-    conn = svc.load_ttd_connection()
-    if not conn.get("connected"):
-        raise HTTPException(status_code=409, detail="还没连接 TTD")
-    return await svc.ttd_fetch_and_sync(conn)
-
-
-@router.delete("/api/ttd")
-async def ttd_disconnect(request: Request, svc=Depends(get_services)):
-    svc.require_auth(request)
-    # 断开只删连接信息，已同步到视界的配置保留，字段恢复可改。
-    try:
-        svc.TTD_CONNECTION_FILE.unlink()
-    except OSError:
-        pass
-    return svc.ttd_public({})
 
 
 @router.get("/api/cd2/token")

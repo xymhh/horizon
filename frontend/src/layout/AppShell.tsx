@@ -23,7 +23,7 @@ const SUB_LABELS: Record<string, string> = {
   movie: "电影", tv: "剧集", calendar: "追剧日历", rankings: "榜单", subscribed: "已订阅",
   matched: "已匹配", transferable: "可转存", processed: "已处理", unmatched: "未匹配",
   download: "下载", upload: "上传", failed: "失败",
-  ttd: "TTD", channel: "频道", sites: "渠道", emby: "Emby", tmdb: "TMDB",
+  channel: "频道", sites: "渠道", emby: "Emby", tmdb: "TMDB",
   pan115: "115 网盘", gopeed: "Gopeed", general: "通用",
 };
 

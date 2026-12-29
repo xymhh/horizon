@@ -25,7 +25,7 @@ from typing import Any
 
 class WorkersMixin:
     async def stop_media_task_worker(self) -> None:
-        workers = [task for task in (self._TASK_WORKER, self._DOWNLOAD_SCHEDULER_WORKER, self._CHANNEL_AUTO_WORKER, self._TTD_SYNC_WORKER) if task]
+        workers = [task for task in (self._TASK_WORKER, self._DOWNLOAD_SCHEDULER_WORKER, self._CHANNEL_AUTO_WORKER) if task]
         if self._recognizer and self._recognizer.worker and not self._recognizer.worker.done():
             workers.append(self._recognizer.worker)
         if self._unmatched_tmdb_task and not self._unmatched_tmdb_task.done():
@@ -33,7 +33,7 @@ class WorkersMixin:
         for task in workers:
             task.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
-        self._TASK_WORKER = self._DOWNLOAD_SCHEDULER_WORKER = self._CHANNEL_AUTO_WORKER = self._TTD_SYNC_WORKER = None
+        self._TASK_WORKER = self._DOWNLOAD_SCHEDULER_WORKER = self._CHANNEL_AUTO_WORKER = None
 
     def parse_user_env(self, text: str) -> dict[str, str]:
         """解析 horizon.env:忽略注释/空行,值可含 =,去首尾引号。"""

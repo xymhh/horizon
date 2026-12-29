@@ -629,8 +629,6 @@ class UploadMixin:
             await asyncio.sleep(5)
 
     async def start_media_task_worker(self) -> None:
-        if self._TTD_SYNC_WORKER is None or self._TTD_SYNC_WORKER.done():
-            self._TTD_SYNC_WORKER = asyncio.create_task(self.ttd_sync_worker())
         self.wake_ai_queue()
         interrupted = await asyncio.to_thread(self.CHANNEL_DB.get_identification_job)
         if interrupted and not str(interrupted.get('job_id')).startswith('single-') and (
