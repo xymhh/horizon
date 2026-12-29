@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from backend import channel_ai, main
+from backend import main
+from core.infra import ai_identifier as channel_ai
 from backend.test_channel_identification_spec import (
     IMAGE, JOB, NAME, REF, ai_inputs, client, local_api, matched, ok, remote, reopen, row, scan, seed, version, tv,
 )

@@ -62,7 +62,7 @@ class ChannelMatchingTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         async def fake_tmdb(path, params=None):
             if path == "search/multi":
                 return ({"results": [{"id": 64840, "name": "信号", "first_air_date": "2024-01-01", "media_type": "tv", "poster_path": "/poster.jpg", "vote_average": 8.2}]}, "https://image.tmdb.org/t/p")
@@ -177,7 +177,7 @@ class ChannelMatchingTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         async def fake_tmdb(path, params=None):
             if path == "search/multi":
                 self.assertEqual(params["query"], "冬季")
@@ -276,7 +276,7 @@ class ManualInboxTests(unittest.TestCase):
             main.MOCK_DATA = False
             main.DATA_DIR = Path(folder) / "plugin-data"
             main.PHASE1_STATE_FILE = Path(folder) / "state.json"
-            from backend.channel_db import ChannelDatabase
+            from core.infra.sqlite_channel_repo import ChannelDatabase
             main.CHANNEL_DB = ChannelDatabase(Path(folder) / "messages.db")
             main.CHANNEL_DB.upsert_message("channel-1", {"id": 19, "title": "星际变种 (2025) 4K S01E01", "matched_title": "星际变种", "link": "https://pan.quark.cn/s/abc", "text": "原始频道消息全文", "tmdb_id": 77, "media_type": "movie", "link_status": "ok"})
             try:
@@ -301,7 +301,7 @@ class ManualInboxTests(unittest.TestCase):
         from unittest.mock import patch
         from fastapi.testclient import TestClient
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         with tempfile.TemporaryDirectory() as folder:
             old = (main.ADMIN_PASSWORD, main.MOCK_DATA, main.PHASE1_STATE_FILE, main.CHANNEL_DB)
             main.ADMIN_PASSWORD = "unit-test-password"

@@ -107,7 +107,7 @@ class ChannelIsolationTests(unittest.TestCase):
 
     def test_hdhaven_search_refreshes_expired_session_once(self):
         from unittest.mock import AsyncMock
-        from backend.channels import HdhavenAuthError
+        from core.infra.channels.sites import HdhavenAuthError
         from fastapi.testclient import TestClient as _TC
         old_password=main.ADMIN_PASSWORD
         main.ADMIN_PASSWORD="sites-refresh-test"
@@ -127,7 +127,7 @@ class ChannelIsolationTests(unittest.TestCase):
 
     def test_re0_cookie_search_uses_web_group_data(self):
         import json as _json
-        from backend import channels
+        from core.infra.channels import sites as channels
         group = {"115": [{"slug": "abc", "title": "凡人", "remark": "4K", "unlock_points": 4,
                           "is_unlocked": False, "share_size": "10GB", "website": "115",
                           "video_resolution": ["4K"], "subtitle_language": ["简中"],
@@ -148,7 +148,7 @@ class ChannelIsolationTests(unittest.TestCase):
 class Receive115ShareTests(unittest.TestCase):
     def test_receive_uses_real_top_level_file_ids(self):
         import io, json as _json, urllib.parse
-        from backend import channels
+        from core.infra.channels import sites as channels
         bodies = []
         class Resp(io.BytesIO):
             def __enter__(self): return self
@@ -170,7 +170,7 @@ class Receive115ShareTests(unittest.TestCase):
 
     def test_receive_wraps_folder_and_renames_inside(self):
         import io, json as _json, urllib.parse
-        from backend import channels
+        from core.infra.channels import sites as channels
         renames, bodies = [], []
         listings = [
             [],  # 目标目录还没有套文件夹
@@ -210,7 +210,7 @@ class Receive115ShareTests(unittest.TestCase):
 
     def test_receive_already_exists_still_renames_in_wrap_folder(self):
         import io, json as _json, urllib.parse
-        from backend import channels
+        from core.infra.channels import sites as channels
         renames = []
         listings = [
             [{"cid": "wrap1", "n": "信号 (2016) {tmdb-64840}", "fc": "1"}],

@@ -29,14 +29,14 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
-from core.transfer import cd2_client
-from core.channel_monitor import ai as channel_ai
-from core.channels import sites as site_channels
-from core.transfer.quark_check import check_quark_link, peek_quark_link, validate_quark_links_background
-from core.channels import hdhaven_login
-from core.channels import re0_login
-from core.channel_monitor.db import ChannelDatabase
-from core.runtime_stats import Operation
+from core.infra import cd2 as cd2_client
+from core.infra import ai_identifier as channel_ai
+from core.infra.channels import sites as site_channels
+from core.infra.quark_check import check_quark_link, peek_quark_link, validate_quark_links_background
+from core.infra.channels import hdhaven_login
+from core.infra.channels import re0_login
+from core.infra.sqlite_channel_repo import ChannelDatabase
+from core.app.runtime_stats import Operation
 
 # 核心库不直读环境变量，独立版适配器在此注入（默认值与抽取前一致）。
 site_channels.RE0_BASE = os.environ.get("RE0_BASE_URL", "https://re0.me").rstrip("/")
@@ -44,12 +44,12 @@ hdhaven_login._PROXY = os.environ.get("HDHAVEN_PROXY", "").strip() or None
 cd2_client.CD2_GRPC_TARGET = os.getenv("CD2_GRPC_TARGET", "clouddrive2:19798")
 
 # 纯逻辑簇已迁入 core，main 继续以原名引用（行为零变化）。
-from core.transfer.naming import (  # noqa: E402
+from core.domain.media import (  # noqa: E402
     _CN_NUMERALS, _EPISODE_PATTERNS, _SEASON_TOKEN, _media_info_parts, _season_number,
     format_media_filename, gopeed_task_id, media_extension, parse_media_episode,
     parse_resolved_episode_file, parse_title_episode_max, parse_title_season, task_dedupe_key,
 )
-from core.channel_monitor.title import (  # noqa: E402
+from core.domain.title import (  # noqa: E402
     QUARK_SHARE_RE, SHARE_CODE_RE, TITLE_LABEL_RE, _ANIMATION_HINT_RE, _EPISODE_MAX_RE,
     _EPISODE_TAIL_RE, _LIVE_ACTION_HINT_RE, _QUALITY_TAIL_RE, _SHORT_DRAMA_DIRECTORY_RE,
     classify_channel_resource, clean_channel_title, detect_message_link,
@@ -57,12 +57,14 @@ from core.channel_monitor.title import (  # noqa: E402
     normalize_subscription_title, parse_channel_list, shared_episode_max,
     summarize_message, title_evidence,
 )
-from core.transfer.queue import (  # noqa: E402
+from core.domain.task import (  # noqa: E402
     gopeed_reconciliation_name, is_quark_share_url, normalize_115_upload_state,
     normalize_queue_item, parse_task_time, queue_item_time, queue_status,
     supported_share_url, task_center_group,
 )
-from core.media import normalize_tmdb_results, tmdb_image_url  # noqa: E402
+from core.domain.catalog import normalize_tmdb_results, tmdb_image_url  # noqa: E402
+from core.domain.subscription import transfer_allowed  # noqa: E402
+from core.domain.dedupe import episode_already_in_library  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.getenv("HORIZON_DATA_DIR", "/data"))
@@ -905,7 +907,7 @@ async def task_embl_missing_gate(tmdb_id: int, media_type: str, season: int, epi
     if not result.get("configured") or not result.get("matched") or result.get("error"):
         return True, "Emby 缺集状态不可用，按任务去重继续"
     missing = {(int(item.get("season") or 0), int(item.get("episode") or 0)) for item in result.get("missing", []) if isinstance(item, dict)}
-    if (season or 1, episode) not in missing:
+    if episode_already_in_library(season, episode, missing):
         return False, "Emby 已有该集，不重复下载"
     return True, ""
 
@@ -1109,13 +1111,8 @@ async def enqueue_episode_share(
 
 
 async def transfer_policy_gate(*, source: str, title: str, tmdb_id: int, media_type: str) -> tuple[bool, str]:
-    """自动转存只认订阅的 TMDB ID，不再按黑白名单关键字匹配。"""
-    # 手动转存本身就是明确意图，不受订阅限制。
-    if source in {"manual", "telegram"}:
-        return True, ""
-    if tmdb_id <= 0 or tmdb_id not in subscribed_tmdb_ids():
-        return False, "该 TMDB 版本未订阅，不自动转存"
-    return True, ""
+    """自动转存只认订阅的 TMDB ID，不再按黑白名单关键字匹配（规则在 domain.subscription）。"""
+    return transfer_allowed(source, tmdb_id, subscribed_tmdb_ids())
 
 
 async def create_media_transfer_task(
@@ -3063,7 +3060,7 @@ async def channel_params(site: str = "", force_hdhaven: bool = False) -> dict[st
         username = str(params.get("gying_username") or "").strip()
         password = str(params.get("gying_password") or "")
         if username and password:
-            from core.channels import gying as gying_mod
+            from core.infra.channels import gying as gying_mod
             cookie = await asyncio.to_thread(gying_mod.login, username, password)
             params["gying_cookie"] = cookie
             await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"gying_cookie": cookie})
@@ -3162,7 +3159,7 @@ async def channel_login(site: str, request: Request):
             raise HTTPException(status_code=422, detail="hdhaven 没有可用会话")
         await asyncio.to_thread(site_channels.save_credentials, CREDENTIALS_FILE, {"hdhaven_cookie": params["hdhaven_cookie"]})
     if site == "gying" and str(body.get("gying_password") or "").strip():
-        from core.channels import gying as gying_mod
+        from core.infra.channels import gying as gying_mod
         try:
             cookie = await asyncio.to_thread(
                 gying_mod.login,

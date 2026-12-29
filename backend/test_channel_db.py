@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.channel_db import ChannelDatabase
+from core.infra.sqlite_channel_repo import ChannelDatabase
 
 
 class ChannelDatabaseTests(unittest.TestCase):

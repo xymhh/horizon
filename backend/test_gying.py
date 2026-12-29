@@ -1,6 +1,6 @@
 import json, unittest
 from unittest.mock import patch
-from backend import gying
+from core.infra.channels import gying
 
 SEARCH_PAGE = '<script>_obj.header={"u":{"n":"tester"}};_obj.search={"l":{"title":["蜘蛛侠","蜘蛛侠"],"year":[1978,2002],"d":["tv","mv"],"i":["dlDE","Mw47"]}};_obj.page={};</script>'
 PAN = {"code":200,"panlist":{"id":["a","b","c"],"name":["115版","夸克版","百度版"],
@@ -33,7 +33,7 @@ class QuarkCheckTests(unittest.TestCase):
     def test_dead_link_404_and_cache(self):
         import urllib.error
         from unittest.mock import patch as mock_patch
-        from backend import quark_check
+        from core.infra import quark_check
         quark_check._CACHE.clear()
         with mock_patch.object(quark_check.urllib.request, "urlopen",
                                side_effect=urllib.error.HTTPError("u", 404, "nf", None, None)) as opener:

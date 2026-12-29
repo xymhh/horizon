@@ -1,5 +1,1 @@
-"""视界 Horizon 共享核心库：独立版/TTD 插件版/MP 插件版共用。
-
-核心库不依赖任何宿主（FastAPI/MP/TTD），不直读环境变量与配置文件；
-配置、凭据、路径由各版本适配器注入。
-"""
+"""视界共享核心：domain/ports/app/infra 分层，见 docs/ARCHITECTURE.md。"""

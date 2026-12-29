@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi import HTTPException
 
 from backend import main
-from backend.channel_db import ChannelDatabase
+from core.infra.sqlite_channel_repo import ChannelDatabase
 
 
 class TransferRecoveryTests(unittest.TestCase):

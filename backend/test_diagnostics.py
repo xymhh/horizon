@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from backend import main
-from backend.runtime_stats import Operation
+from core.app.runtime_stats import Operation
 
 
 def test_diagnostics_are_private_and_aggregate_only(monkeypatch):

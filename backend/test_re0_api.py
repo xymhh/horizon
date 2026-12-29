@@ -120,7 +120,7 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual(main.format_media_filename("Film", "2024", 1, 0, 0, ".mkv"), "Film (2024) {tmdb-1}.mkv")
 
     def test_gopeed_reconciliation_requires_one_exact_local_marker(self):
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         old_db = main.CHANNEL_DB
         main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "gopeed-reconcile.sqlite")
         task_id = "local-one"
@@ -154,7 +154,7 @@ class Re0ApiTests(unittest.TestCase):
 
     def test_settings_has_no_black_white_list_keywords(self):
         import json
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         old_db = main.CHANNEL_DB
         main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "channels.sqlite")
         main.CHANNEL_DB.upsert_message("channel", {"id": 1, "title": "雪中悍刀行 (2021)", "matched_title": "雪中悍刀行", "tmdb_id": 2021, "media_type": "tv", "link": "https://example.test/1"})
@@ -188,7 +188,7 @@ class Re0ApiTests(unittest.TestCase):
         self.assertEqual(state["subscriptions"],[])
 
     def test_gopeed_ambiguous_submit_stays_local_and_is_not_recreated(self):
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from fastapi import HTTPException
         from unittest.mock import AsyncMock
         old_db = main.CHANNEL_DB
@@ -211,7 +211,7 @@ class Re0ApiTests(unittest.TestCase):
             main.CHANNEL_DB = old_db
 
     def test_gopeed_does_not_submit_when_local_task_write_fails(self):
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock
         old_db = main.CHANNEL_DB
         main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "gopeed-write-fail.sqlite")
@@ -230,7 +230,7 @@ class Re0ApiTests(unittest.TestCase):
 
     def test_owned_media_task_deduplicates_by_tmdb_episode_and_uses_gopeed_opts(self):
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         old_db = main.CHANNEL_DB
         main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "tasks.sqlite")
@@ -261,7 +261,7 @@ class Re0ApiTests(unittest.TestCase):
 
     def test_manual_version_confirmation_persists_mapping_and_updates_pending_row(self):
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         old_db = main.CHANNEL_DB
         main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "confirmation.sqlite")
         main.CHANNEL_DB.upsert_message("channel", {"id": 9, "title": "同名剧 动漫 更新至EP90", "link": "https://pan.quark.cn/s/90", "match_status": "needs_confirmation", "match_candidates": [{"tmdb_id": 100002}]})
@@ -434,7 +434,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
     def test_tv_share_creates_only_missing_episode_rows_with_limit(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db = main.CHANNEL_DB
@@ -483,7 +483,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
     def test_unavailable_emby_blocks_share_safely(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from fastapi import HTTPException
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
@@ -505,7 +505,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
     def test_resolved_file_req_is_not_exposed_in_task_apis(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         with tempfile.TemporaryDirectory() as folder:
             old_db, old_password = main.CHANNEL_DB, main.ADMIN_PASSWORD
             main.ADMIN_PASSWORD = "unit-test-password"
@@ -532,7 +532,7 @@ class EpisodeFileTransferTests(unittest.TestCase):
     def test_disk_reserve_pauses_pending_episode_downloads(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db = main.CHANNEL_DB
@@ -564,7 +564,7 @@ class TaskCenterApiTests(unittest.TestCase):
         main.ADMIN_PASSWORD = "task-center-test"
         main.MOCK_DATA = False
         self.temp = tempfile.TemporaryDirectory()
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         main.CHANNEL_DB = ChannelDatabase(Path(self.temp.name) / "tasks.sqlite")
         self.client = TestClient(main.app)
         self.assertEqual(self.client.post("/api/login", json={"username": main.ADMIN_USERNAME, "credential": main.ADMIN_PASSWORD}).status_code, 200)
@@ -711,7 +711,7 @@ class Cd2UploadPipelineTests(unittest.TestCase):
     def test_upload_copies_to_cloud_mount_without_calling_cd2_copy_api(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old = (main.CHANNEL_DB, main.DOWNLOADS_DIR, main.CD2_TOKEN_FILE)
@@ -747,8 +747,8 @@ class Cd2UploadPipelineTests(unittest.TestCase):
         self.assertEqual(main.normalize_115_upload_state({"n": "episode.mkv", "ico": "mkv"}), ("episode.mkv", "done"))
 
     def test_cd2_finish_error_and_fatal_error_status_mapping(self):
-        from backend import cd2_client
-        from backend.cd2_proto import clouddrive_pb2
+        from core.infra import cd2 as cd2_client
+        from core.infra.cd2_proto import clouddrive_pb2
         cases = {
             "Finish": "done",
             "Error": "failed",
@@ -759,7 +759,7 @@ class Cd2UploadPipelineTests(unittest.TestCase):
             self.assertEqual(cd2_client._task_status(task), expected)
 
     def test_cd2_upload_speed_from_transferred_delta_and_global(self):
-        from backend import cd2_client
+        from core.infra import cd2 as cd2_client
         cd2_client._speed_samples.clear()
         first = [{"id": "a", "status": "uploading", "transferred": 1000},
                  {"id": "b", "status": "uploading", "transferred": 0},
@@ -779,7 +779,7 @@ class Cd2UploadPipelineTests(unittest.TestCase):
     def test_cd2_stage_is_done_only_after_115_file_stops_uploading(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db = main.CHANNEL_DB
@@ -808,7 +808,7 @@ class Cd2UploadPipelineTests(unittest.TestCase):
 
     def test_reset_upload_for_redownload_clears_old_gopeed_state(self):
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         with tempfile.TemporaryDirectory() as folder:
             old_db = main.CHANNEL_DB
             main.CHANNEL_DB = ChannelDatabase(Path(folder) / "tasks.sqlite")
@@ -831,7 +831,7 @@ class Cd2UploadPipelineTests(unittest.TestCase):
     def test_pending_download_does_not_start_below_20gb_reserve(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db = main.CHANNEL_DB
@@ -911,7 +911,7 @@ class TransferPolicyTests(unittest.TestCase):
     def test_emby_unavailable_blocks_transfer_safely(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from fastapi import HTTPException
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
@@ -933,7 +933,7 @@ class TransferPolicyTests(unittest.TestCase):
     def test_emby_missing_allows_redownload_even_when_owned_task_was_done(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db = main.CHANNEL_DB
@@ -956,7 +956,7 @@ class TransferPolicyTests(unittest.TestCase):
     def test_episode_candidate_compare_waits_five_minutes_and_keeps_largest(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db=main.CHANNEL_DB
@@ -990,7 +990,7 @@ class TransferPolicyTests(unittest.TestCase):
         # 已在库的 S02E07 才跳过。
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db=main.CHANNEL_DB
@@ -1013,7 +1013,7 @@ class TransferPolicyTests(unittest.TestCase):
     def test_zip_files_are_filtered_out(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db=main.CHANNEL_DB
@@ -1036,7 +1036,7 @@ class TransferPolicyTests(unittest.TestCase):
     def test_manual_transfer_skips_compare_window_and_starts_now(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db=main.CHANNEL_DB
@@ -1058,7 +1058,7 @@ class TransferPolicyTests(unittest.TestCase):
     def test_upload_organised_away_finishes_via_emby_presence(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db=main.CHANNEL_DB
@@ -1084,7 +1084,7 @@ class TransferPolicyTests(unittest.TestCase):
     def test_copy_blocked_duplicate_finishes_immediately_via_emby(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db=main.CHANNEL_DB
@@ -1111,7 +1111,7 @@ class TransferPolicyTests(unittest.TestCase):
     def test_auto_transfer_skips_recently_done_episode(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old_db=main.CHANNEL_DB
@@ -1130,7 +1130,7 @@ class TransferPolicyTests(unittest.TestCase):
     def test_auto_scan_newest_first_and_marked_rows_not_rescanned(self):
         # 回归：旧消息跳过后不建任务，正序扫描会每轮卡在同一批旧消息，
         # 新集永远排不到（2026-12-25 新聊斋 E26 未自动转存）。
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from datetime import datetime, timedelta, timezone
         with tempfile.TemporaryDirectory() as folder:
             db=ChannelDatabase(Path(folder)/"ch.sqlite")
@@ -1147,7 +1147,7 @@ class TransferPolicyTests(unittest.TestCase):
             self.assertEqual([r["message_id"] for r in rows],[4,3,2])
 
     def test_auto_scan_retries_failed_episode_after_ten_minutes_using_iso_timestamp(self):
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from datetime import datetime, timedelta, timezone
         with tempfile.TemporaryDirectory() as folder:
             db=ChannelDatabase(Path(folder)/"ch.sqlite")
@@ -1248,7 +1248,7 @@ class HorizonSettingsOwnershipTests(unittest.TestCase):
         main.MOCK_DATA=False
         self.temp=tempfile.TemporaryDirectory()
         main.PHASE1_STATE_FILE=Path(self.temp.name)/"state.json"
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         main.CHANNEL_DB=ChannelDatabase(Path(self.temp.name)/"tasks.sqlite")
         main.write_phase1_state({"settings_migrated_from_ttd":True,"settings":{"monitor_channels":"c1","max_downloads":3,"subscription_whitelist":"云初令"},"subscriptions":[{"title":"云初令","tmdb_id":310818,"media_type":"tv"}],"subscriptions_migrated_v2":True})
         self.client=TestClient(main.app)
@@ -1273,7 +1273,7 @@ class HorizonSettingsOwnershipTests(unittest.TestCase):
     def test_remote_upload_completion_cleans_gopeed_task_before_local_file(self):
         import asyncio
         import backend.main as main
-        from backend.channel_db import ChannelDatabase
+        from core.infra.sqlite_channel_repo import ChannelDatabase
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as folder:
             old=(main.CHANNEL_DB,main.DOWNLOADS_DIR)
