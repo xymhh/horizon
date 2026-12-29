@@ -84,7 +84,7 @@ function onReset() {
             {{ local.enabled ? '插件已启用' : '插件未启用' }} ·
             渠道 {{ readyCount }}/{{ enabledCount }} 已配置 ·
             115 转存{{ pan115Ready ? '已配置' : '未配置 Cookie' }}
-            <template v-if="host"> · TMDB {{ host.tmdb_configured ? '已配置' : '未配置' }} · 115 存储{{ host.u115_storage ? '已接入' : '未接入' }}</template>
+            <template v-if="host"> · 115 存储{{ host.u115_storage ? '已接入' : '未接入' }}</template>
           </div>
         </div>
       </div>

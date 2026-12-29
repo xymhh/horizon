@@ -120,7 +120,6 @@ const pluginEnabled = computed(() => status.value?.enabled)
           </div>
           <div class="hz-chips">
             <span class="hz-chip"><span class="hz-dot sm" :class="pluginEnabled ? 'ok' : 'off'"></span>插件{{ pluginEnabled ? '已启用' : '未启用' }}</span>
-            <span class="hz-chip" v-if="host"><span class="hz-dot sm" :class="host.tmdb_configured ? 'ok' : 'warn'"></span>TMDB {{ host.tmdb_configured ? '已配置' : '未配置' }}</span>
             <span class="hz-chip" v-if="host"><span class="hz-dot sm" :class="host.u115_storage ? 'ok' : 'warn'"></span>115 存储{{ host.u115_storage ? '已接入' : '未接入' }}</span>
             <span class="hz-chip"><span class="hz-dot sm warn"></span>频道监控待接入</span>
           </div>
