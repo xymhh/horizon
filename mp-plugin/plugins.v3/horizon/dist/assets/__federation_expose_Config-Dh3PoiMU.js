@@ -1,5 +1,12 @@
 import { importShared } from './__federation_fn_import-uTt-gqh9.js';
-import { _ as _export_sfc } from './_plugin-vue_export-helper-pcqpp-6-.js';
+
+const _export_sfc = (sfc, props) => {
+  const target = sfc.__vccOpts || sfc;
+  for (const [key, val] of props) {
+    target[key] = val;
+  }
+  return target;
+};
 
 const {normalizeClass:_normalizeClass,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,Fragment:_Fragment,openBlock:_openBlock,createElementBlock:_createElementBlock,createCommentVNode:_createCommentVNode,resolveComponent:_resolveComponent,createVNode:_createVNode,renderList:_renderList,withCtx:_withCtx,createBlock:_createBlock} = await importShared('vue');
 
@@ -356,4 +363,4 @@ return (_ctx, _cache) => {
 };
 const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-a06d7f99"]]);
 
-export { Config as default };
+export { _export_sfc as _, Config as default };

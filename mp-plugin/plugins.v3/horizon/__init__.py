@@ -1,4 +1,4 @@
-"""视界 Horizon MP 插件版（P1：四渠道搜索转存，插件只做设置 UI）。
+"""视界 Horizon MP 插件版（P1 四渠道搜索转存；UI 照独立版侧边栏外壳，频道监控主页 P2 接入）。
 
 只走官方 app.sdk：配置/数据/通知/宿主设置都经 sdk，不写 MP 数据库，
 不 import MP 内部非 sdk 模块。业务在共享 core（打包为 horizon_core），
@@ -70,7 +70,7 @@ class Horizon(_PluginBase):
     plugin_name = "视界 Horizon"
     plugin_desc = "四渠道（观影/Re0/dian115/hdhaven）聚合搜索，115 转存与夸克下载进 MP 整理链。"
     plugin_icon = "icon.png"
-    plugin_version = "0.2.0"
+    plugin_version = "0.3.0"
     plugin_author = "xymhh"
     author_url = "https://github.com/xymhh/horizon"
     plugin_config_prefix = "horizon_"
@@ -139,7 +139,7 @@ class Horizon(_PluginBase):
         return form, dict(DEFAULT_CONFIG)
 
     def get_page(self) -> List[Dict[str, Any]]:
-        # 只做设置 UI，不做详情页
+        # Vue 模式下宿主加载 Page.vue（侧边栏外壳+频道监控主页+设置），此处返回空列表
         return []
 
     @staticmethod
