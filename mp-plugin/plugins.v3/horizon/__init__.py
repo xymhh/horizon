@@ -70,7 +70,7 @@ class Horizon(_PluginBase):
     plugin_name = "视界 Horizon"
     plugin_desc = "四渠道（观影/Re0/dian115/hdhaven）聚合搜索，115 转存与夸克下载进 MP 整理链。"
     plugin_icon = "icon.png"
-    plugin_version = "0.1.1"
+    plugin_version = "0.2.0"
     plugin_author = "xymhh"
     author_url = "https://github.com/xymhh/horizon"
     plugin_config_prefix = "horizon_"
@@ -139,8 +139,13 @@ class Horizon(_PluginBase):
         return form, dict(DEFAULT_CONFIG)
 
     def get_page(self) -> List[Dict[str, Any]]:
-        # 只做设置 UI，不做详情页。MP 契约里 None 表示 Vue 模式，空列表才是无页面
+        # 只做设置 UI，不做详情页
         return []
+
+    @staticmethod
+    def get_render_mode() -> Tuple[str, str]:
+        """Vue 联邦组件渲染设置页（dist/assets，源码 mp-plugin/frontend）。"""
+        return "vue", "dist/assets"
 
     # ---- 业务端点（只翻译，业务在 core） ----
     def _request(self, body: Dict[str, Any]) -> ChannelSearchRequest:

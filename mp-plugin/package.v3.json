@@ -1,1 +1,17 @@
-{"Horizon": {"author": "xymhh", "description": "四渠道（观影/Re0/dian115/hdhaven）聚合搜索，115 转存与夸克下载进 MP 整理链。", "history": {"0.1.0": "P1：插件骨架、四渠道手动搜索、115 转存与夸克 Gopeed 下载。", "0.1.1": "插件只做设置 UI：去掉详情页与手动搜索区块，搜索转存走 API。"}, "icon": "icon.png", "labels": "网盘,搜索,转存", "level": 1, "name": "视界 Horizon", "system_version": ">=3.3.5,<4", "version": "0.1.1"}}
+{
+  "Horizon": {
+    "author": "xymhh",
+    "description": "四渠道（观影/Re0/dian115/hdhaven）聚合搜索，115 转存与夸克下载进 MP 整理链。",
+    "history": {
+      "0.1.0": "P1：插件骨架、四渠道手动搜索、115 转存与夸克 Gopeed 下载。",
+      "0.1.1": "插件只做设置 UI：去掉详情页与手动搜索区块，搜索转存走 API。",
+      "0.2.0": "设置页改 Vue 联邦组件：状态条、渠道卡片、密码显隐、未保存提示。"
+    },
+    "icon": "icon.png",
+    "labels": "网盘,搜索,转存",
+    "level": 1,
+    "name": "视界 Horizon",
+    "system_version": ">=3.3.5,<4",
+    "version": "0.2.0"
+  }
+}

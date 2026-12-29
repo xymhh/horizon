@@ -132,6 +132,7 @@ def test_plugin_skeleton_contract():
     assert status["config"]["pan115_cookie_configured"] is True
     assert "secret-cookie" not in json.dumps(status)
     assert plugin.get_page() == []  # 只做设置 UI，无详情页
+    assert plugin.get_render_mode() == ("vue", "dist/assets")
     form_text = json.dumps(form, ensure_ascii=False)
     assert "search_once" not in form_text and "立即搜索" not in form_text
 
@@ -139,7 +140,7 @@ def test_plugin_skeleton_contract():
 def test_package_manifest_and_build_script():
     manifest = json.loads((ROOT / "mp-plugin" / "package.v3.json").read_text("utf-8"))
     info = manifest["Horizon"]
-    assert info["version"] == "0.1.1" and info["system_version"].startswith(">=3.3.5")
+    assert info["version"] == "0.2.0" and info["system_version"].startswith(">=3.3.5")
     assert (ROOT / "mp-plugin" / "plugins.v3" / "horizon" / "icon.png").exists()
     subprocess.run([sys.executable, str(ROOT / "mp-plugin" / "scripts" / "build_mp_plugin.py")],
                    check=True, capture_output=True)
