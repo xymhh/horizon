@@ -11,8 +11,10 @@ const props = defineProps({
 })
 
 const screen = ref(props.initialScreen === 'settings' ? 'settings' : 'channels')
+const taskTab = ref('download')
 const nav = [
   { id: 'channels', label: '频道监控', icon: 'mdi-radio-tower' },
+  { id: 'tasks', label: '任务', icon: 'mdi-download-circle-outline' },
   { id: 'settings', label: '设置', icon: 'mdi-cog-outline' },
 ]
 const currentLabel = computed(() => nav.find(n => n.id === screen.value)?.label || '')
@@ -157,6 +159,41 @@ const pluginEnabled = computed(() => status.value?.enabled)
             <p class="hz-empty">待确认版本与最近入库消息将在 P2 接入后显示，现在请在独立版视界处理。</p>
           </v-card>
         </div>
+      </div>
+
+      <!-- 任务（预留，照独立版三组） -->
+      <div v-else-if="screen === 'tasks'" class="hz-content">
+        <div class="hz-monitor-line">
+          <span class="hz-dot warn"></span>
+          <strong>任务</strong>
+          <span class="hz-muted">转存与下载任务将在此管理 · 待接入</span>
+        </div>
+        <v-card variant="outlined" class="hz-card hz-status-card">
+          <div class="hz-status-head">
+            <div>
+              <div class="hz-card-title">任务中心</div>
+              <p class="hz-card-desc">
+                照独立版分下载、上传、失败三组：夸克走 Gopeed 下载，115 分享直接转存，失败可重试。
+                插件版任务列表随频道监控一并接入，接入前转存进度请在独立版视界与 MP 整理记录里看。
+              </p>
+            </div>
+            <span class="hz-badge">待接入</span>
+          </div>
+          <div class="hz-chips">
+            <button v-for="t in [{id:'download',label:'下载'},{id:'upload',label:'上传'},{id:'failed',label:'失败'}]" :key="t.id"
+                    type="button" class="hz-chip hz-tab" :class="{ active: taskTab === t.id }" @click="taskTab = t.id">
+              {{ t.label }}
+            </button>
+          </div>
+          <div class="hz-skeleton" aria-hidden="true">
+            <div v-for="i in 3" :key="i" class="hz-skel-row">
+              <span class="hz-skel-avatar"></span>
+              <span class="hz-skel-lines"><i class="w60"></i><i class="w40"></i></span>
+              <span class="hz-skel-tag"></span>
+            </div>
+          </div>
+          <p class="hz-empty">{{ taskTab === 'download' ? '下载任务' : taskTab === 'upload' ? '上传任务' : '失败任务' }}将在接入后显示，含海报、集号、进度与重试操作。</p>
+        </v-card>
       </div>
 
       <!-- 设置 -->
@@ -311,4 +348,6 @@ const pluginEnabled = computed(() => status.value?.enabled)
   }
   .hz-bottom-nav button.active { background: rgb(232 179 75 / .16); color: var(--hz-gold); opacity: 1; font-weight: 600; }
 }
+.hz-tab { cursor: pointer; background: transparent; }
+.hz-tab.active { color: #e8b34b; border-color: rgba(232,179,75,.55); }
 </style>

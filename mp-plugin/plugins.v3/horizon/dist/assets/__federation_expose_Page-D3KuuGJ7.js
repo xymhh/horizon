@@ -39,17 +39,28 @@ const _hoisted_18 = {
 };
 const _hoisted_19 = {
   key: 1,
+  class: "hz-content"
+};
+const _hoisted_20 = { class: "hz-chips" };
+const _hoisted_21 = ["onClick"];
+const _hoisted_22 = {
+  class: "hz-skeleton",
+  "aria-hidden": "true"
+};
+const _hoisted_23 = { class: "hz-empty" };
+const _hoisted_24 = {
+  key: 2,
   class: "hz-content hz-settings"
 };
-const _hoisted_20 = {
+const _hoisted_25 = {
   key: 3,
   class: "hz-loading"
 };
-const _hoisted_21 = {
+const _hoisted_26 = {
   class: "hz-bottom-nav",
   "aria-label": "视界导航"
 };
-const _hoisted_22 = ["aria-current", "onClick"];
+const _hoisted_27 = ["aria-current", "onClick"];
 
 const {computed,onMounted,ref} = await importShared('vue');
 
@@ -68,8 +79,10 @@ const _sfc_main = {
 const props = __props;
 
 const screen = ref(props.initialScreen === 'settings' ? 'settings' : 'channels');
+const taskTab = ref('download');
 const nav = [
   { id: 'channels', label: '频道监控', icon: 'mdi-radio-tower' },
+  { id: 'tasks', label: '任务', icon: 'mdi-download-circle-outline' },
   { id: 'settings', label: '设置', icon: 'mdi-cog-outline' },
 ];
 const currentLabel = computed(() => nav.find(n => n.id === screen.value)?.label || '');
@@ -123,7 +136,7 @@ return (_ctx, _cache) => {
 
   return (_openBlock(), _createElementBlock("div", _hoisted_1, [
     _createElementVNode("aside", _hoisted_2, [
-      _cache[0] || (_cache[0] = _createStaticVNode("<div class=\"hz-brand\" data-v-63e38132><span class=\"hz-brand-mark\" data-v-63e38132><svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" data-v-63e38132><path d=\"M6 32C14 16 24 10 32 10s18 6 26 22C50 48 40 54 32 54S14 48 6 32Z\" data-v-63e38132></path><circle cx=\"32\" cy=\"32\" r=\"7\" data-v-63e38132></circle></svg></span><span class=\"hz-brand-name\" data-v-63e38132>视界 Horizon</span></div>", 1)),
+      _cache[0] || (_cache[0] = _createStaticVNode("<div class=\"hz-brand\" data-v-1dd4d539><span class=\"hz-brand-mark\" data-v-1dd4d539><svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" data-v-1dd4d539><path d=\"M6 32C14 16 24 10 32 10s18 6 26 22C50 48 40 54 32 54S14 48 6 32Z\" data-v-1dd4d539></path><circle cx=\"32\" cy=\"32\" r=\"7\" data-v-1dd4d539></circle></svg></span><span class=\"hz-brand-name\" data-v-1dd4d539>视界 Horizon</span></div>", 1)),
       _createElementVNode("div", _hoisted_3, [
         _createElementVNode("span", {
           class: _normalizeClass(["hz-dot", pluginEnabled.value ? 'ok' : 'off'])
@@ -157,7 +170,7 @@ return (_ctx, _cache) => {
     ]),
     _createElementVNode("section", _hoisted_6, [
       _createElementVNode("header", _hoisted_7, [
-        _cache[2] || (_cache[2] = _createStaticVNode("<div class=\"hz-top-brand\" data-v-63e38132><span class=\"hz-brand-mark sm\" data-v-63e38132><svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" data-v-63e38132><path d=\"M6 32C14 16 24 10 32 10s18 6 26 22C50 48 40 54 32 54S14 48 6 32Z\" data-v-63e38132></path><circle cx=\"32\" cy=\"32\" r=\"7\" data-v-63e38132></circle></svg></span><span data-v-63e38132>视界 Horizon</span></div>", 1)),
+        _cache[2] || (_cache[2] = _createStaticVNode("<div class=\"hz-top-brand\" data-v-1dd4d539><span class=\"hz-brand-mark sm\" data-v-1dd4d539><svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" data-v-1dd4d539><path d=\"M6 32C14 16 24 10 32 10s18 6 26 22C50 48 40 54 32 54S14 48 6 32Z\" data-v-1dd4d539></path><circle cx=\"32\" cy=\"32\" r=\"7\" data-v-1dd4d539></circle></svg></span><span data-v-1dd4d539>视界 Horizon</span></div>", 1)),
         _createElementVNode("div", _hoisted_8, _toDisplayString(currentLabel.value), 1),
         _createElementVNode("span", _hoisted_9, [
           _createElementVNode("span", {
@@ -276,46 +289,95 @@ return (_ctx, _cache) => {
               })
             ])
           ]))
-        : (_openBlock(), _createElementBlock("div", _hoisted_19, [
-            (configError.value)
-              ? (_openBlock(), _createBlock(_component_v_alert, {
-                  key: 0,
-                  type: "warning",
-                  variant: "tonal",
-                  class: "hz-alert"
-                }, {
-                  default: _withCtx(() => [
-                    _createTextVNode(_toDisplayString(configError.value), 1)
+        : (screen.value === 'tasks')
+          ? (_openBlock(), _createElementBlock("div", _hoisted_19, [
+              _cache[16] || (_cache[16] = _createElementVNode("div", { class: "hz-monitor-line" }, [
+                _createElementVNode("span", { class: "hz-dot warn" }),
+                _createElementVNode("strong", null, "任务"),
+                _createElementVNode("span", { class: "hz-muted" }, "转存与下载任务将在此管理 · 待接入")
+              ], -1)),
+              _createVNode(_component_v_card, {
+                variant: "outlined",
+                class: "hz-card hz-status-card"
+              }, {
+                default: _withCtx(() => [
+                  _cache[15] || (_cache[15] = _createElementVNode("div", { class: "hz-status-head" }, [
+                    _createElementVNode("div", null, [
+                      _createElementVNode("div", { class: "hz-card-title" }, "任务中心"),
+                      _createElementVNode("p", { class: "hz-card-desc" }, " 照独立版分下载、上传、失败三组：夸克走 Gopeed 下载，115 分享直接转存，失败可重试。 插件版任务列表随频道监控一并接入，接入前转存进度请在独立版视界与 MP 整理记录里看。 ")
+                    ]),
+                    _createElementVNode("span", { class: "hz-badge" }, "待接入")
+                  ], -1)),
+                  _createElementVNode("div", _hoisted_20, [
+                    (_openBlock(), _createElementBlock(_Fragment, null, _renderList([{id:'download',label:'下载'},{id:'upload',label:'上传'},{id:'failed',label:'失败'}], (t) => {
+                      return _createElementVNode("button", {
+                        key: t.id,
+                        type: "button",
+                        class: _normalizeClass(["hz-chip hz-tab", { active: taskTab.value === t.id }]),
+                        onClick: $event => (taskTab.value = t.id)
+                      }, _toDisplayString(t.label), 11, _hoisted_21)
+                    }), 64))
                   ]),
-                  _: 1
-                }))
-              : _createCommentVNode("", true),
-            (saveError.value)
-              ? (_openBlock(), _createBlock(_component_v_alert, {
-                  key: 1,
-                  type: "error",
-                  variant: "tonal",
-                  class: "hz-alert"
-                }, {
-                  default: _withCtx(() => [
-                    _createTextVNode(_toDisplayString(saveError.value), 1)
+                  _createElementVNode("div", _hoisted_22, [
+                    (_openBlock(), _createElementBlock(_Fragment, null, _renderList(3, (i) => {
+                      return _createElementVNode("div", {
+                        key: i,
+                        class: "hz-skel-row"
+                      }, [...(_cache[14] || (_cache[14] = [
+                        _createElementVNode("span", { class: "hz-skel-avatar" }, null, -1),
+                        _createElementVNode("span", { class: "hz-skel-lines" }, [
+                          _createElementVNode("i", { class: "w60" }),
+                          _createElementVNode("i", { class: "w40" })
+                        ], -1),
+                        _createElementVNode("span", { class: "hz-skel-tag" }, null, -1)
+                      ]))])
+                    }), 64))
                   ]),
-                  _: 1
-                }))
-              : _createCommentVNode("", true),
-            (config.value)
-              ? (_openBlock(), _createBlock(Config, {
-                  key: 2,
-                  "initial-config": config.value,
-                  api: __props.api,
-                  onSave: onSave
-                }, null, 8, ["initial-config", "api"]))
-              : (!configError.value)
-                ? (_openBlock(), _createElementBlock("div", _hoisted_20, "正在读取配置…"))
-                : _createCommentVNode("", true)
-          ]))
+                  _createElementVNode("p", _hoisted_23, _toDisplayString(taskTab.value === 'download' ? '下载任务' : taskTab.value === 'upload' ? '上传任务' : '失败任务') + "将在接入后显示，含海报、集号、进度与重试操作。", 1)
+                ]),
+                _: 1
+              })
+            ]))
+          : (_openBlock(), _createElementBlock("div", _hoisted_24, [
+              (configError.value)
+                ? (_openBlock(), _createBlock(_component_v_alert, {
+                    key: 0,
+                    type: "warning",
+                    variant: "tonal",
+                    class: "hz-alert"
+                  }, {
+                    default: _withCtx(() => [
+                      _createTextVNode(_toDisplayString(configError.value), 1)
+                    ]),
+                    _: 1
+                  }))
+                : _createCommentVNode("", true),
+              (saveError.value)
+                ? (_openBlock(), _createBlock(_component_v_alert, {
+                    key: 1,
+                    type: "error",
+                    variant: "tonal",
+                    class: "hz-alert"
+                  }, {
+                    default: _withCtx(() => [
+                      _createTextVNode(_toDisplayString(saveError.value), 1)
+                    ]),
+                    _: 1
+                  }))
+                : _createCommentVNode("", true),
+              (config.value)
+                ? (_openBlock(), _createBlock(Config, {
+                    key: 2,
+                    "initial-config": config.value,
+                    api: __props.api,
+                    onSave: onSave
+                  }, null, 8, ["initial-config", "api"]))
+                : (!configError.value)
+                  ? (_openBlock(), _createElementBlock("div", _hoisted_25, "正在读取配置…"))
+                  : _createCommentVNode("", true)
+            ]))
     ]),
-    _createElementVNode("nav", _hoisted_21, [
+    _createElementVNode("nav", _hoisted_26, [
       (_openBlock(), _createElementBlock(_Fragment, null, _renderList(nav, (item) => {
         return _createElementVNode("button", {
           key: item.id,
@@ -331,7 +393,7 @@ return (_ctx, _cache) => {
             _: 2
           }, 1024),
           _createElementVNode("span", null, _toDisplayString(item.label), 1)
-        ], 10, _hoisted_22)
+        ], 10, _hoisted_27)
       }), 64))
     ])
   ]))
@@ -339,6 +401,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-63e38132"]]);
+const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-1dd4d539"]]);
 
 export { Page as default };
