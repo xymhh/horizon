@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-uTt-gqh9.js';
-import Config, { _ as _export_sfc } from './__federation_expose_Config-CzTASHFT.js';
+import Config, { _ as _export_sfc } from './__federation_expose_Config-C6q2oquA.js';
 
 const {createElementVNode:_createElementVNode,openBlock:_openBlock,createElementBlock:_createElementBlock,normalizeClass:_normalizeClass,toDisplayString:_toDisplayString,renderList:_renderList,Fragment:_Fragment,createTextVNode:_createTextVNode,resolveComponent:_resolveComponent,withCtx:_withCtx,createVNode:_createVNode,createCommentVNode:_createCommentVNode,createBlock:_createBlock,createStaticVNode:_createStaticVNode} = await importShared('vue');
 
@@ -26,34 +26,30 @@ const _hoisted_13 = {
   key: 0,
   class: "hz-chip"
 };
-const _hoisted_14 = {
-  key: 1,
-  class: "hz-chip"
+const _hoisted_14 = { class: "hz-stats" };
+const _hoisted_15 = { class: "hz-stat-label" };
+const _hoisted_16 = { class: "hz-columns" };
+const _hoisted_17 = {
+  class: "hz-skeleton",
+  "aria-hidden": "true"
 };
-const _hoisted_15 = { class: "hz-stats" };
-const _hoisted_16 = { class: "hz-stat-label" };
-const _hoisted_17 = { class: "hz-columns" };
 const _hoisted_18 = {
   class: "hz-skeleton",
   "aria-hidden": "true"
 };
 const _hoisted_19 = {
-  class: "hz-skeleton",
-  "aria-hidden": "true"
-};
-const _hoisted_20 = {
   key: 1,
   class: "hz-content hz-settings"
 };
-const _hoisted_21 = {
+const _hoisted_20 = {
   key: 3,
   class: "hz-loading"
 };
-const _hoisted_22 = {
+const _hoisted_21 = {
   class: "hz-bottom-nav",
   "aria-label": "视界导航"
 };
-const _hoisted_23 = ["aria-current", "onClick"];
+const _hoisted_22 = ["aria-current", "onClick"];
 
 const {computed,onMounted,ref} = await importShared('vue');
 
@@ -127,7 +123,7 @@ return (_ctx, _cache) => {
 
   return (_openBlock(), _createElementBlock("div", _hoisted_1, [
     _createElementVNode("aside", _hoisted_2, [
-      _cache[0] || (_cache[0] = _createStaticVNode("<div class=\"hz-brand\" data-v-299e5fc7><span class=\"hz-brand-mark\" data-v-299e5fc7><svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" data-v-299e5fc7><path d=\"M6 32C14 16 24 10 32 10s18 6 26 22C50 48 40 54 32 54S14 48 6 32Z\" data-v-299e5fc7></path><circle cx=\"32\" cy=\"32\" r=\"7\" data-v-299e5fc7></circle></svg></span><span class=\"hz-brand-name\" data-v-299e5fc7>视界 Horizon</span></div>", 1)),
+      _cache[0] || (_cache[0] = _createStaticVNode("<div class=\"hz-brand\" data-v-63e38132><span class=\"hz-brand-mark\" data-v-63e38132><svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" data-v-63e38132><path d=\"M6 32C14 16 24 10 32 10s18 6 26 22C50 48 40 54 32 54S14 48 6 32Z\" data-v-63e38132></path><circle cx=\"32\" cy=\"32\" r=\"7\" data-v-63e38132></circle></svg></span><span class=\"hz-brand-name\" data-v-63e38132>视界 Horizon</span></div>", 1)),
       _createElementVNode("div", _hoisted_3, [
         _createElementVNode("span", {
           class: _normalizeClass(["hz-dot", pluginEnabled.value ? 'ok' : 'off'])
@@ -161,7 +157,7 @@ return (_ctx, _cache) => {
     ]),
     _createElementVNode("section", _hoisted_6, [
       _createElementVNode("header", _hoisted_7, [
-        _cache[2] || (_cache[2] = _createStaticVNode("<div class=\"hz-top-brand\" data-v-299e5fc7><span class=\"hz-brand-mark sm\" data-v-299e5fc7><svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" data-v-299e5fc7><path d=\"M6 32C14 16 24 10 32 10s18 6 26 22C50 48 40 54 32 54S14 48 6 32Z\" data-v-299e5fc7></path><circle cx=\"32\" cy=\"32\" r=\"7\" data-v-299e5fc7></circle></svg></span><span data-v-299e5fc7>视界 Horizon</span></div>", 1)),
+        _cache[2] || (_cache[2] = _createStaticVNode("<div class=\"hz-top-brand\" data-v-63e38132><span class=\"hz-brand-mark sm\" data-v-63e38132><svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" data-v-63e38132><path d=\"M6 32C14 16 24 10 32 10s18 6 26 22C50 48 40 54 32 54S14 48 6 32Z\" data-v-63e38132></path><circle cx=\"32\" cy=\"32\" r=\"7\" data-v-63e38132></circle></svg></span><span data-v-63e38132>视界 Horizon</span></div>", 1)),
         _createElementVNode("div", _hoisted_8, _toDisplayString(currentLabel.value), 1),
         _createElementVNode("span", _hoisted_9, [
           _createElementVNode("span", {
@@ -199,14 +195,6 @@ return (_ctx, _cache) => {
                   (host.value)
                     ? (_openBlock(), _createElementBlock("span", _hoisted_13, [
                         _createElementVNode("span", {
-                          class: _normalizeClass(["hz-dot sm", host.value.tmdb_configured ? 'ok' : 'warn'])
-                        }, null, 2),
-                        _createTextVNode("TMDB " + _toDisplayString(host.value.tmdb_configured ? '已配置' : '未配置'), 1)
-                      ]))
-                    : _createCommentVNode("", true),
-                  (host.value)
-                    ? (_openBlock(), _createElementBlock("span", _hoisted_14, [
-                        _createElementVNode("span", {
                           class: _normalizeClass(["hz-dot sm", host.value.u115_storage ? 'ok' : 'warn'])
                         }, null, 2),
                         _createTextVNode("115 存储" + _toDisplayString(host.value.u115_storage ? '已接入' : '未接入'), 1)
@@ -220,7 +208,7 @@ return (_ctx, _cache) => {
               ]),
               _: 1
             }),
-            _createElementVNode("div", _hoisted_15, [
+            _createElementVNode("div", _hoisted_14, [
               (_openBlock(), _createElementBlock(_Fragment, null, _renderList(['待确认', '已匹配', '可转存', '未匹配'], (s) => {
                 return _createVNode(_component_v_card, {
                   key: s,
@@ -229,21 +217,21 @@ return (_ctx, _cache) => {
                 }, {
                   default: _withCtx(() => [
                     _cache[5] || (_cache[5] = _createElementVNode("div", { class: "hz-stat-value" }, "—", -1)),
-                    _createElementVNode("div", _hoisted_16, _toDisplayString(s), 1),
+                    _createElementVNode("div", _hoisted_15, _toDisplayString(s), 1),
                     _cache[6] || (_cache[6] = _createElementVNode("div", { class: "hz-stat-sub" }, "P2 接入后统计", -1))
                   ]),
                   _: 2
                 }, 1024)
               }), 64))
             ]),
-            _createElementVNode("div", _hoisted_17, [
+            _createElementVNode("div", _hoisted_16, [
               _createVNode(_component_v_card, {
                 variant: "outlined",
                 class: "hz-card"
               }, {
                 default: _withCtx(() => [
                   _cache[8] || (_cache[8] = _createElementVNode("div", { class: "hz-card-title" }, "频道列表", -1)),
-                  _createElementVNode("div", _hoisted_18, [
+                  _createElementVNode("div", _hoisted_17, [
                     (_openBlock(), _createElementBlock(_Fragment, null, _renderList(4, (i) => {
                       return _createElementVNode("div", {
                         key: i,
@@ -268,7 +256,7 @@ return (_ctx, _cache) => {
               }, {
                 default: _withCtx(() => [
                   _cache[11] || (_cache[11] = _createElementVNode("div", { class: "hz-card-title" }, "待确认与最近消息", -1)),
-                  _createElementVNode("div", _hoisted_19, [
+                  _createElementVNode("div", _hoisted_18, [
                     (_openBlock(), _createElementBlock(_Fragment, null, _renderList(3, (i) => {
                       return _createElementVNode("div", {
                         key: i,
@@ -288,7 +276,7 @@ return (_ctx, _cache) => {
               })
             ])
           ]))
-        : (_openBlock(), _createElementBlock("div", _hoisted_20, [
+        : (_openBlock(), _createElementBlock("div", _hoisted_19, [
             (configError.value)
               ? (_openBlock(), _createBlock(_component_v_alert, {
                   key: 0,
@@ -323,11 +311,11 @@ return (_ctx, _cache) => {
                   onSave: onSave
                 }, null, 8, ["initial-config", "api"]))
               : (!configError.value)
-                ? (_openBlock(), _createElementBlock("div", _hoisted_21, "正在读取配置…"))
+                ? (_openBlock(), _createElementBlock("div", _hoisted_20, "正在读取配置…"))
                 : _createCommentVNode("", true)
           ]))
     ]),
-    _createElementVNode("nav", _hoisted_22, [
+    _createElementVNode("nav", _hoisted_21, [
       (_openBlock(), _createElementBlock(_Fragment, null, _renderList(nav, (item) => {
         return _createElementVNode("button", {
           key: item.id,
@@ -343,7 +331,7 @@ return (_ctx, _cache) => {
             _: 2
           }, 1024),
           _createElementVNode("span", null, _toDisplayString(item.label), 1)
-        ], 10, _hoisted_23)
+        ], 10, _hoisted_22)
       }), 64))
     ])
   ]))
@@ -351,6 +339,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-299e5fc7"]]);
+const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-63e38132"]]);
 
 export { Page as default };

@@ -134,7 +134,7 @@ return (_ctx, _cache) => {
             _createTextVNode(_toDisplayString(local.enabled ? '插件已启用' : '插件未启用') + " · 渠道 " + _toDisplayString(readyCount.value) + "/" + _toDisplayString(enabledCount.value) + " 已配置 · 115 转存" + _toDisplayString(pan115Ready.value ? '已配置' : '未配置 Cookie') + " ", 1),
             (host.value)
               ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
-                  _createTextVNode(" · TMDB " + _toDisplayString(host.value.tmdb_configured ? '已配置' : '未配置') + " · 115 存储" + _toDisplayString(host.value.u115_storage ? '已接入' : '未接入'), 1)
+                  _createTextVNode(" · 115 存储" + _toDisplayString(host.value.u115_storage ? '已接入' : '未接入'), 1)
                 ], 64))
               : _createCommentVNode("", true)
           ])
@@ -370,6 +370,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-2ec69f78"]]);
+const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-3cc8c43a"]]);
 
 export { _export_sfc as _, Config as default };
