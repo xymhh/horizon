@@ -2798,13 +2798,14 @@ def task_center_identity(item: dict[str, Any]) -> str:
 
 
 def task_center_priority(item: dict[str, Any]) -> int:
+    # 同一集有进行中任务时，旧失败任务不能遮蔽它；失败只在没有更新进展时展示。
     if queue_status(item) == "failed":
-        return 4
+        return 1
     if item.get("_source") == "CD2":
-        return 3
+        return 4
     if item.get("_source") in {"Gopeed", "视界"}:
-        return 2
-    return 1
+        return 3
+    return 2
 
 
 async def get_cd2_task_center_items() -> list[dict[str, Any]]:
@@ -2952,9 +2953,13 @@ async def get_task_center_items() -> list[dict[str, Any]]:
             item["_source"] = "CD2"
         combined.append(item)
     by_key: dict[str, dict[str, Any]] = {}
+    done_keys = {task_center_identity(raw) for raw in combined if queue_status(raw) == "done"}
     for raw in combined:
         status = queue_status(raw)
         if status == "done":
+            continue
+        # 同一集已经有版本成功入库，旧失败任务不再展示。
+        if status == "failed" and task_center_identity(raw) in done_keys:
             continue
         group = task_center_group(raw)
         if not group:

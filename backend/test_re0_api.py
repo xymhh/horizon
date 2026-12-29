@@ -676,6 +676,24 @@ class TaskCenterApiTests(unittest.TestCase):
         self.assertEqual(items[0]["downloaded"], 75)  # CD2 upload progress, not local copy 100
         self.assertEqual(items[0]["_source"], "CD2")
 
+    def test_task_center_failed_task_yields_to_active_and_done_same_episode(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        base = {"tmdb_id": 254364, "media_type": "tv", "title": "隐瞒之事", "season": 1, "episode": 18, "_source": "视界"}
+        failed = {**base, "id": "old-failed", "task_id": "old-failed", "status": "failed", "_kind": "upload"}
+        downloading = {**base, "id": "new-download", "task_id": "new-download", "status": "downloading", "_kind": "download"}
+        with patch.object(main, "get_owned_task_center_items", AsyncMock(return_value=[failed, downloading])), \
+             patch.object(main, "get_cd2_task_center_items", AsyncMock(return_value=[])), \
+             patch.object(main, "GOPEED_TOKEN", ""):
+            items = asyncio.run(main.get_task_center_items())
+        self.assertEqual([item["task_id"] for item in items], ["new-download"])
+        done = {**base, "id": "done", "task_id": "done", "status": "done", "_kind": "upload"}
+        with patch.object(main, "get_owned_task_center_items", AsyncMock(return_value=[failed, done])), \
+             patch.object(main, "get_cd2_task_center_items", AsyncMock(return_value=[])), \
+             patch.object(main, "GOPEED_TOKEN", ""):
+            items = asyncio.run(main.get_task_center_items())
+        self.assertEqual(items, [])
+
     def test_task_center_metadata_fills_poster_when_cached_title_has_none(self):
         import asyncio
         from unittest.mock import AsyncMock, patch
