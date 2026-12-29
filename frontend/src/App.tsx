@@ -813,14 +813,28 @@ function App() {
             {!visible.length && <p className="settings-help">没有匹配的设置分组。</p>}
           </nav>
           <div className="settings-panel">
-          {active?.id === "ttd" && <SettingsSection n="01" title="连接 TTD（可选）" note="连上后 TMDB、Emby、115 Cookie、TG API 自动同步到视界；不连照常本地填，视界独立运行。三渠道、CD2、Gopeed 不同步。TG 登录态不能同步，频道登录仍在视界完成一次。">
-            {ttdOn && <div className="route-badges"><span className="route-badge on">已连接 TTD</span>{(ttd.synced || []).map((x: string) => <span key={x} className="route-badge on">{x} 已同步</span>)}</div>}
-            {ttdOn && <p className="settings-help">上次同步：{ttd.last_sync_at ? new Date(ttd.last_sync_at).toLocaleString("zh-CN") : "—"}{ttd.last_error ? ` · 上次自动同步失败：${ttd.last_error}` : ""}。每 6 小时自动同步一次。</p>}
-            <label className="setting-label">TTD 地址<Input value={ttdDraft.base_url || ""} onChange={e=>setTtdDraft({...ttdDraft,base_url:e.target.value})} placeholder="http://ttd:12366" disabled={ttdOn} /></label>
-            <div className="setting-grid"><label className="setting-label">用户名<Input autoComplete="username" value={ttdDraft.username || ""} onChange={e=>setTtdDraft({...ttdDraft,username:e.target.value})} disabled={ttdOn} /></label>
-            <label className="setting-label">密码<Input type={"pass"+"word"} autoComplete={"current-"+"pass"+"word"} value={ttdDraft.password || ""} onChange={e=>setTtdDraft({...ttdDraft,password:e.target.value})} placeholder={ttdOn ? "已保存 · 不回显" : ""} disabled={ttdOn} /></label></div>
-            <div className="inline-actions">{!ttdOn && <Button type="button" disabled={ttdBusy || !ttdDraft.base_url || !ttdDraft.username || !ttdDraft.password} onClick={()=>void connectTtd()}>{ttdBusy&&<LoaderCircle className="animate-spin" />}连接并同步</Button>}{ttdOn && <><Button type="button" disabled={ttdBusy} onClick={()=>void resyncTtd()}>{ttdBusy&&<LoaderCircle className="animate-spin" />}立即重新同步</Button><Button type="button" variant="outline" disabled={ttdBusy} onClick={()=>void disconnectTtd()}>断开连接</Button></>}</div>
-            <p className="settings-help">断开后保留已同步的本地副本，各组字段恢复可改。</p>
+          {active?.id === "ttd" && <SettingsSection n="01" title="TTD 插件连接" note="同步媒体服务配置到视界。频道登录、三渠道账号、CD2 与 Gopeed 仍由视界单独管理。">
+            <div className={`plugin-status ${ttdOn ? "is-connected" : "is-disconnected"}`} aria-live="polite">
+              <span className="plugin-status-mark" aria-hidden="true">{ttdOn ? <Check /> : <Globe />}</span>
+              <div className="plugin-status-copy">
+                <strong>{ttdOn ? "插件已连接" : "尚未连接插件"}</strong>
+                <span>{ttdOn ? `每 6 小时自动同步${ttd.last_sync_at ? ` · 最近同步 ${new Date(ttd.last_sync_at).toLocaleString("zh-CN")}` : ""}` : "连接后自动同步 TMDB、Emby、115 Cookie 与 TG API 配置"}</span>
+              </div>
+              <span className="plugin-state-pill"><i />{ttdOn ? "运行中" : "待连接"}</span>
+            </div>
+            {ttdOn && <div className="plugin-sync-list" aria-label="已同步服务">
+              <span className="plugin-sync-label">同步到视界</span>
+              {(ttd.synced || []).length ? (ttd.synced || []).map((x: string) => <span key={x} className="plugin-sync-item"><Check aria-hidden="true" />{x}</span>) : <span className="settings-help">连接成功，暂无同步项目</span>}
+            </div>}
+            {ttdOn && ttd.last_error && <div className="plugin-sync-error" role="alert"><CircleAlert aria-hidden="true" /><span>最近一次自动同步失败：{ttd.last_error}</span></div>}
+            <div className="plugin-credentials">
+              <div className="plugin-credentials-heading"><div><strong>连接信息</strong><span>{ttdOn ? "连接后凭据保持锁定，断开后可编辑" : "输入插件地址和账号凭据"}</span></div><span className="plugin-lock-note"><LockKeyhole aria-hidden="true" />密码不会回显</span></div>
+              <label className="setting-label plugin-address">插件地址<Input aria-label="TTD 插件地址" value={ttdDraft.base_url || ""} onChange={e=>setTtdDraft({...ttdDraft,base_url:e.target.value})} placeholder="http://ttd:12366" disabled={ttdOn} /></label>
+              <div className="setting-grid"><label className="setting-label">用户名<Input autoComplete="username" value={ttdDraft.username || ""} onChange={e=>setTtdDraft({...ttdDraft,username:e.target.value})} disabled={ttdOn} /></label>
+              <label className="setting-label">密码<Input type={"pass"+"word"} autoComplete={"current-"+"pass"+"word"} value={ttdDraft.password || ""} onChange={e=>setTtdDraft({...ttdDraft,password:e.target.value})} placeholder={ttdOn ? "已保存 · 不回显" : "输入插件密码"} disabled={ttdOn} /></label></div>
+            </div>
+            <div className="plugin-actions">{!ttdOn && <Button type="button" disabled={ttdBusy || !ttdDraft.base_url || !ttdDraft.username || !ttdDraft.password} aria-busy={ttdBusy} onClick={()=>void connectTtd()}>{ttdBusy&&<LoaderCircle className="animate-spin" />}{ttdBusy ? "正在连接…" : "连接并同步"}</Button>}{ttdOn && <><Button type="button" disabled={ttdBusy} aria-busy={ttdBusy} onClick={()=>void resyncTtd()}>{ttdBusy&&<LoaderCircle className="animate-spin" />}{!ttdBusy && <RefreshCw aria-hidden="true" />}{ttdBusy ? "正在同步…" : "立即同步"}</Button><Button type="button" variant="outline" disabled={ttdBusy} onClick={()=>void disconnectTtd()}>断开连接</Button></>}</div>
+            <p className="plugin-footnote">断开连接会保留已同步的本地配置。每 6 小时自动同步一次。</p>
           </SettingsSection>}
           {active?.id === "channel" && <SettingsSection n="02" title="频道登录与监控" note="Telegram 账号登录后同步频道消息；只转已订阅的 TMDB 编号。">
             <button type="button" className="channel-login-row" onClick={()=>{setTgModal(true); if(tgStep===0) setTgStep(3);}}><span><b>Telegram 账号</b><small>{tgLogged ? "已登录，点这里管理登录" : "未登录，点这里登录（手机号 → 验证码）"}</small></span><span className={tgLogged?"login-state on":"login-state"}>{tgLogged?"已登录":"去登录"}</span></button>
