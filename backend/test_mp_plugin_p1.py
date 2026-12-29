@@ -140,7 +140,7 @@ def test_plugin_skeleton_contract():
 def test_package_manifest_and_build_script():
     manifest = json.loads((ROOT / "mp-plugin" / "package.v3.json").read_text("utf-8"))
     info = manifest["Horizon"]
-    assert info["version"] == "0.3.5" and info["system_version"].startswith(">=3.3.5")
+    assert info["version"] == "0.4.0" and info["system_version"].startswith(">=3.3.5")
     assert (ROOT / "mp-plugin" / "plugins.v3" / "horizon" / "icon.png").exists()
     subprocess.run([sys.executable, str(ROOT / "mp-plugin" / "scripts" / "build_mp_plugin.py")],
                    check=True, capture_output=True)

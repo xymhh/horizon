@@ -1,8 +1,8 @@
 <script setup>
 import { computed, reactive, ref } from 'vue'
 
-// 契约（照 MP 内置 hrblocker）：props.initialConfig 进、emit('save', cfg) 出，
-// 宿主用 api.put('plugin/Horizon', cfg) 持久化，组件不直接写配置。
+// 契约（照 MP 内置 hrblocker）：props.initialConfig 进、emit('save', cfg) 出。
+// 模板：iOS/独立版设置列表行——渠道一行（名称+状态+开关），点开才展开。
 const props = defineProps({
   initialConfig: { type: Object, default: () => ({}) },
   api: { type: Object, default: null },
@@ -21,13 +21,12 @@ const defaults = {
   quark_path: '/app/Downloads/mp-incoming', cd2_url: 'clouddrive2:19798',
 }
 
-// 保留 initialConfig 里的未知键（如 Re0 token），保存时原样带回，账号配置不丢
 const local = reactive({ ...defaults, ...(props.initialConfig || {}) })
 const baseline = ref(JSON.stringify(local))
 const dirty = computed(() => JSON.stringify(local) !== baseline.value)
 const savedAt = ref('')
 const showSecret = reactive({})
-const cookieOpen = reactive({})
+const openRow = ref('')
 const advancedOpen = ref(false)
 
 const channels = [
@@ -48,6 +47,9 @@ const enabledCount = computed(() => channels.filter(c => local[c.enabled]).lengt
 const readyCount = computed(() => channels.filter(c => channelState(c).dot === 'ok').length)
 const pan115Ready = computed(() => !!String(local.pan115_cookie || '').trim())
 
+function toggleRow(id) {
+  openRow.value = openRow.value === id ? '' : id
+}
 
 function onSave() {
   const cfg = JSON.parse(JSON.stringify(local))
@@ -63,167 +65,176 @@ function onReset() {
 
 <template>
   <div class="hz-root">
-    <!-- 状态条 -->
     <div class="hz-status">
-      <div class="hz-status-main">
-        <span class="hz-dot" :class="local.enabled ? 'ok' : 'off'"></span>
-        <div>
-          <div class="hz-status-title">视界 Horizon</div>
-          <div class="hz-status-sub">{{ local.enabled ? '已启用' : '未启用' }} · 渠道 {{ readyCount }}/{{ enabledCount }} · 115 转存{{ pan115Ready ? '已配置' : '未配置' }}</div>
-        </div>
+      <span class="hz-dot" :class="local.enabled ? 'ok' : 'off'"></span>
+      <div class="hz-status-text">
+        <div class="hz-status-title">视界 Horizon</div>
+        <div class="hz-status-sub">{{ local.enabled ? '已启用' : '未启用' }} · 渠道 {{ readyCount }}/{{ enabledCount }} · 115 转存{{ pan115Ready ? '已配置' : '未配置' }}</div>
       </div>
-      <v-switch v-model="local.enabled" color="#d99a26" hide-details density="compact" inset />
+      <v-switch v-model="local.enabled" color="#d99a26" hide-details inset class="hz-switch" />
     </div>
 
-    <!-- 渠道卡片 -->
     <div class="hz-section-title"><span>01</span><strong>资源渠道</strong></div>
-    <div class="hz-grid">
-      <v-card v-for="ch in channels" :key="ch.id" variant="outlined" class="hz-card" :class="{ 'hz-card-off': !local[ch.enabled] }">
-        <div class="hz-card-head">
-          <div class="hz-card-heading">
-            <span class="hz-card-name">{{ ch.name }}</span>
-            <span class="hz-state"><span class="hz-dot sm" :class="channelState(ch).dot"></span>{{ channelState(ch).text }}</span>
+    <div class="hz-list">
+      <div v-for="ch in channels" :key="ch.id" class="hz-row-wrap" :class="{ open: openRow === ch.id }">
+        <div class="hz-row">
+          <button type="button" class="hz-row-main" :aria-expanded="openRow === ch.id" @click="toggleRow(ch.id)">
+            <span class="hz-row-text">
+              <span class="hz-row-name">{{ ch.name }}</span>
+              <span class="hz-state"><span class="hz-dot sm" :class="channelState(ch).dot"></span>{{ channelState(ch).text }}</span>
+            </span>
+            <v-icon size="20" class="hz-chevron">{{ openRow === ch.id ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
+          </button>
+          <v-switch v-model="local[ch.enabled]" color="#d99a26" hide-details inset class="hz-switch" />
+        </div>
+        <div v-if="openRow === ch.id" class="hz-panel">
+          <div class="hz-fields">
+            <v-text-field v-model="local[ch.user]" :label="ch.userLabel" variant="outlined"
+                          hide-details autocomplete="off" :disabled="!local[ch.enabled]" />
+            <v-text-field v-model="local[ch.pass]" label="密码" variant="outlined"
+                          hide-details autocomplete="new-password" :disabled="!local[ch.enabled]"
+                          :type="showSecret[ch.pass] ? 'text' : 'password'"
+                          :append-inner-icon="showSecret[ch.pass] ? 'mdi-eye-off' : 'mdi-eye'"
+                          @click:append-inner="showSecret[ch.pass] = !showSecret[ch.pass]" />
+            <v-text-field v-if="ch.points" v-model.number="local[ch.points]" label="自动解锁上限" suffix="积分"
+                          type="number" min="0" variant="outlined" hide-details
+                          :disabled="!local[ch.enabled]" />
+            <v-text-field v-model="local[ch.cookie]" label="Cookie" variant="outlined"
+                          hide-details :disabled="!local[ch.enabled]"
+                          :type="showSecret[ch.cookie] ? 'text' : 'password'"
+                          :append-inner-icon="showSecret[ch.cookie] ? 'mdi-eye-off' : 'mdi-eye'"
+                          @click:append-inner="showSecret[ch.cookie] = !showSecret[ch.cookie]" />
           </div>
-          <v-switch v-model="local[ch.enabled]" color="#d99a26" hide-details density="compact" inset />
         </div>
-        <div class="hz-fields">
-          <v-text-field v-model="local[ch.user]" :label="ch.userLabel" variant="outlined" density="compact"
-                        hide-details autocomplete="off" :disabled="!local[ch.enabled]" />
-          <v-text-field v-model="local[ch.pass]" label="密码" variant="outlined" density="compact"
-                        hide-details autocomplete="new-password" :disabled="!local[ch.enabled]"
-                        :type="showSecret[ch.pass] ? 'text' : 'password'"
-                        :append-inner-icon="showSecret[ch.pass] ? 'mdi-eye-off' : 'mdi-eye'"
-                        @click:append-inner="showSecret[ch.pass] = !showSecret[ch.pass]" />
-        </div>
-        <v-text-field v-if="ch.points" v-model.number="local[ch.points]" label="自动解锁上限" suffix="积分"
-                      type="number" min="0" variant="outlined" density="compact" hide-details class="hz-points"
-                      :disabled="!local[ch.enabled]" />
-        <button type="button" class="hz-fold" @click="cookieOpen[ch.id] = !cookieOpen[ch.id]">
-          <span>Cookie{{ String(local[ch.cookie] || '').trim() ? '（已填写）' : '' }}</span>
-          <v-icon size="18">{{ cookieOpen[ch.id] ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
-        </button>
-        <v-text-field v-if="cookieOpen[ch.id]" v-model="local[ch.cookie]" label="Cookie" variant="outlined"
-                      density="compact" hide-details class="hz-cookie"
-                      :type="showSecret[ch.cookie] ? 'text' : 'password'"
-                      :append-inner-icon="showSecret[ch.cookie] ? 'mdi-eye-off' : 'mdi-eye'"
-                      @click:append-inner="showSecret[ch.cookie] = !showSecret[ch.cookie]" />
-      </v-card>
+      </div>
     </div>
 
-    <!-- 转存与下载 -->
     <div class="hz-section-title"><span>02</span><strong>转存与下载</strong></div>
-    <v-card variant="outlined" class="hz-card">
-      <v-text-field v-model="local.pan115_cookie" label="115 Cookie" variant="outlined" density="compact" hide-details
-                    :type="showSecret.pan115_cookie ? 'text' : 'password'"
-                    :append-inner-icon="showSecret.pan115_cookie ? 'mdi-eye-off' : 'mdi-eye'"
-                    @click:append-inner="showSecret.pan115_cookie = !showSecret.pan115_cookie" />
-      <button type="button" class="hz-fold" @click="advancedOpen = !advancedOpen">
-        <span>高级</span>
-        <v-icon size="18">{{ advancedOpen ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
-      </button>
-      <div v-if="advancedOpen" class="hz-fields">
-        <v-text-field v-model="local.target_115" label="115 转存目录" variant="outlined" density="compact" hide-details />
-        <v-text-field v-model="local.quark_path" label="夸克下载目录" variant="outlined" density="compact" hide-details />
-        <v-text-field v-model="local.gopeed_url" label="Gopeed 地址" variant="outlined" density="compact" hide-details />
-        <v-text-field v-model="local.gopeed_token" label="Gopeed 令牌" variant="outlined" density="compact" hide-details
-                      :type="showSecret.gopeed_token ? 'text' : 'password'"
-                      :append-inner-icon="showSecret.gopeed_token ? 'mdi-eye-off' : 'mdi-eye'"
-                      @click:append-inner="showSecret.gopeed_token = !showSecret.gopeed_token" />
+    <div class="hz-list">
+      <div class="hz-row-wrap" :class="{ open: openRow === 'pan115' }">
+        <div class="hz-row">
+          <button type="button" class="hz-row-main" :aria-expanded="openRow === 'pan115'" @click="toggleRow('pan115')">
+            <span class="hz-row-text">
+              <span class="hz-row-name">115 Cookie</span>
+              <span class="hz-state"><span class="hz-dot sm" :class="pan115Ready ? 'ok' : 'warn'"></span>{{ pan115Ready ? '已配置' : '未配置' }}</span>
+            </span>
+            <v-icon size="20" class="hz-chevron">{{ openRow === 'pan115' ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
+          </button>
+        </div>
+        <div v-if="openRow === 'pan115'" class="hz-panel">
+          <v-text-field v-model="local.pan115_cookie" label="115 Cookie" variant="outlined" hide-details
+                        :type="showSecret.pan115_cookie ? 'text' : 'password'"
+                        :append-inner-icon="showSecret.pan115_cookie ? 'mdi-eye-off' : 'mdi-eye'"
+                        @click:append-inner="showSecret.pan115_cookie = !showSecret.pan115_cookie" />
+        </div>
       </div>
-    </v-card>
+      <div class="hz-row-wrap" :class="{ open: advancedOpen }">
+        <div class="hz-row">
+          <button type="button" class="hz-row-main" :aria-expanded="advancedOpen" @click="advancedOpen = !advancedOpen">
+            <span class="hz-row-text"><span class="hz-row-name">高级</span></span>
+            <v-icon size="20" class="hz-chevron">{{ advancedOpen ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
+          </button>
+        </div>
+        <div v-if="advancedOpen" class="hz-panel">
+          <div class="hz-fields">
+            <v-text-field v-model="local.target_115" label="115 转存目录" variant="outlined" hide-details />
+            <v-text-field v-model="local.quark_path" label="夸克下载目录" variant="outlined" hide-details />
+            <v-text-field v-model="local.gopeed_url" label="Gopeed 地址" variant="outlined" hide-details />
+            <v-text-field v-model="local.gopeed_token" label="Gopeed 令牌" variant="outlined" hide-details
+                          :type="showSecret.gopeed_token ? 'text' : 'password'"
+                          :append-inner-icon="showSecret.gopeed_token ? 'mdi-eye-off' : 'mdi-eye'"
+                          @click:append-inner="showSecret.gopeed_token = !showSecret.gopeed_token" />
+          </div>
+        </div>
+      </div>
+    </div>
 
-    <!-- 保存栏 -->
     <div class="hz-actions">
       <span v-if="dirty" class="hz-dirty"><span class="hz-dot sm warn"></span>未保存</span>
       <span v-else-if="savedAt" class="hz-saved"><v-icon size="16" color="success">mdi-check-circle</v-icon>已保存 {{ savedAt }}</span>
       <span class="hz-spacer"></span>
-      <v-btn variant="text" :disabled="!dirty" @click="onReset">还原</v-btn>
-      <v-btn class="hz-save" :disabled="!dirty" @click="onSave">保存</v-btn>
+      <v-btn variant="text" class="hz-action-btn" :disabled="!dirty" @click="onReset">还原</v-btn>
+      <v-btn class="hz-save hz-action-btn" :disabled="!dirty" @click="onSave">保存</v-btn>
     </div>
   </div>
 </template>
 
 <style scoped>
-/* 密度/卡片对齐独立版设置页：14px 圆角、1px line、panel 淡底、11-13px 辅助字、紧凑字段。 */
+/* 列表行规格：行高 60px、触摸目标 ≥44px、展开面板单列（桌面双列）。 */
 .hz-root {
   --hz-gold:#e8b34b; --hz-green:#3ecf8e;
-  --hz-line:rgb(var(--v-theme-on-surface),.14);
+  --hz-line:rgb(var(--v-theme-on-surface),.13);
   --hz-panel:rgb(var(--v-theme-on-surface),.035);
-  --hz-raised:rgb(var(--v-theme-on-surface),.065);
   --hz-muted:rgb(var(--v-theme-on-surface),.62);
-  padding:14px; max-width:1180px; margin:0 auto; box-sizing:border-box;
+  padding:12px; max-width:900px; margin:0 auto; box-sizing:border-box;
   color:rgb(var(--v-theme-on-surface)); font-size:14px; line-height:1.5;
 }
 .hz-root *, .hz-root *::before, .hz-root *::after { box-sizing:border-box; }
 .hz-status {
-  display:flex; align-items:center; justify-content:space-between; gap:14px;
-  min-height:64px; padding:11px 16px; border-radius:14px; margin-bottom:14px;
+  display:flex; align-items:center; gap:12px; min-height:64px;
+  padding:10px 8px 10px 16px; border-radius:14px; margin-bottom:16px;
   background:linear-gradient(120deg,rgb(232 179 75 / .13),var(--hz-panel) 58%);
   border:1px solid rgb(232 179 75 / .34);
 }
-.hz-status-main { display:flex; align-items:center; gap:11px; min-width:0; }
-.hz-status-title { font-size:16px; font-weight:700; line-height:1.25; }
-.hz-status-sub { font-size:12px; color:var(--hz-muted); margin-top:2px; line-height:1.45; }
+.hz-status-text { flex:1; min-width:0; }
+.hz-status-title { font-size:16px; font-weight:700; line-height:1.3; }
+.hz-status-sub { font-size:12px; color:var(--hz-muted); margin-top:2px; }
 .hz-dot { width:9px; height:9px; border-radius:50%; flex:none; background:rgb(var(--v-theme-on-surface),.3); }
 .hz-dot.sm { width:7px; height:7px; display:inline-block; }
 .hz-dot.ok { background:var(--hz-green); box-shadow:0 0 0 3px rgb(62 207 142 / .15); }
 .hz-dot.warn { background:#e8a13a; box-shadow:0 0 0 3px rgb(232 161 58 / .15); }
 .hz-dot.off { background:rgb(var(--v-theme-on-surface),.3); box-shadow:none; }
-.hz-section-title { display:flex; align-items:baseline; gap:9px; margin:0 2px 9px; }
+.hz-section-title { display:flex; align-items:baseline; gap:9px; margin:0 4px 8px; }
 .hz-section-title span { color:var(--hz-gold); font-size:11px; font-variant-numeric:tabular-nums; }
 .hz-section-title strong { font-size:14px; font-weight:700; }
-.hz-section-title small { margin-left:auto; color:var(--hz-muted); font-size:11px; }
-.hz-grid { display:grid; grid-template-columns:1fr; gap:10px; margin-bottom:16px; }
-@media (min-width:900px) { .hz-grid { grid-template-columns:1fr 1fr; } }
-.hz-card {
-  border:1px solid var(--hz-line) !important; border-radius:14px !important;
-  background:var(--hz-panel) !important; box-shadow:none !important; padding:13px 14px 11px;
+
+.hz-list {
+  border:1px solid var(--hz-line); border-radius:14px; overflow:hidden;
+  background:var(--hz-panel); margin-bottom:16px;
 }
-.hz-card-off .hz-fields, .hz-card-off .hz-fold { opacity:.52; }
-.hz-card-head { display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:34px; margin-bottom:11px; }
-.hz-card-heading { display:flex; align-items:baseline; flex-wrap:wrap; gap:3px 9px; min-width:0; }
-.hz-card-name { font-size:14px; font-weight:700; white-space:nowrap; }
-.hz-state { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--hz-muted); white-space:nowrap; }
-.hz-fields { display:grid; align-items:start; grid-template-columns:1fr; gap:14px 9px; padding-top:7px; }
-@media (min-width:560px) {
-  .hz-fields { grid-template-columns:1fr 1fr; }
-  .hz-fields .span2 { grid-column:span 2; }
+.hz-row-wrap + .hz-row-wrap { border-top:1px solid var(--hz-line); }
+.hz-row { display:flex; align-items:center; min-height:60px; padding-right:8px; }
+.hz-row-main {
+  flex:1; min-width:0; display:flex; align-items:center; gap:8px;
+  min-height:60px; padding:8px 4px 8px 16px; border:0; background:transparent;
+  color:inherit; cursor:pointer; text-align:left;
+  -webkit-tap-highlight-color:transparent;
 }
-.hz-root :deep(.v-field) { border-radius:9px; background:rgb(var(--v-theme-on-surface),.025); font-size:13px; }
-.hz-root :deep(.v-field__outline) { color:rgb(var(--v-theme-on-surface),.22); }
+.hz-row-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.hz-row-name { font-size:15px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.hz-state { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--hz-muted); }
+.hz-chevron { flex:none; opacity:.55; }
+.hz-panel { padding:2px 16px 16px; }
+.hz-fields { display:grid; grid-template-columns:1fr; gap:16px; padding-top:8px; }
+@media (min-width:640px) { .hz-fields { grid-template-columns:1fr 1fr; } }
+
+.hz-root :deep(.v-field) { border-radius:10px; background:rgb(var(--v-theme-on-surface),.025); }
+.hz-root :deep(.v-field__outline) { color:rgb(var(--v-theme-on-surface),.24); }
 .hz-root :deep(.v-field--focused .v-field__outline) { color:var(--hz-gold); }
-.hz-root :deep(.v-field__input) { font-size:13px; }
-.hz-root :deep(.v-label) { font-size:12px; color:rgb(var(--v-theme-on-surface),.72) !important; opacity:1; }
-.hz-root :deep(.v-field-label--floating) { opacity:.9; }
-.hz-root :deep(.v-field__append-inner .v-icon) { font-size:18px; opacity:.72; }
-.hz-root :deep(.v-messages) { min-height:16px; padding-top:3px; font-size:11px; line-height:1.35; }
-.hz-root :deep(.v-switch) { flex:none; }
-.hz-root :deep(.v-switch .v-selection-control) { min-height:34px; }
-.hz-fold {
-  display:flex; align-items:center; justify-content:space-between; width:100%;
-  min-height:34px; padding:5px 1px 0; background:none; border:0; cursor:pointer;
-  font-size:12px; color:var(--hz-muted);
-}
-.hz-fold:hover { color:rgb(var(--v-theme-on-surface)); }
-.hz-cookie { margin-top:2px; }
-.hz-points { margin-top:14px; max-width:calc(50% - 5px); }
-@media (max-width:559px) { .hz-points { max-width:none; } }
+.hz-root :deep(.v-field__input) { font-size:16px; min-height:52px; }
+@media (min-width:960px) { .hz-root :deep(.v-field__input) { font-size:14px; min-height:48px; } }
+.hz-root :deep(.v-label) { font-size:13px; color:rgb(var(--v-theme-on-surface),.75) !important; opacity:1; }
+.hz-root :deep(.v-field__append-inner) { align-items:center; }
+.hz-root :deep(.v-field__append-inner .v-icon) { font-size:20px; opacity:.72; }
+.hz-switch { flex:none; }
+.hz-root :deep(.hz-switch .v-selection-control) { min-height:48px; min-width:56px; justify-content:center; }
+
 .hz-actions {
-  position:sticky; bottom:10px; z-index:3; display:flex; align-items:center; gap:8px;
-  min-height:52px; padding:7px 9px 7px 14px; margin-top:12px;
-  border:1px solid var(--hz-line); border-radius:14px; background:rgb(var(--v-theme-surface),.94);
+  position:sticky; bottom:var(--hz-save-bottom, 10px); z-index:3;
+  display:flex; align-items:center; gap:8px;
+  min-height:60px; padding:8px 10px 8px 16px;
+  border:1px solid var(--hz-line); border-radius:14px;
+  background:rgb(var(--v-theme-surface),.95);
   box-shadow:0 8px 24px rgb(0 0 0 / .28); backdrop-filter:blur(18px);
 }
 .hz-spacer { flex:1; }
-.hz-dirty, .hz-saved { display:inline-flex; align-items:center; gap:7px; font-size:12px; color:var(--hz-muted); }
+.hz-dirty, .hz-saved { display:inline-flex; align-items:center; gap:7px; font-size:13px; color:var(--hz-muted); }
+.hz-action-btn { min-height:44px; }
 .hz-save { background:var(--hz-gold) !important; color:#17130b !important; font-weight:700; min-width:104px; }
 .hz-save:disabled { opacity:.48; }
-@media (max-width:559px) {
-  .hz-root { padding:10px; }
-  .hz-status { padding:11px 13px; }
-  .hz-status-sub { font-size:11px; }
-  .hz-card { padding:12px; }
-  .hz-actions { bottom:8px; }
-  .hz-save { min-width:92px; }
+
+@media (max-width:959px) {
+  .hz-root { padding:10px 10px 14px; }
+  .hz-status { padding-left:14px; }
 }
 </style>
